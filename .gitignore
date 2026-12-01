@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Expo & React Native build caches
+.expo/
+.expo-check/
+dist/
+web-build/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+
+# Local database & user uploads (do not push test data to GitHub)
+backend/circlespace.db
+backend/circlespace.db-shm
+backend/circlespace.db-wal
+backend/uploads/
+
+# Environment & OS files
+.env
+.env*.local
+.DS_Store
+Thumbs.db

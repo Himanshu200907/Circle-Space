@@ -1,0 +1,227 @@
+import express from 'express';
+import db from '../db.js';
+import { authenticateToken } from '../middleware/auth.js';
+
+const router = express.Router();
+
+// List accepted friends + incoming & outgoing requests
+router.get('/', authenticateToken, (req, res) => {
+  const userId = req.user.id;
+
+  const friends = db
+    .prepare(
+      `SELECT u.id, u.name, u.username, u.avatar_color, u.avatar_url, u.bio, u.status_text, u.subscription_tier, f.id AS friendship_id, f.created_at
+       FROM friendships f
+       JOIN users u ON (CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END) = u.id
+       WHERE (f.requester_id = ? OR f.addressee_id = ?) AND f.status = 'accepted'
+       ORDER BY u.name ASC`
+    )
+    .all(userId, userId, userId);
+
+  const incomingRequests = db
+    .prepare(
+      `SELECT u.id, u.name, u.username, u.avatar_color, u.avatar_url, f.id AS friendship_id, f.created_at
+       FROM friendships f
+       JOIN users u ON f.requester_id = u.id
+       WHERE f.addressee_id = ? AND f.status = 'pending'
+       ORDER BY f.created_at DESC`
+    )
+    .all(userId);
+
+  const outgoingRequests = db
+    .prepare(
+      `SELECT u.id, u.name, u.username, u.avatar_color, u.avatar_url, f.id AS friendship_id, f.created_at
+       FROM friendships f
+       JOIN users u ON f.addressee_id = u.id
+       WHERE f.requester_id = ? AND f.status = 'pending'
+       ORDER BY f.created_at DESC`
+    )
+    .all(userId);
+
+  res.json({ friends, incomingRequests, outgoingRequests });
+});
+
+// Search users by username or name to send friend request
+router.get('/search', authenticateToken, (req, res) => {
+  const query = (req.query.q || '').trim().toLowerCase();
+  if (!query) {
+    return res.json({ users: [] });
+  }
+
+  const users = db
+    .prepare(
+      `SELECT id, name, username, avatar_color, avatar_url, bio, subscription_tier
+       FROM users
+       WHERE id != ? AND (LOWER(username) LIKE ? OR LOWER(name) LIKE ?)
+       LIMIT 20`
+    )
+    .all(req.user.id, `%${query}%`, `%${query}%`);
+
+  // Attach friendship status for each result
+  const enriched = users.map((u) => {
+    const rel = db
+      .prepare(
+        `SELECT id, requester_id, addressee_id, status
+         FROM friendships
+         WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`
+      )
+      .get(req.user.id, u.id, u.id, req.user.id);
+
+    let relationStatus = 'none';
+    if (rel) {
+      if (rel.status === 'accepted') relationStatus = 'friends';
+      else if (rel.status === 'pending') {
+        relationStatus = rel.requester_id === req.user.id ? 'sent' : 'received';
+      }
+    }
+    return { ...u, relationStatus, friendshipId: rel?.id || null };
+  });
+
+  res.json({ users: enriched });
+});
+
+// Inspect a specific user's public profile + friendship status
+router.get('/user/:userId', authenticateToken, (req, res) => {
+  const targetId = Number(req.params.userId);
+  const target = db
+    .prepare(
+      `SELECT id, name, username, avatar_color, avatar_url, bio, birthday, status_text, subscription_tier, created_at
+       FROM users WHERE id = ?`
+    )
+    .get(targetId);
+
+  if (!target) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+
+  let relationStatus = targetId === req.user.id ? 'self' : 'none';
+  let friendshipId = null;
+
+  if (targetId !== req.user.id) {
+    const rel = db
+      .prepare(
+        `SELECT id, requester_id, status FROM friendships
+         WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`
+      )
+      .get(req.user.id, targetId, targetId, req.user.id);
+
+    if (rel) {
+      friendshipId = rel.id;
+      if (rel.status === 'accepted') relationStatus = 'friends';
+      else if (rel.status === 'pending') {
+        relationStatus = rel.requester_id === req.user.id ? 'sent' : 'received';
+      }
+    }
+  }
+
+  res.json({ user: { ...target, relationStatus, friendshipId } });
+});
+
+// Send a friend request in-app
+router.post('/request', authenticateToken, (req, res) => {
+  const { targetUserId } = req.body;
+  const userId = req.user.id;
+
+  if (!targetUserId || Number(targetUserId) === userId) {
+    return res.status(400).json({ error: 'Invalid target user' });
+  }
+
+  const targetUser = db.prepare('SELECT id, name, username FROM users WHERE id = ?').get(targetUserId);
+  if (!targetUser) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+
+  const existing = db
+    .prepare(
+      `SELECT * FROM friendships
+       WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`
+    )
+    .get(userId, targetUserId, targetUserId, userId);
+
+  if (existing) {
+    if (existing.status === 'accepted') {
+      return res.status(400).json({ error: 'You are already friends' });
+    }
+    if (existing.status === 'pending') {
+      return res.status(400).json({ error: 'Friend request already pending' });
+    }
+    // Re-open rejected request
+    db.prepare('UPDATE friendships SET requester_id = ?, addressee_id = ?, status = ? WHERE id = ?').run(
+      userId,
+      targetUserId,
+      'pending',
+      existing.id
+    );
+    return res.status(201).json({ message: `Friend request sent to ${targetUser.name}` });
+  }
+
+  db.prepare('INSERT INTO friendships (requester_id, addressee_id, status) VALUES (?, ?, ?)').run(
+    userId,
+    targetUserId,
+    'pending'
+  );
+
+  res.status(201).json({ message: `Friend request sent to ${targetUser.name}` });
+});
+
+// Accept or reject an incoming friend request
+router.post('/respond', authenticateToken, (req, res) => {
+  const { friendshipId, action } = req.body;
+  if (!['accept', 'reject'].includes(action)) {
+    return res.status(400).json({ error: 'Action must be accept or reject' });
+  }
+
+  const friendship = db
+    .prepare('SELECT * FROM friendships WHERE id = ? AND addressee_id = ? AND status = ?')
+    .get(friendshipId, req.user.id, 'pending');
+
+  if (!friendship) {
+    return res.status(404).json({ error: 'Pending friend request not found' });
+  }
+
+  const newStatus = action === 'accept' ? 'accepted' : 'rejected';
+  db.prepare('UPDATE friendships SET status = ? WHERE id = ?').run(newStatus, friendshipId);
+
+  res.json({ message: action === 'accept' ? 'Friend request accepted!' : 'Friend request rejected' });
+});
+
+// Connect with a friend directly using their Invite Code / Link
+router.post('/invite/:code', authenticateToken, (req, res) => {
+  const code = (req.params.code || '').trim().toUpperCase();
+  const inviter = db
+    .prepare('SELECT id, name, username, avatar_color FROM users WHERE invite_code = ?')
+    .get(code);
+
+  if (!inviter) {
+    return res.status(404).json({ error: 'Invalid invite code' });
+  }
+
+  if (inviter.id === req.user.id) {
+    return res.status(400).json({ error: 'You cannot use your own invite link' });
+  }
+
+  const existing = db
+    .prepare(
+      `SELECT * FROM friendships
+       WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`
+    )
+    .get(req.user.id, inviter.id, inviter.id, req.user.id);
+
+  if (existing) {
+    if (existing.status === 'accepted') {
+      return res.json({ message: `You and ${inviter.name} are already friends!`, friend: inviter });
+    }
+    db.prepare('UPDATE friendships SET status = ? WHERE id = ?').run('accepted', existing.id);
+    return res.json({ message: `Connected with ${inviter.name}!`, friend: inviter });
+  }
+
+  db.prepare('INSERT INTO friendships (requester_id, addressee_id, status) VALUES (?, ?, ?)').run(
+    inviter.id,
+    req.user.id,
+    'accepted'
+  );
+
+  res.status(201).json({ message: `You are now friends with ${inviter.name}!`, friend: inviter });
+});
+
+export default router;

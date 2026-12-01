@@ -1,0 +1,32 @@
+export const COLORS = {
+  bg: '#F7F8FA',
+  surface: '#FFFFFF',
+  surfaceMuted: '#F1F3F6',
+  border: '#E5E7EB',
+  ink: '#111827',
+  inkSoft: '#374151',
+  textMuted: '#6B7280',
+  placeholder: '#9CA3AF',
+  primary: '#18181B',
+  accent: '#0F766E',
+  accentSoft: '#CCFBF1',
+  accentText: '#115E59',
+  success: '#16A34A',
+  successSoft: '#DCFCE7',
+  warning: '#D97706',
+  warningSoft: '#FEF3C7',
+  danger: '#DC2626',
+  dangerSoft: '#FEE2E2',
+  proBg: '#FEF3C7',
+  proText: '#92400E',
+  bubbleMe: '#0F766E',
+  bubbleOther: '#FFFFFF',
+};
+
+export const SHADOW = {
+  shadowColor: '#000',
+  shadowOffset: { width: 0, height: 1 },
+  shadowOpacity: 0.05,
+  shadowRadius: 4,
+  elevation: 2,
+};

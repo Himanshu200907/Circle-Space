@@ -1,0 +1,311 @@
+import express from 'express';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import multer from 'multer';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import db from '../db.js';
+import {
+  authenticateToken,
+  generateInviteCode,
+  pickAvatarColor,
+  JWT_SECRET,
+  USER_PUBLIC_COLS,
+} from '../middleware/auth.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const avatarDir = path.join(__dirname, '..', '..', 'uploads', 'avatars');
+fs.mkdirSync(avatarDir, { recursive: true });
+
+const uploadAvatar = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, avatarDir),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '') || '.jpg';
+      cb(null, `dp_${Date.now()}_${Math.round(Math.random() * 1e6)}${ext}`);
+    },
+  }),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
+
+const router = express.Router();
+
+// Register a new user
+router.post('/register', async (req, res) => {
+  try {
+    const { name, username, email, password } = req.body;
+
+    if (!name || !username || !email || !password) {
+      return res.status(400).json({ error: 'All fields (name, username, email, password) are required' });
+    }
+
+    const cleanUsername = username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (cleanUsername.length < 3) {
+      return res.status(400).json({ error: 'Username must be at least 3 alphanumeric characters' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters' });
+    }
+
+    const existing = db
+      .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
+      .get(cleanUsername, cleanEmail);
+
+    if (existing) {
+      return res.status(409).json({ error: 'Username or email is already taken' });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    const inviteCode = generateInviteCode();
+    const avatarColor = pickAvatarColor();
+
+    const result = db
+      .prepare(
+        `INSERT INTO users (name, username, email, password_hash, avatar_color, invite_code)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(name.trim(), cleanUsername, cleanEmail, passwordHash, avatarColor, inviteCode);
+
+    const user = db.prepare(`SELECT ${USER_PUBLIC_COLS} FROM users WHERE id = ?`).get(result.lastInsertRowid);
+    const token = jwt.sign({ userId: user.id }, JWT_SECRET, { expiresIn: '30d' });
+
+    res.status(201).json({ token, user });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Login
+router.post('/login', async (req, res) => {
+  try {
+    const { emailOrUsername, password } = req.body;
+
+    if (!emailOrUsername || !password) {
+      return res.status(400).json({ error: 'Email/Username and password are required' });
+    }
+
+    const identifier = emailOrUsername.trim().toLowerCase();
+    const userRow = db
+      .prepare('SELECT * FROM users WHERE email = ? OR username = ?')
+      .get(identifier, identifier);
+
+    if (!userRow) {
+      return res.status(401).json({ error: 'Invalid credentials' });
+    }
+
+    const isMatch = await bcrypt.compare(password, userRow.password_hash);
+    if (!isMatch) {
+      return res.status(401).json({ error: 'Invalid credentials' });
+    }
+
+    const token = jwt.sign({ userId: userRow.id }, JWT_SECRET, { expiresIn: '30d' });
+    const { password_hash, ...user } = userRow;
+
+    res.json({ token, user });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Continue with Google (logs in existing Gmail user or creates a new CircleSpace account)
+router.post('/google', async (req, res) => {
+  try {
+    const { email, name, avatarUrl = '' } = req.body;
+    if (!email || !email.trim()) {
+      return res.status(400).json({ error: 'Google email is required' });
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    let userRow = db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
+
+    if (!userRow) {
+      const displayName = (name || cleanEmail.split('@')[0] || 'Friend').trim();
+      const baseHandle =
+        displayName.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 12) || 'user';
+      let uniqueUsername = baseHandle;
+      let suffix = 1;
+      while (db.prepare('SELECT id FROM users WHERE username = ?').get(uniqueUsername)) {
+        uniqueUsername = `${baseHandle}_${suffix++}`;
+      }
+
+      const randomHash = await bcrypt.hash(`google_${Date.now()}_${Math.random()}`, 10);
+      const inviteCode = generateInviteCode();
+      const avatarColor = pickAvatarColor();
+
+      const result = db
+        .prepare(
+          `INSERT INTO users (name, username, email, password_hash, avatar_color, avatar_url, invite_code, auth_provider)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'google')`
+        )
+        .run(displayName, uniqueUsername, cleanEmail, randomHash, avatarColor, avatarUrl || '', inviteCode);
+
+      userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid);
+    } else if (avatarUrl && !userRow.avatar_url) {
+      db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?').run(avatarUrl, userRow.id);
+      userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userRow.id);
+    }
+
+    const token = jwt.sign({ userId: userRow.id }, JWT_SECRET, { expiresIn: '30d' });
+    const { password_hash, ...user } = userRow;
+
+    res.json({ token, user });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get current user profile + quick stats
+router.get('/me', authenticateToken, (req, res) => {
+  const userId = req.user.id;
+  const friendsCount = db
+    .prepare(
+      "SELECT COUNT(*) AS c FROM friendships WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'"
+    )
+    .get(userId, userId).c;
+  const groupsCount = db
+    .prepare('SELECT COUNT(*) AS c FROM group_members WHERE user_id = ?')
+    .get(userId).c;
+  const photosCount = db
+    .prepare('SELECT COUNT(*) AS c FROM photos WHERE uploaded_by = ?')
+    .get(userId).c;
+  const bestStreak = db
+    .prepare(
+      `SELECT COALESCE(MAX(g.streak_count), 0) AS s
+       FROM groups g JOIN group_members gm ON gm.group_id = g.id
+       WHERE gm.user_id = ?`
+    )
+    .get(userId).s;
+
+  res.json({
+    user: req.user,
+    stats: { friendsCount, groupsCount, photosCount, bestStreak },
+  });
+});
+
+// Update profile details (name, username, bio, birthday, status_text)
+router.put('/profile', authenticateToken, (req, res) => {
+  try {
+    const { name, username, bio, birthday, statusText } = req.body;
+    const updates = [];
+    const params = [];
+
+    if (typeof name === 'string' && name.trim()) {
+      updates.push('name = ?');
+      params.push(name.trim());
+    }
+
+    if (typeof username === 'string' && username.trim()) {
+      const cleanUsername = username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+      if (cleanUsername.length < 3) {
+        return res.status(400).json({ error: 'Username must be at least 3 alphanumeric characters' });
+      }
+      const conflict = db
+        .prepare('SELECT id FROM users WHERE username = ? AND id != ?')
+        .get(cleanUsername, req.user.id);
+      if (conflict) {
+        return res.status(409).json({ error: 'That username is already taken' });
+      }
+      updates.push('username = ?');
+      params.push(cleanUsername);
+    }
+
+    if (typeof bio === 'string') {
+      updates.push('bio = ?');
+      params.push(bio.trim().slice(0, 160));
+    }
+
+    if (typeof birthday === 'string') {
+      updates.push('birthday = ?');
+      params.push(birthday.trim().slice(0, 30));
+    }
+
+    if (typeof statusText === 'string') {
+      updates.push('status_text = ?');
+      params.push(statusText.trim().slice(0, 40) || 'Active');
+    }
+
+    if (updates.length === 0) {
+      return res.status(400).json({ error: 'No profile fields provided to update' });
+    }
+
+    params.push(req.user.id);
+    db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+
+    const user = db.prepare(`SELECT ${USER_PUBLIC_COLS} FROM users WHERE id = ?`).get(req.user.id);
+    res.json({ message: 'Profile updated', user });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Upload / update profile picture (supports both multipart file and base64 JSON)
+router.post('/avatar', authenticateToken, uploadAvatar.single('avatar'), (req, res) => {
+  try {
+    let avatarUrl = '';
+
+    if (req.file) {
+      avatarUrl = `/uploads/avatars/${req.file.filename}`;
+    } else if (req.body?.base64) {
+      const raw = req.body.base64.replace(/^data:image\/\w+;base64,/, '');
+      const filename = `dp_${Date.now()}_${Math.round(Math.random() * 1e6)}.jpg`;
+      fs.writeFileSync(path.join(avatarDir, filename), Buffer.from(raw, 'base64'));
+      avatarUrl = `/uploads/avatars/${filename}`;
+    } else {
+      return res.status(400).json({ error: 'Image is required' });
+    }
+
+    db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?').run(avatarUrl, req.user.id);
+    const user = db.prepare(`SELECT ${USER_PUBLIC_COLS} FROM users WHERE id = ?`).get(req.user.id);
+    res.json({ message: 'Profile photo updated', user });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Change password
+router.post('/password', authenticateToken, async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({ error: 'Current and new passwords are required' });
+    }
+    if (newPassword.length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters' });
+    }
+
+    const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
+    const valid = await bcrypt.compare(currentPassword, row.password_hash);
+    if (!valid) {
+      return res.status(401).json({ error: 'Current password is incorrect' });
+    }
+
+    const newHash = await bcrypt.hash(newPassword, 10);
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, req.user.id);
+
+    res.json({ message: 'Password updated successfully!' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Upgrade or switch subscription plan (Simulated checkout for demo/viva)
+router.post('/subscription', authenticateToken, (req, res) => {
+  const { tier } = req.body;
+  if (!['free', 'pro'].includes(tier)) {
+    return res.status(400).json({ error: 'Invalid subscription tier' });
+  }
+
+  db.prepare('UPDATE users SET subscription_tier = ? WHERE id = ?').run(tier, req.user.id);
+
+  const updatedUser = db.prepare(`SELECT ${USER_PUBLIC_COLS} FROM users WHERE id = ?`).get(req.user.id);
+
+  res.json({
+    message: tier === 'pro' ? 'Welcome to CircleSpace Pro!' : 'Switched to Free plan.',
+    user: updatedUser,
+  });
+});
+
+export default router;

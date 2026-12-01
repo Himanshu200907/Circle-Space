@@ -1,0 +1,1624 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  StyleSheet,
+  FlatList,
+  Modal,
+  Alert,
+  ScrollView,
+  KeyboardAvoidingView,
+  Platform,
+  Dimensions,
+  ImageBackground,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
+import { io } from 'socket.io-client';
+import * as ImagePicker from 'expo-image-picker';
+import {
+  useAudioRecorder,
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  createAudioPlayer,
+} from 'expo-audio';
+import { apiFetch, resolveMediaUrl } from '../api';
+import { getServerUrl } from '../config';
+import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
+import ScreenBackground from '../components/ScreenBackground';
+import FilteredPhoto, { PHOTO_FILTERS } from '../components/FilteredPhoto';
+import Avatar from '../components/Avatar';
+import UserProfileModal from '../components/UserProfileModal';
+
+const REACTION_EMOJIS = ['❤️', '🔥', '😂', '👍'];
+const GRID_TILE_SIZE = (Dimensions.get('window').width - 28) / 3;
+
+function formatTime(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(dateStr.replace(' ', 'T') + (dateStr.includes('Z') ? '' : 'Z'));
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function getReminderText(plan) {
+  if (!plan.alarm_enabled || !plan.event_timestamp) return null;
+  const target = new Date(plan.event_timestamp).getTime();
+  if (Number.isNaN(target)) return null;
+  const diffMins = Math.round((target - Date.now()) / 60000);
+  if (diffMins > 0 && diffMins <= 60) {
+    return `Get ready for "${plan.title}"! Starts in ${diffMins} mins`;
+  }
+  if (diffMins > 60) {
+    return `1-hr reminder alarm active`;
+  }
+  return null;
+}
+
+export default function GroupDetailScreen({ route, navigation }) {
+  const { groupId, groupName } = route.params;
+  const { user, token } = useAuth();
+  const { theme } = useTheme();
+  const insets = useSafeAreaInsets();
+
+  const [activeTab, setActiveTab] = useState('chat');
+  const [groupInfo, setGroupInfo] = useState({
+    name: groupName,
+    streak_count: 0,
+    avatar_url: '',
+    chat_bg_url: '',
+  });
+  const [messages, setMessages] = useState([]);
+  const [msgText, setMsgText] = useState('');
+  const [photos, setPhotos] = useState([]);
+  const [plans, setPlans] = useState([]);
+  const [polls, setPolls] = useState([]);
+  const [members, setMembers] = useState([]);
+  const [myRole, setMyRole] = useState('member');
+  const [allFriends, setAllFriends] = useState([]);
+
+  // Photo upload, filter & preview
+  const [captionModal, setCaptionModal] = useState(false);
+  const [pickedImage, setPickedImage] = useState(null);
+  const [photoCaption, setPhotoCaption] = useState('');
+  const [selectedFilter, setSelectedFilter] = useState('original');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [previewPhoto, setPreviewPhoto] = useState(null);
+
+  // Voice recording & playback
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const [recording, setRecording] = useState(false);
+  const [playingId, setPlayingId] = useState(null);
+  const playerRef = useRef(null);
+  const recordStartRef = useRef(0);
+
+  // Plan modal (with 1-hr alarm preset)
+  const [planModal, setPlanModal] = useState(false);
+  const [planTitle, setPlanTitle] = useState('');
+  const [planDate, setPlanDate] = useState('');
+  const [planTimestamp, setPlanTimestamp] = useState('');
+  const [planLocation, setPlanLocation] = useState('');
+  const [planDesc, setPlanDesc] = useState('');
+  const [alarmEnabled, setAlarmEnabled] = useState(true);
+
+  // WhatsApp-style Poll modal
+  const [pollModal, setPollModal] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState('');
+  const [pollOptions, setPollOptions] = useState(['', '', '']);
+
+  // Add member, Edit Group & Inspect Profile modals
+  const [addMemberModal, setAddMemberModal] = useState(false);
+  const [editGroupModal, setEditGroupModal] = useState(false);
+  const [editName, setEditName] = useState(groupName);
+  const [editDesc, setEditDesc] = useState('');
+  const [inspectUserId, setInspectUserId] = useState(null);
+
+  const socketRef = useRef(null);
+  const flatListRef = useRef(null);
+
+  useEffect(() => {
+    navigation.setOptions({
+      title: groupInfo.name || groupName,
+      headerRight: () => (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <TouchableOpacity onPress={pickChatBackground} style={{ padding: 6 }}>
+            <Ionicons name="image-outline" size={20} color={theme.ink} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => {
+              setEditName(groupInfo.name || groupName);
+              setEditDesc(groupInfo.description || '');
+              setEditGroupModal(true);
+            }}
+            style={{ padding: 6 }}
+          >
+            <Ionicons name="create-outline" size={20} color={theme.ink} />
+          </TouchableOpacity>
+        </View>
+      ),
+    });
+  }, [groupInfo, groupName, navigation, theme.ink]);
+
+  const loadAll = useCallback(async () => {
+    try {
+      const [mData, pData, plData, pollData, gData, fData] = await Promise.all([
+        apiFetch(`/api/groups/${groupId}/messages`, { token }),
+        apiFetch(`/api/groups/${groupId}/photos`, { token }),
+        apiFetch(`/api/groups/${groupId}/plans`, { token }),
+        apiFetch(`/api/groups/${groupId}/polls`, { token }),
+        apiFetch(`/api/groups/${groupId}`, { token }),
+        apiFetch('/api/friends', { token }),
+      ]);
+      setMessages(mData.messages || []);
+      setPhotos(pData.photos || []);
+      setPlans(plData.plans || []);
+      setPolls(pollData.polls || []);
+      if (gData.group) setGroupInfo(gData.group);
+      setMembers(gData.members || []);
+      setMyRole(gData.myRole || 'member');
+      setAllFriends(fData.friends || []);
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }, [groupId, token]);
+
+  useEffect(() => {
+    loadAll();
+
+    const socket = io(getServerUrl(), {
+      auth: { token },
+      transports: ['websocket', 'polling'],
+    });
+    socketRef.current = socket;
+
+    socket.on('connect', () => {
+      socket.emit('join_group', groupId);
+    });
+
+    socket.on('receive_message', (msg) => {
+      if (Number(msg.group_id) === Number(groupId)) {
+        setMessages((prev) => [...prev, msg]);
+      }
+    });
+
+    return () => {
+      socket.emit('leave_group', groupId);
+      socket.disconnect();
+      if (playerRef.current) {
+        playerRef.current.remove();
+        playerRef.current = null;
+      }
+    };
+  }, [groupId, token, loadAll]);
+
+  function handleSendText() {
+    if (!msgText.trim() || !socketRef.current) return;
+    socketRef.current.emit('send_message', { groupId, content: msgText.trim() });
+    setMsgText('');
+  }
+
+  async function startRecording() {
+    if (user?.subscription_tier !== 'pro') {
+      Alert.alert('Pro Feature', 'Voice messages are available on CircleSpace Pro (₹99/mo).', [
+        { text: 'Not Now', style: 'cancel' },
+        { text: 'Upgrade', onPress: () => navigation.navigate('MainTabs', { screen: 'Profile' }) },
+      ]);
+      return;
+    }
+    try {
+      const perm = await requestRecordingPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission needed', 'Microphone access is required for voice notes.');
+        return;
+      }
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
+      recordStartRef.current = Date.now();
+      setRecording(true);
+    } catch (err) {
+      Alert.alert('Recording Error', err.message);
+    }
+  }
+
+  async function stopAndSendRecording() {
+    if (!recording) return;
+    try {
+      await audioRecorder.stop();
+      let uri = audioRecorder.uri;
+      const durationSec = Math.max(1, Math.round((Date.now() - recordStartRef.current) / 1000));
+      setRecording(false);
+
+      if (!uri) {
+        Alert.alert('Recording Error', 'No audio file was captured.');
+        return;
+      }
+      if (!uri.startsWith('file://') && !uri.startsWith('content://')) {
+        uri = `file://${uri}`;
+      }
+
+      const ext = uri.split('.').pop()?.toLowerCase() || 'm4a';
+      const mimeType = ext === '3gp' ? 'audio/3gpp' : 'audio/mp4';
+
+      const form = new FormData();
+      form.append('audio', {
+        uri,
+        name: `voice_${Date.now()}.${ext}`,
+        type: mimeType,
+      });
+      form.append('durationSec', String(durationSec));
+
+      await apiFetch(`/api/groups/${groupId}/voice`, {
+        method: 'POST',
+        token,
+        body: form,
+        isFormData: true,
+      });
+    } catch (err) {
+      setRecording(false);
+      Alert.alert('Voice Upload Error', err.message);
+    }
+  }
+
+  async function playVoiceNote(msg) {
+    try {
+      if (playerRef.current) {
+        playerRef.current.remove();
+        playerRef.current = null;
+      }
+      if (playingId === msg.id) {
+        setPlayingId(null);
+        return;
+      }
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+      setPlayingId(msg.id);
+      const player = createAudioPlayer(resolveMediaUrl(msg.content));
+      playerRef.current = player;
+      player.addListener('playbackStatusUpdate', (st) => {
+        if (st.didJustFinish) {
+          setPlayingId(null);
+        }
+      });
+      player.play();
+    } catch (err) {
+      setPlayingId(null);
+      Alert.alert('Playback Error', err.message);
+    }
+  }
+
+  async function pickPhoto(fromCamera) {
+    const perm = fromCamera
+      ? await ImagePicker.requestCameraPermissionsAsync()
+      : await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+    if (!perm.granted) {
+      Alert.alert('Permission needed', 'Please allow camera or photo library access.');
+      return;
+    }
+
+    const result = fromCamera
+      ? await ImagePicker.launchCameraAsync({ quality: 0.7, base64: true })
+      : await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ['images'],
+          quality: 0.7,
+          base64: true,
+        });
+
+    if (!result.canceled && result.assets?.[0]) {
+      setPickedImage(result.assets[0]);
+      setPhotoCaption('');
+      setSelectedFilter('original');
+      setCaptionModal(true);
+    }
+  }
+
+  async function uploadPickedPhoto() {
+    if (!pickedImage) return;
+    try {
+      setUploadingPhoto(true);
+      let resData;
+      if (pickedImage.base64) {
+        resData = await apiFetch(`/api/groups/${groupId}/photos`, {
+          method: 'POST',
+          token,
+          body: {
+            base64: pickedImage.base64,
+            caption: photoCaption,
+            filter: selectedFilter,
+          },
+        });
+      } else {
+        const uri =
+          pickedImage.uri.startsWith('file://') || pickedImage.uri.startsWith('content://')
+            ? pickedImage.uri
+            : `file://${pickedImage.uri}`;
+        const form = new FormData();
+        form.append('photo', {
+          uri,
+          name: `photo_${Date.now()}.jpg`,
+          type: pickedImage.mimeType || 'image/jpeg',
+        });
+        form.append('caption', photoCaption);
+        form.append('filter', selectedFilter);
+
+        resData = await apiFetch(`/api/groups/${groupId}/photos`, {
+          method: 'POST',
+          token,
+          body: form,
+          isFormData: true,
+        });
+      }
+
+      setCaptionModal(false);
+      setPickedImage(null);
+      if (resData?.streakCount) {
+        setGroupInfo((prev) => ({ ...prev, streak_count: resData.streakCount }));
+      }
+      loadAll();
+    } catch (err) {
+      Alert.alert('Upload Error', err.message);
+    } finally {
+      setUploadingPhoto(false);
+    }
+  }
+
+  async function pickGroupAvatar() {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) return;
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.65,
+      base64: true,
+    });
+    if (!result.canceled && result.assets?.[0]) {
+      try {
+        const data = await apiFetch(`/api/groups/${groupId}/avatar`, {
+          method: 'POST',
+          token,
+          body: { base64: result.assets[0].base64 },
+        });
+        setGroupInfo(data.group);
+        Alert.alert('Updated', 'Group photo updated!');
+      } catch (err) {
+        Alert.alert('Error', err.message);
+      }
+    }
+  }
+
+  async function pickChatBackground() {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Permission needed', 'Allow photo library access to set a custom chat background.');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.7,
+      base64: true,
+    });
+    if (!result.canceled && result.assets?.[0]) {
+      try {
+        const data = await apiFetch(`/api/groups/${groupId}/chat-bg`, {
+          method: 'POST',
+          token,
+          body: { base64: result.assets[0].base64 },
+        });
+        setGroupInfo(data.group);
+        Alert.alert('Wallpaper Updated', 'Your group chat background is now updated!');
+      } catch (err) {
+        Alert.alert('Upload Error', err.message);
+      }
+    }
+  }
+
+  async function resetChatBackground() {
+    try {
+      const data = await apiFetch(`/api/groups/${groupId}/chat-bg`, {
+        method: 'DELETE',
+        token,
+      });
+      setGroupInfo(data.group);
+      setEditGroupModal(false);
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  async function saveGroupInfo() {
+    if (!editName.trim()) return;
+    try {
+      const data = await apiFetch(`/api/groups/${groupId}`, {
+        method: 'PUT',
+        token,
+        body: { name: editName, description: editDesc },
+      });
+      setGroupInfo(data.group);
+      setEditGroupModal(false);
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  async function toggleReaction(photoId, emoji) {
+    try {
+      await apiFetch(`/api/groups/photos/${photoId}/react`, {
+        method: 'POST',
+        token,
+        body: { emoji },
+      });
+      const pData = await apiFetch(`/api/groups/${groupId}/photos`, { token });
+      setPhotos(pData.photos || []);
+      if (previewPhoto && previewPhoto.id === photoId) {
+        const updated = pData.photos.find((p) => p.id === photoId);
+        if (updated) setPreviewPhoto(updated);
+      }
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  async function deletePhoto(photoId) {
+    try {
+      await apiFetch(`/api/groups/photos/${photoId}`, { method: 'DELETE', token });
+      setPreviewPhoto(null);
+      loadAll();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  function applyQuickTime(hoursFromNow, label) {
+    const dt = new Date(Date.now() + hoursFromNow * 3600000);
+    setPlanTimestamp(dt.toISOString());
+    setPlanDate(
+      `${label} (${dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
+    );
+  }
+
+  async function createPlan() {
+    if (!planTitle.trim() || !planDate.trim()) {
+      Alert.alert('Missing Info', 'Enter a plan title and time.');
+      return;
+    }
+    try {
+      await apiFetch(`/api/groups/${groupId}/plans`, {
+        method: 'POST',
+        token,
+        body: {
+          title: planTitle,
+          eventDate: planDate,
+          location: planLocation,
+          description: planDesc,
+          eventTimestamp: planTimestamp,
+          alarmEnabled,
+        },
+      });
+      setPlanModal(false);
+      setPlanTitle('');
+      setPlanDate('');
+      setPlanTimestamp('');
+      setPlanLocation('');
+      setPlanDesc('');
+      loadAll();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  async function rsvpPlan(planId, status) {
+    try {
+      await apiFetch(`/api/groups/plans/${planId}/rsvp`, {
+        method: 'POST',
+        token,
+        body: { status },
+      });
+      loadAll();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  async function deletePlan(planId) {
+    try {
+      await apiFetch(`/api/groups/plans/${planId}`, { method: 'DELETE', token });
+      loadAll();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  async function createPoll() {
+    const validOpts = pollOptions.map((o) => o.trim()).filter(Boolean);
+    if (!pollQuestion.trim() || validOpts.length < 2) {
+      Alert.alert('Incomplete Poll', 'Enter a question and at least 2 options.');
+      return;
+    }
+    try {
+      await apiFetch(`/api/groups/${groupId}/polls`, {
+        method: 'POST',
+        token,
+        body: { question: pollQuestion, options: validOpts },
+      });
+      setPollModal(false);
+      setPollQuestion('');
+      setPollOptions(['', '', '']);
+      loadAll();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  async function votePoll(pollId, optionIndex) {
+    try {
+      await apiFetch(`/api/groups/polls/${pollId}/vote`, {
+        method: 'POST',
+        token,
+        body: { optionIndex },
+      });
+      loadAll();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  async function deletePoll(pollId) {
+    try {
+      await apiFetch(`/api/groups/polls/${pollId}`, { method: 'DELETE', token });
+      loadAll();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  async function addFriendToGroup(friendId) {
+    try {
+      await apiFetch(`/api/groups/${groupId}/members`, {
+        method: 'POST',
+        token,
+        body: { friendId },
+      });
+      setAddMemberModal(false);
+      loadAll();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  async function removeOrLeave(targetUserId) {
+    try {
+      await apiFetch(`/api/groups/${groupId}/members/${targetUserId}`, {
+        method: 'DELETE',
+        token,
+      });
+      if (targetUserId === user.id) navigation.goBack();
+      else loadAll();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  const nonMemberFriends = allFriends.filter((f) => !members.some((m) => m.id === f.id));
+  const chatBgFullUrl = groupInfo.chat_bg_url ? resolveMediaUrl(groupInfo.chat_bg_url) : null;
+
+  // Check active 1-hr alarms for plans user said Going to
+  const upcomingAlarms = plans
+    .filter((p) => p.myRsvp === 'yes')
+    .map((p) => ({ plan: p, text: getReminderText(p) }))
+    .filter((item) => item.text && item.text.includes('Starts in'));
+
+  const chatBody = (
+    <View style={{ flex: 1, backgroundColor: chatBgFullUrl ? 'rgba(0,0,0,0.22)' : 'transparent' }}>
+      <FlatList
+        ref={flatListRef}
+        data={messages}
+        keyExtractor={(item) => String(item.id)}
+        contentContainerStyle={{ padding: 14, paddingBottom: 16 }}
+        onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
+        ListEmptyComponent={
+          <Text
+            style={[
+              styles.emptyCenter,
+              {
+                color: chatBgFullUrl ? '#fff' : theme.textMuted,
+                backgroundColor: chatBgFullUrl ? 'rgba(0,0,0,0.45)' : 'transparent',
+                alignSelf: 'center',
+                paddingHorizontal: 14,
+                paddingVertical: 8,
+                borderRadius: 12,
+              },
+            ]}
+          >
+            Say hi to start the conversation in {groupInfo.name}.
+          </Text>
+        }
+        renderItem={({ item }) => {
+          const isMe = item.sender_id === user.id;
+          return (
+            <View
+              style={[
+                styles.msgBubble,
+                isMe
+                  ? { alignSelf: 'flex-end', backgroundColor: theme.bubbleMe, borderBottomRightRadius: 4 }
+                  : {
+                      alignSelf: 'flex-start',
+                      backgroundColor: theme.bubbleOther,
+                      borderBottomLeftRadius: 4,
+                      borderWidth: 1,
+                      borderColor: theme.border,
+                    },
+              ]}
+            >
+              {!isMe && (
+                <Text style={[styles.msgSender, { color: theme.accentText }]}>
+                  {item.sender_name}
+                </Text>
+              )}
+              {item.type === 'voice' ? (
+                <TouchableOpacity style={styles.voiceRow} onPress={() => playVoiceNote(item)}>
+                  <Ionicons
+                    name={playingId === item.id ? 'pause-circle' : 'play-circle'}
+                    size={26}
+                    color={isMe ? '#fff' : theme.accent}
+                  />
+                  <Text style={[styles.msgText, { color: isMe ? '#fff' : theme.ink }]}>
+                    Voice note • {item.duration_sec}s
+                  </Text>
+                </TouchableOpacity>
+              ) : (
+                <Text style={[styles.msgText, { color: isMe ? '#fff' : theme.ink }]}>
+                  {item.content}
+                </Text>
+              )}
+              <Text
+                style={[
+                  styles.msgTime,
+                  { color: isMe ? 'rgba(255,255,255,0.75)' : theme.textMuted },
+                ]}
+              >
+                {formatTime(item.created_at)}
+              </Text>
+            </View>
+          );
+        }}
+      />
+
+      <View
+        style={[
+          styles.chatInputBar,
+          {
+            backgroundColor: theme.surface,
+            borderTopColor: theme.border,
+            paddingBottom: Math.max(insets.bottom, 10),
+          },
+        ]}
+      >
+        <TouchableOpacity
+          style={[
+            styles.micBtn,
+            { backgroundColor: recording ? theme.danger : theme.surfaceMuted },
+          ]}
+          onPress={recording ? stopAndSendRecording : startRecording}
+        >
+          <Ionicons
+            name={recording ? 'stop' : 'mic-outline'}
+            size={20}
+            color={recording ? '#fff' : theme.inkSoft}
+          />
+        </TouchableOpacity>
+        <TextInput
+          style={[styles.chatInput, { backgroundColor: theme.surfaceMuted, color: theme.ink }]}
+          placeholder={recording ? 'Recording... tap stop to send' : 'Message...'}
+          placeholderTextColor={theme.placeholder}
+          value={msgText}
+          onChangeText={setMsgText}
+          editable={!recording}
+        />
+        <TouchableOpacity
+          style={[
+            styles.sendBtn,
+            { backgroundColor: theme.primary },
+            !msgText.trim() && { opacity: 0.4 },
+          ]}
+          onPress={handleSendText}
+          disabled={!msgText.trim()}
+        >
+          <Ionicons name="arrow-up" size={18} color={theme.primaryText || '#fff'} />
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+
+  return (
+    <ScreenBackground>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={90}
+      >
+        {/* Top Tabs */}
+        <View style={[styles.topTabs, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
+          {[
+            { id: 'chat', label: 'Chat', icon: 'chatbubble-outline' },
+            { id: 'photos', label: 'Photos', icon: 'images-outline' },
+            { id: 'plans', label: 'Plans & Polls', icon: 'calendar-outline' },
+            { id: 'members', label: 'Members', icon: 'people-outline' },
+          ].map((t) => {
+            const active = activeTab === t.id;
+            return (
+              <TouchableOpacity
+                key={t.id}
+                style={[styles.topTab, active && { backgroundColor: theme.accentSoft }]}
+                onPress={() => setActiveTab(t.id)}
+              >
+                <Ionicons
+                  name={t.icon}
+                  size={14}
+                  color={active ? theme.accentText : theme.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.topTabText,
+                    { color: active ? theme.accentText : theme.textMuted },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {t.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        {/* CHAT TAB (With Custom Gallery Background Support) */}
+        {activeTab === 'chat' &&
+          (chatBgFullUrl ? (
+            <ImageBackground source={{ uri: chatBgFullUrl }} style={{ flex: 1 }} resizeMode="cover">
+              {chatBody}
+            </ImageBackground>
+          ) : (
+            chatBody
+          ))}
+
+        {/* PHOTO WALL TAB */}
+        {activeTab === 'photos' && (
+          <View style={{ flex: 1 }}>
+            <View style={[styles.streakBanner, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
+              <Text style={[styles.streakTitle, { color: theme.ink }]}>
+                🔥 {groupInfo.streak_count || 0} Day Group Streak
+              </Text>
+              <Text style={[styles.streakSub, { color: theme.textMuted }]}>
+                Post a photo daily with your friends to keep your streak alive!
+              </Text>
+            </View>
+
+            <View style={styles.photoActionRow}>
+              <TouchableOpacity
+                style={[styles.photoBtnSecondary, { backgroundColor: theme.surface, borderColor: theme.border }]}
+                onPress={() => pickPhoto(false)}
+              >
+                <Ionicons name="images-outline" size={18} color={theme.ink} />
+                <Text style={[styles.photoBtnSecondaryText, { color: theme.ink }]}>Gallery</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.photoBtnPrimary, { backgroundColor: theme.primary }]}
+                onPress={() => pickPhoto(true)}
+              >
+                <Ionicons name="camera-outline" size={18} color={theme.primaryText || '#fff'} />
+                <Text style={[styles.photoBtnPrimaryText, { color: theme.primaryText || '#fff' }]}>
+                  Camera
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <FlatList
+              data={photos}
+              numColumns={3}
+              keyExtractor={(item) => String(item.id)}
+              contentContainerStyle={{ paddingHorizontal: 10, paddingBottom: Math.max(insets.bottom, 24) }}
+              ListEmptyComponent={
+                <View style={styles.emptyBox}>
+                  <Ionicons name="images-outline" size={34} color={theme.placeholder} />
+                  <Text style={[styles.emptyCenter, { color: theme.textMuted }]}>
+                    Shared photo wall is empty. Upload memories with Retro filters!
+                  </Text>
+                </View>
+              }
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  style={[styles.photoTile, { backgroundColor: theme.surfaceMuted }]}
+                  onPress={() => setPreviewPhoto(item)}
+                >
+                  <FilteredPhoto
+                    uri={resolveMediaUrl(item.image_url)}
+                    filter={item.filter || 'original'}
+                    style={styles.photoImg}
+                  />
+                  {item.reactions?.length > 0 && (
+                    <View style={styles.photoBadgeOverlay}>
+                      <Text style={styles.photoBadgeText}>
+                        {item.reactions[0].emoji} {item.reactions.reduce((acc, r) => acc + r.count, 0)}
+                      </Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              )}
+            />
+          </View>
+        )}
+
+        {/* PLANS & WHATSAPP-STYLE POLLS TAB */}
+        {activeTab === 'plans' && (
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: Math.max(insets.bottom, 24) }}>
+            {/* 1-Hour Reminder Alert Banner */}
+            {upcomingAlarms.map((a, idx) => (
+              <View
+                key={idx}
+                style={[styles.alarmBanner, { backgroundColor: theme.warningSoft, borderColor: theme.warning }]}
+              >
+                <Ionicons name="alarm" size={20} color={theme.warning} />
+                <Text style={{ color: theme.ink, fontSize: 13, fontWeight: '700', flex: 1 }}>
+                  {a.text}
+                </Text>
+              </View>
+            ))}
+
+            <View style={{ flexDirection: 'row', gap: 10, marginBottom: 16 }}>
+              <TouchableOpacity
+                style={[styles.createPlanBtn, { flex: 1, marginBottom: 0, backgroundColor: theme.primary }]}
+                onPress={() => setPlanModal(true)}
+              >
+                <Ionicons name="calendar-outline" size={17} color={theme.primaryText || '#fff'} />
+                <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700', fontSize: 13 }}>
+                  + New Plan
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.createPlanBtn, { flex: 1, marginBottom: 0, backgroundColor: theme.accent }]}
+                onPress={() => setPollModal(true)}
+              >
+                <Ionicons name="stats-chart-outline" size={17} color="#fff" />
+                <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>
+                  + New Poll
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Spacious WhatsApp-style Polls Section */}
+            {polls.map((poll) => (
+              <View
+                key={`poll_${poll.id}`}
+                style={[styles.pollCard, { backgroundColor: theme.surface, borderColor: theme.border }]}
+              >
+                <View style={styles.pollTop}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.pollTag, { color: theme.accentText }]}>POLL • {poll.creator_name}</Text>
+                    <Text style={[styles.pollQuestion, { color: theme.ink }]}>{poll.question}</Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>
+                      Select an option • {poll.totalVotes} {poll.totalVotes === 1 ? 'vote' : 'votes'}
+                    </Text>
+                  </View>
+                  {(poll.created_by === user.id || myRole === 'admin') && (
+                    <TouchableOpacity onPress={() => deletePoll(poll.id)} style={{ padding: 4 }}>
+                      <Ionicons name="trash-outline" size={17} color={theme.textMuted} />
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                <View style={{ gap: 10, marginTop: 14 }}>
+                  {poll.options.map((opt, idx) => {
+                    const votes = poll.counts[idx] || 0;
+                    const pct = poll.totalVotes > 0 ? Math.round((votes / poll.totalVotes) * 100) : 0;
+                    const selected = poll.myVote === idx;
+
+                    return (
+                      <TouchableOpacity
+                        key={idx}
+                        style={[
+                          styles.pollOptionBox,
+                          {
+                            borderColor: selected ? theme.accent : theme.border,
+                            backgroundColor: theme.surfaceMuted,
+                          },
+                        ]}
+                        onPress={() => votePoll(poll.id, idx)}
+                      >
+                        <View
+                          style={[
+                            styles.pollProgressFill,
+                            {
+                              width: `${pct}%`,
+                              backgroundColor: selected ? theme.accentSoft : 'rgba(128,128,128,0.12)',
+                            },
+                          ]}
+                        />
+                        <View style={styles.pollOptionContent}>
+                          <Ionicons
+                            name={selected ? 'checkmark-circle' : 'ellipse-outline'}
+                            size={20}
+                            color={selected ? theme.accent : theme.placeholder}
+                          />
+                          <Text style={[styles.pollOptionText, { color: theme.ink }]}>{opt}</Text>
+                          <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '700' }}>
+                            {votes} ({pct}%)
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            ))}
+
+            {/* Plans Section */}
+            {plans.length === 0 && polls.length === 0 ? (
+              <Text style={[styles.emptyCenter, { color: theme.textMuted }]}>
+                No plans or polls yet. Plan a cafe hangout or create a poll!
+              </Text>
+            ) : (
+              plans.map((p) => {
+                const remText = getReminderText(p);
+                return (
+                  <View
+                    key={p.id}
+                    style={[styles.planCard, { backgroundColor: theme.surface, borderColor: theme.border }]}
+                  >
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={[styles.planTitle, { color: theme.ink, flex: 1 }]}>{p.title}</Text>
+                      {(p.created_by === user.id || myRole === 'admin') && (
+                        <TouchableOpacity onPress={() => deletePlan(p.id)} style={{ padding: 4 }}>
+                          <Ionicons name="trash-outline" size={16} color={theme.textMuted} />
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                    <View style={styles.planMetaRow}>
+                      <Ionicons name="calendar-outline" size={14} color={theme.accent} />
+                      <Text style={[styles.planInfo, { color: theme.accentText }]}>{p.event_date}</Text>
+                    </View>
+                    {!!p.location && (
+                      <View style={styles.planMetaRow}>
+                        <Ionicons name="location-outline" size={14} color={theme.textMuted} />
+                        <Text style={[styles.planInfoMuted, { color: theme.textMuted }]}>{p.location}</Text>
+                      </View>
+                    )}
+                    {!!p.description && (
+                      <Text style={[styles.planDesc, { color: theme.inkSoft }]}>{p.description}</Text>
+                    )}
+                    {remText && (
+                      <View style={styles.planMetaRow}>
+                        <Ionicons name="alarm-outline" size={14} color={theme.warning} />
+                        <Text style={{ color: theme.warning, fontSize: 12, fontWeight: '700' }}>
+                          {remText}
+                        </Text>
+                      </View>
+                    )}
+
+                    <View style={styles.rsvpRow}>
+                      {[
+                        { key: 'yes', label: `Going (${p.counts.yes})`, bg: theme.successSoft, fg: theme.success },
+                        { key: 'maybe', label: `Maybe (${p.counts.maybe})`, bg: theme.warningSoft, fg: theme.warning },
+                        { key: 'no', label: `Can't (${p.counts.no})`, bg: theme.dangerSoft, fg: theme.danger },
+                      ].map((opt) => {
+                        const active = p.myRsvp === opt.key;
+                        return (
+                          <TouchableOpacity
+                            key={opt.key}
+                            style={[
+                              styles.rsvpBtn,
+                              { borderColor: theme.border },
+                              active && { backgroundColor: opt.bg, borderColor: opt.fg },
+                            ]}
+                            onPress={() => rsvpPlan(p.id, opt.key)}
+                          >
+                            <Text style={[styles.rsvpBtnText, { color: active ? opt.fg : theme.inkSoft }]}>
+                              {opt.label}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                );
+              })
+            )}
+          </ScrollView>
+        )}
+
+        {/* MEMBERS TAB */}
+        {activeTab === 'members' && (
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: Math.max(insets.bottom, 24) }}>
+            <View style={[styles.groupHeaderCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <TouchableOpacity onPress={pickGroupAvatar}>
+                <Avatar
+                  name={groupInfo.name}
+                  avatarUrl={groupInfo.avatar_url}
+                  color={theme.accent}
+                  size={56}
+                  borderRadius={16}
+                />
+              </TouchableOpacity>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: theme.ink, fontSize: 17, fontWeight: '700' }}>{groupInfo.name}</Text>
+                <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }}>
+                  {groupInfo.description || 'Tap photo to change group icon'}
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => {
+                  setEditName(groupInfo.name || groupName);
+                  setEditDesc(groupInfo.description || '');
+                  setEditGroupModal(true);
+                }}
+              >
+                <Text style={{ color: theme.accentText, fontWeight: '700', fontSize: 13 }}>Theme/Edit</Text>
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity
+              style={[styles.createPlanBtn, { backgroundColor: theme.primary }]}
+              onPress={() => setAddMemberModal(true)}
+            >
+              <Ionicons name="person-add-outline" size={17} color={theme.primaryText || '#fff'} />
+              <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700', fontSize: 14 }}>
+                Add Friend
+              </Text>
+            </TouchableOpacity>
+
+            {members.map((m) => (
+              <TouchableOpacity
+                key={m.id}
+                style={[styles.memberRow, { backgroundColor: theme.surface, borderColor: theme.border }]}
+                onPress={() => setInspectUserId(m.id)}
+              >
+                <Avatar name={m.name} avatarUrl={m.avatar_url} color={m.avatar_color} size={40} />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: theme.ink, fontWeight: '600', fontSize: 15 }}>
+                    {m.name} {m.role === 'admin' ? '• Admin' : ''}
+                  </Text>
+                  <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+                    @{m.username} {m.status_text ? `• ${m.status_text}` : ''}
+                  </Text>
+                </View>
+                {(myRole === 'admin' || m.id === user.id) && (
+                  <TouchableOpacity onPress={() => removeOrLeave(m.id)}>
+                    <Text style={{ color: theme.danger, fontWeight: '600', fontSize: 13 }}>
+                      {m.id === user.id ? 'Leave' : 'Remove'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        )}
+
+        {/* Post Photo + Filter Modal */}
+        <Modal visible={captionModal} transparent animationType="fade">
+          <View style={styles.modalBackdrop}>
+            <View style={[styles.modalCard, { backgroundColor: theme.surface }]}>
+              <Text style={[styles.modalTitle, { color: theme.ink }]}>Post to Photo Wall</Text>
+              {pickedImage && (
+                <FilteredPhoto uri={pickedImage.uri} filter={selectedFilter} style={styles.previewThumb} />
+              )}
+
+              <Text style={{ color: theme.inkSoft, fontSize: 12, fontWeight: '600', marginBottom: 6 }}>
+                Retro Filters
+              </Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+                {PHOTO_FILTERS.map((f) => {
+                  const active = selectedFilter === f.id;
+                  return (
+                    <TouchableOpacity
+                      key={f.id}
+                      style={[
+                        styles.filterChip,
+                        { backgroundColor: active ? theme.accent : theme.surfaceMuted },
+                      ]}
+                      onPress={() => setSelectedFilter(f.id)}
+                    >
+                      <Text style={{ color: active ? '#fff' : theme.inkSoft, fontSize: 12, fontWeight: '600' }}>
+                        {f.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+
+              <TextInput
+                style={[styles.modalInput, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                placeholder="Write a caption (optional)"
+                placeholderTextColor={theme.placeholder}
+                value={photoCaption}
+                onChangeText={setPhotoCaption}
+              />
+              <View style={styles.modalActions}>
+                <TouchableOpacity onPress={() => setCaptionModal(false)} style={{ padding: 10 }}>
+                  <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.primaryModalBtn, { backgroundColor: theme.primary }]}
+                  onPress={uploadPickedPhoto}
+                  disabled={uploadingPhoto}
+                >
+                  <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700' }}>
+                    {uploadingPhoto ? 'Posting...' : 'Post Photo'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Fullscreen Photo Preview */}
+        <Modal visible={Boolean(previewPhoto)} transparent animationType="fade">
+          <View style={styles.fullPhotoBackdrop}>
+            <View style={styles.fullTopBar}>
+              <Text style={styles.fullUploader}>
+                {previewPhoto?.uploader_name} • @{previewPhoto?.uploader_username}
+              </Text>
+              <TouchableOpacity onPress={() => setPreviewPhoto(null)}>
+                <Ionicons name="close" size={26} color="#fff" />
+              </TouchableOpacity>
+            </View>
+            {previewPhoto && (
+              <>
+                <FilteredPhoto
+                  uri={resolveMediaUrl(previewPhoto.image_url)}
+                  filter={previewPhoto.filter || 'original'}
+                  style={styles.fullPhotoImg}
+                  resizeMode="contain"
+                />
+                {!!previewPhoto.caption && <Text style={styles.fullCaption}>{previewPhoto.caption}</Text>}
+                <View style={styles.reactionBar}>
+                  {REACTION_EMOJIS.map((emoji) => {
+                    const found = previewPhoto.reactions?.find((r) => r.emoji === emoji);
+                    return (
+                      <TouchableOpacity
+                        key={emoji}
+                        style={[styles.reactChip, found?.reacted_by_me && { backgroundColor: theme.accent }]}
+                        onPress={() => toggleReaction(previewPhoto.id, emoji)}
+                      >
+                        <Text style={{ color: '#fff', fontSize: 15 }}>
+                          {emoji} {found?.count || 0}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                  {(previewPhoto.uploaded_by === user.id || myRole === 'admin') && (
+                    <TouchableOpacity
+                      style={[styles.reactChip, { backgroundColor: theme.danger }]}
+                      onPress={() => deletePhoto(previewPhoto.id)}
+                    >
+                      <Ionicons name="trash-outline" size={16} color="#fff" />
+                    </TouchableOpacity>
+                  )}
+                </View>
+              </>
+            )}
+          </View>
+        </Modal>
+
+        {/* Edit Group & Theme / Chat Wallpaper Modal */}
+        <Modal visible={editGroupModal} transparent animationType="slide">
+          <View style={styles.sheetBackdrop}>
+            <View style={[styles.sheetCard, { backgroundColor: theme.surface, paddingBottom: Math.max(insets.bottom, 20) }]}>
+              <Text style={[styles.modalTitle, { color: theme.ink }]}>Group Theme & Details</Text>
+
+              <TouchableOpacity style={styles.changePhotoRow} onPress={pickGroupAvatar}>
+                <Avatar
+                  name={groupInfo.name}
+                  avatarUrl={groupInfo.avatar_url}
+                  color={theme.accent}
+                  size={44}
+                  borderRadius={12}
+                />
+                <Text style={{ color: theme.accentText, fontWeight: '700', fontSize: 14 }}>
+                  Change Group Icon Photo
+                </Text>
+              </TouchableOpacity>
+
+              <View style={[styles.bgThemeCard, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 14 }}>
+                    Chat Background Wallpaper
+                  </Text>
+                  <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+                    Upload any photo (puppy, memories, aesthetic) from gallery
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={[styles.uploadBgBtn, { backgroundColor: theme.accent }]}
+                  onPress={pickChatBackground}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Gallery</Text>
+                </TouchableOpacity>
+              </View>
+
+              {!!groupInfo.chat_bg_url && (
+                <TouchableOpacity onPress={resetChatBackground} style={{ marginBottom: 12 }}>
+                  <Text style={{ color: theme.danger, fontSize: 12, fontWeight: '700' }}>
+                    Reset Chat Background to Default
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              <TextInput
+                style={[styles.modalInput, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                placeholder="Space Name"
+                placeholderTextColor={theme.placeholder}
+                value={editName}
+                onChangeText={setEditName}
+              />
+              <TextInput
+                style={[styles.modalInput, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                placeholder="Description"
+                placeholderTextColor={theme.placeholder}
+                value={editDesc}
+                onChangeText={setEditDesc}
+              />
+              <View style={styles.modalActions}>
+                <TouchableOpacity onPress={() => setEditGroupModal(false)} style={{ padding: 10 }}>
+                  <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.primaryModalBtn, { backgroundColor: theme.primary }]}
+                  onPress={saveGroupInfo}
+                >
+                  <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700' }}>Save</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Create Plan Modal (with 1-hr Alarm Presets) */}
+        <Modal visible={planModal} transparent animationType="slide">
+          <View style={styles.sheetBackdrop}>
+            <View style={[styles.sheetCard, { backgroundColor: theme.surface, paddingBottom: Math.max(insets.bottom, 20) }]}>
+              <Text style={[styles.modalTitle, { color: theme.ink }]}>New Hangout Plan</Text>
+              <TextInput
+                style={[styles.modalInput, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                placeholder="Title (e.g. Cafe Meetup)"
+                placeholderTextColor={theme.placeholder}
+                value={planTitle}
+                onChangeText={setPlanTitle}
+              />
+
+              <Text style={{ color: theme.inkSoft, fontSize: 12, fontWeight: '600', marginBottom: 6 }}>
+                Quick Time (for 1-hr Reminder Alarm)
+              </Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+                {[
+                  { hrs: 0.75, label: 'In 45 mins' },
+                  { hrs: 2, label: 'In 2 hrs' },
+                  { hrs: 4, label: 'In 4 hrs' },
+                  { hrs: 24, label: 'Tomorrow' },
+                ].map((q) => (
+                  <TouchableOpacity
+                    key={q.label}
+                    style={[styles.filterChip, { backgroundColor: theme.surfaceMuted }]}
+                    onPress={() => applyQuickTime(q.hrs, q.label)}
+                  >
+                    <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '600' }}>{q.label}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+
+              <TextInput
+                style={[styles.modalInput, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                placeholder="Date & Time (e.g. Sat, 6:00 PM)"
+                placeholderTextColor={theme.placeholder}
+                value={planDate}
+                onChangeText={setPlanDate}
+              />
+              <TextInput
+                style={[styles.modalInput, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                placeholder="Place (e.g. CCD / Naya Raipur)"
+                placeholderTextColor={theme.placeholder}
+                value={planLocation}
+                onChangeText={setPlanLocation}
+              />
+              <TextInput
+                style={[styles.modalInput, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                placeholder="Notes (optional)"
+                placeholderTextColor={theme.placeholder}
+                value={planDesc}
+                onChangeText={setPlanDesc}
+              />
+
+              <TouchableOpacity
+                style={styles.alarmToggleRow}
+                onPress={() => setAlarmEnabled((prev) => !prev)}
+              >
+                <Ionicons
+                  name={alarmEnabled ? 'alarm' : 'alarm-outline'}
+                  size={20}
+                  color={alarmEnabled ? theme.accent : theme.textMuted}
+                />
+                <Text style={{ color: theme.ink, fontSize: 13, fontWeight: '600', flex: 1 }}>
+                  Notify Going members 1 hour before ("Get ready!")
+                </Text>
+                <Ionicons
+                  name={alarmEnabled ? 'checkbox' : 'square-outline'}
+                  size={20}
+                  color={alarmEnabled ? theme.accent : theme.placeholder}
+                />
+              </TouchableOpacity>
+
+              <View style={styles.modalActions}>
+                <TouchableOpacity onPress={() => setPlanModal(false)} style={{ padding: 10 }}>
+                  <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.primaryModalBtn, { backgroundColor: theme.primary }]}
+                  onPress={createPlan}
+                >
+                  <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700' }}>Post Plan</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Create WhatsApp-style Poll Modal */}
+        <Modal visible={pollModal} transparent animationType="slide">
+          <View style={styles.sheetBackdrop}>
+            <View style={[styles.sheetCard, { backgroundColor: theme.surface, paddingBottom: Math.max(insets.bottom, 20) }]}>
+              <Text style={[styles.modalTitle, { color: theme.ink }]}>Create Group Poll</Text>
+              <TextInput
+                style={[styles.modalInput, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                placeholder="Ask a question (e.g. Where should we go?)"
+                placeholderTextColor={theme.placeholder}
+                value={pollQuestion}
+                onChangeText={setPollQuestion}
+              />
+              {pollOptions.map((opt, idx) => (
+                <TextInput
+                  key={idx}
+                  style={[styles.modalInput, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                  placeholder={`Option ${idx + 1}${idx > 1 ? ' (optional)' : ''}`}
+                  placeholderTextColor={theme.placeholder}
+                  value={opt}
+                  onChangeText={(txt) => {
+                    const copy = [...pollOptions];
+                    copy[idx] = txt;
+                    setPollOptions(copy);
+                  }}
+                />
+              ))}
+              {pollOptions.length < 5 && (
+                <TouchableOpacity
+                  onPress={() => setPollOptions((prev) => [...prev, ''])}
+                  style={{ marginBottom: 10 }}
+                >
+                  <Text style={{ color: theme.accentText, fontWeight: '700', fontSize: 13 }}>
+                    + Add another option
+                  </Text>
+                </TouchableOpacity>
+              )}
+              <View style={styles.modalActions}>
+                <TouchableOpacity onPress={() => setPollModal(false)} style={{ padding: 10 }}>
+                  <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.primaryModalBtn, { backgroundColor: theme.accent }]}
+                  onPress={createPoll}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '700' }}>Create Poll</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Add Member Modal */}
+        <Modal visible={addMemberModal} transparent animationType="slide">
+          <View style={styles.sheetBackdrop}>
+            <View style={[styles.sheetCard, { backgroundColor: theme.surface, paddingBottom: Math.max(insets.bottom, 20) }]}>
+              <Text style={[styles.modalTitle, { color: theme.ink }]}>Add Friend to {groupInfo.name}</Text>
+              <ScrollView style={{ maxHeight: 240 }}>
+                {nonMemberFriends.length === 0 ? (
+                  <Text style={{ color: theme.textMuted, fontSize: 13 }}>
+                    All your connected friends are already in this group.
+                  </Text>
+                ) : (
+                  nonMemberFriends.map((f) => (
+                    <TouchableOpacity
+                      key={f.id}
+                      style={[styles.memberRow, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
+                      onPress={() => addFriendToGroup(f.id)}
+                    >
+                      <Text style={{ color: theme.ink, fontWeight: '600' }}>
+                        {f.name} (@{f.username})
+                      </Text>
+                      <Ionicons name="add-circle-outline" size={22} color={theme.accent} />
+                    </TouchableOpacity>
+                  ))
+                )}
+              </ScrollView>
+              <TouchableOpacity onPress={() => setAddMemberModal(false)} style={{ alignSelf: 'flex-end', padding: 10 }}>
+                <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Close</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
+
+        <UserProfileModal
+          userId={inspectUserId}
+          visible={Boolean(inspectUserId)}
+          onClose={() => setInspectUserId(null)}
+          onChanged={loadAll}
+          onMessagePress={(friend) => navigation.navigate('DirectChat', { friend })}
+        />
+      </KeyboardAvoidingView>
+    </ScreenBackground>
+  );
+}
+
+const styles = StyleSheet.create({
+  topTabs: { flexDirection: 'row', paddingHorizontal: 8, paddingVertical: 8, gap: 5, borderBottomWidth: 1 },
+  topTab: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 8,
+    borderRadius: 9,
+  },
+  topTabText: { fontSize: 11, fontWeight: '700' },
+  msgBubble: { maxWidth: '78%', paddingHorizontal: 13, paddingVertical: 9, borderRadius: 16, marginBottom: 8 },
+  msgSender: { fontSize: 11, fontWeight: '700', marginBottom: 2 },
+  msgText: { fontSize: 15, lineHeight: 20 },
+  msgTime: { fontSize: 10, alignSelf: 'flex-end', marginTop: 3 },
+  voiceRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  chatInputBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingTop: 8, gap: 8, borderTopWidth: 1 },
+  micBtn: { padding: 10, borderRadius: 20 },
+  chatInput: { flex: 1, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 9, fontSize: 14 },
+  sendBtn: { padding: 10, borderRadius: 20 },
+  streakBanner: { paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: 1 },
+  streakTitle: { fontSize: 14, fontWeight: '800' },
+  streakSub: { fontSize: 11, marginTop: 1 },
+  photoActionRow: { flexDirection: 'row', gap: 10, padding: 12 },
+  photoBtnSecondary: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderWidth: 1,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  photoBtnSecondaryText: { fontWeight: '600', fontSize: 14 },
+  photoBtnPrimary: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  photoBtnPrimaryText: { fontWeight: '600', fontSize: 14 },
+  photoTile: { width: GRID_TILE_SIZE, height: GRID_TILE_SIZE, margin: 2, borderRadius: 6, overflow: 'hidden' },
+  photoImg: { width: '100%', height: '100%' },
+  photoBadgeOverlay: {
+    position: 'absolute',
+    bottom: 4,
+    right: 4,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 10,
+  },
+  photoBadgeText: { color: '#fff', fontSize: 10, fontWeight: '600' },
+  emptyBox: { alignItems: 'center', marginTop: 48, paddingHorizontal: 28, gap: 8 },
+  emptyCenter: { textAlign: 'center', marginTop: 20, fontSize: 13 },
+  alarmBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  createPlanBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 11,
+    borderRadius: 11,
+    marginBottom: 14,
+  },
+  pollCard: { borderRadius: 18, padding: 18, marginBottom: 14, borderWidth: 1 },
+  pollTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  pollTag: { fontSize: 10, fontWeight: '800', letterSpacing: 0.7, marginBottom: 3 },
+  pollQuestion: { fontSize: 17, fontWeight: '800', lineHeight: 22 },
+  pollOptionBox: {
+    borderRadius: 12,
+    borderWidth: 1,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  pollProgressFill: { position: 'absolute', left: 0, top: 0, bottom: 0 },
+  pollOptionContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+  pollOptionText: { flex: 1, fontSize: 14, fontWeight: '600' },
+  planCard: { borderRadius: 14, padding: 15, marginBottom: 12, borderWidth: 1 },
+  planTitle: { fontSize: 16, fontWeight: '700', marginBottom: 6 },
+  planMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 3 },
+  planInfo: { fontSize: 13, fontWeight: '600' },
+  planInfoMuted: { fontSize: 13 },
+  planDesc: { fontSize: 13, marginTop: 6 },
+  rsvpRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
+  rsvpBtn: { flex: 1, paddingVertical: 8, borderRadius: 8, borderWidth: 1, alignItems: 'center' },
+  rsvpBtnText: { fontSize: 12, fontWeight: '600' },
+  groupHeaderCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  memberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 12,
+    borderRadius: 12,
+    marginBottom: 8,
+    gap: 12,
+    borderWidth: 1,
+  },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: 20 },
+  modalCard: { borderRadius: 16, padding: 18 },
+  sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
+  sheetCard: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20 },
+  modalTitle: { fontSize: 18, fontWeight: '700', marginBottom: 12 },
+  previewThumb: { width: '100%', height: 190, borderRadius: 10, marginBottom: 12 },
+  filterChip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16, marginRight: 8 },
+  modalInput: { borderRadius: 10, padding: 12, marginBottom: 10, borderWidth: 1, fontSize: 14 },
+  modalActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 6 },
+  primaryModalBtn: { paddingHorizontal: 18, paddingVertical: 10, borderRadius: 10 },
+  changePhotoRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12 },
+  bgThemeCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginBottom: 10,
+  },
+  uploadBgBtn: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 9 },
+  alarmToggleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10, paddingVertical: 4 },
+  fullPhotoBackdrop: { flex: 1, backgroundColor: '#000', justifyContent: 'center', alignItems: 'center', padding: 16 },
+  fullTopBar: {
+    position: 'absolute',
+    top: 48,
+    left: 20,
+    right: 20,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    zIndex: 10,
+  },
+  fullUploader: { color: '#fff', fontSize: 14, fontWeight: '600' },
+  fullPhotoImg: { width: '100%', height: '65%' },
+  fullCaption: { color: '#fff', fontSize: 15, marginTop: 12, textAlign: 'center' },
+  reactionBar: { flexDirection: 'row', gap: 10, marginTop: 18 },
+  reactChip: { backgroundColor: 'rgba(255,255,255,0.16)', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20 },
+});
