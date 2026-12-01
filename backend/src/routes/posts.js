@@ -36,10 +36,41 @@ function saveImageFromReq(req, prefix) {
   return null;
 }
 
+// Home Feed: personal posts & blogs from me, accepted friends, and public accounts
+router.get('/feed', authenticateToken, (req, res) => {
+  const userId = req.user.id;
+  const rows = db
+    .prepare(
+      `SELECT p.*, u.name AS creator_name, u.username AS creator_username,
+              u.avatar_color AS creator_color, u.avatar_url AS creator_avatar,
+              u.subscription_tier AS creator_tier,
+              (SELECT COUNT(*) FROM post_likes WHERE post_id = p.id) AS likes_count,
+              EXISTS(SELECT 1 FROM post_likes WHERE post_id = p.id AND user_id = ?) AS liked_by_me
+       FROM personal_posts p
+       JOIN users u ON u.id = p.user_id
+       WHERE u.is_public = 1
+          OR p.user_id = ?
+          OR p.user_id IN (
+            SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END
+            FROM friendships
+            WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'
+          )
+       ORDER BY p.id DESC
+       LIMIT 60`
+    )
+    .all(userId, userId, userId, userId, userId);
+
+  res.json({ posts: rows });
+});
+
 // Get current user's personal posts & active 24h stories
 router.get('/me', authenticateToken, (req, res) => {
   const posts = db
-    .prepare('SELECT * FROM personal_posts WHERE user_id = ? ORDER BY id DESC')
+    .prepare(
+      `SELECT p.*,
+         (SELECT COUNT(*) FROM post_likes WHERE post_id = p.id) AS likes_count
+       FROM personal_posts p WHERE p.user_id = ? ORDER BY p.id DESC`
+    )
     .all(req.user.id);
 
   const stories = db
@@ -53,21 +84,42 @@ router.get('/me', authenticateToken, (req, res) => {
   res.json({ posts, stories });
 });
 
-// Create a personal profile post
+// Create a personal profile post (photo or blog, with optional song)
 router.post('/', authenticateToken, uploadPersonal.single('photo'), (req, res) => {
-  const imageUrl = saveImageFromReq(req, 'post');
-  if (!imageUrl) {
-    return res.status(400).json({ error: 'Photo is required' });
-  }
+  const imageUrl = saveImageFromReq(req, 'post') || '';
   const caption = (req.body.caption || '').trim();
   const filter = (req.body.filter || 'original').trim();
+  const postType = req.body.postType === 'blog' ? 'blog' : 'photo';
+  const song = (req.body.song || '').trim().slice(0, 80);
+
+  if (!imageUrl && !caption) {
+    return res.status(400).json({ error: 'Please add a photo or write a blog caption' });
+  }
 
   const result = db
-    .prepare('INSERT INTO personal_posts (user_id, image_url, caption, filter) VALUES (?, ?, ?, ?)')
-    .run(req.user.id, imageUrl, caption, filter);
+    .prepare(
+      'INSERT INTO personal_posts (user_id, image_url, caption, filter, post_type, song) VALUES (?, ?, ?, ?, ?, ?)'
+    )
+    .run(req.user.id, imageUrl, caption, filter, postType, song);
 
   const post = db.prepare('SELECT * FROM personal_posts WHERE id = ?').get(result.lastInsertRowid);
   res.status(201).json({ post });
+});
+
+// Toggle like on a personal post
+router.post('/:postId/like', authenticateToken, (req, res) => {
+  const postId = Number(req.params.postId);
+  const existing = db
+    .prepare('SELECT id FROM post_likes WHERE post_id = ? AND user_id = ?')
+    .get(postId, req.user.id);
+
+  if (existing) {
+    db.prepare('DELETE FROM post_likes WHERE id = ?').run(existing.id);
+    return res.json({ liked: false });
+  }
+
+  db.prepare('INSERT INTO post_likes (post_id, user_id) VALUES (?, ?)').run(postId, req.user.id);
+  res.json({ liked: true });
 });
 
 // Delete own personal post
@@ -102,7 +154,6 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
     )
     .all(userId, userId, userId, userId);
 
-  // Group stories by user
   const byUser = new Map();
   for (const row of rows) {
     if (!byUser.has(row.user_id)) {

@@ -395,20 +395,12 @@ export default function LoginScreen() {
                 <View style={styles.googleHeader}>
                   <Ionicons name="logo-google" size={22} color="#DB4437" />
                   <Text style={[styles.modalTitle, { color: theme.ink, marginBottom: 0 }]}>
-                    Google Sign-In
+                    Choose a Google Account
                   </Text>
                 </View>
                 <Text style={[styles.modalDesc, { color: theme.textMuted, marginTop: 6 }]}>
-                  Real Google Web Sign-In requires a Google Cloud OAuth Client ID (add it in Server & OAuth Settings). Use quick Gmail sign-in below to test right now:
+                  Sign in instantly to CircleSpace with your Google account:
                 </Text>
-                <TouchableOpacity
-                  onPress={() => WebBrowser.openBrowserAsync('https://console.cloud.google.com/apis/credentials')}
-                  style={{ marginBottom: 12 }}
-                >
-                  <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>
-                    Open Google Cloud Console in Browser →
-                  </Text>
-                </TouchableOpacity>
                 <TextInput
                   style={[
                     styles.input,

@@ -12,6 +12,7 @@ import {
   Dimensions,
   Switch,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -22,10 +23,10 @@ import { getServerUrl, setServerUrl } from '../config';
 import ScreenBackground from '../components/ScreenBackground';
 import Avatar from '../components/Avatar';
 import BrandLogo from '../components/BrandLogo';
-import FilteredPhoto from '../components/FilteredPhoto';
+import FilteredPhoto, { PHOTO_FILTERS } from '../components/FilteredPhoto';
 import StoryViewerModal from '../components/StoryViewerModal';
 
-const TILE_SIZE = (Dimensions.get('window').width - 42) / 3;
+const TILE_SIZE = (Dimensions.get('window').width - 40) / 3;
 
 function formatJoined(dateStr) {
   if (!dateStr) return 'Recently';
@@ -34,7 +35,7 @@ function formatJoined(dateStr) {
   return d.toLocaleDateString([], { month: 'long', year: 'numeric' });
 }
 
-export default function ProfileScreen({ navigation }) {
+export default function ProfileScreen() {
   const {
     user,
     token,
@@ -56,7 +57,14 @@ export default function ProfileScreen({ navigation }) {
   const [busy, setBusy] = useState(false);
   const [serverInput, setServerInput] = useState(getServerUrl());
 
-  // Modals / Folders
+  // Settings Drawer + Sub-modals
+  const [settingsModal, setSettingsModal] = useState(false);
+  const [addPostModal, setAddPostModal] = useState(false);
+  const [newPostAsset, setNewPostAsset] = useState(null);
+  const [newPostFilter, setNewPostFilter] = useState('original');
+  const [newPostCaption, setNewPostCaption] = useState('');
+  const [newPostSong, setNewPostSong] = useState('');
+
   const [editModal, setEditModal] = useState(false);
   const [themesModal, setThemesModal] = useState(false);
   const [streaksModal, setStreaksModal] = useState(false);
@@ -71,6 +79,7 @@ export default function ProfileScreen({ navigation }) {
   const [username, setUsername] = useState(user?.username || '');
   const [bio, setBio] = useState(user?.bio || '');
   const [birthday, setBirthday] = useState(user?.birthday || '');
+  const [profileSong, setProfileSong] = useState(user?.profile_song || '');
 
   // Password form
   const [currentPw, setCurrentPw] = useState('');
@@ -124,18 +133,64 @@ export default function ProfileScreen({ navigation }) {
     }
   }
 
+  async function handleAddPersonalPost() {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Permission needed', 'Allow gallery access to post a photo.');
+      return;
+    }
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.72,
+      base64: true,
+    });
+    if (!res.canceled && res.assets?.[0]) {
+      setNewPostAsset(res.assets[0]);
+      setNewPostFilter('original');
+      setNewPostCaption('');
+      setNewPostSong('');
+      setAddPostModal(true);
+    }
+  }
+
+  async function submitPersonalPost() {
+    if (!newPostAsset?.base64) return;
+    try {
+      setBusy(true);
+      await apiFetch('/api/posts', {
+        method: 'POST',
+        token,
+        body: {
+          base64: newPostAsset.base64,
+          caption: newPostCaption,
+          filter: newPostFilter,
+          postType: 'photo',
+          song: newPostSong,
+        },
+      });
+      setAddPostModal(false);
+      setNewPostAsset(null);
+      loadMyContent();
+    } catch (err) {
+      Alert.alert('Upload Error', err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function openEditModal() {
     setName(user?.name || '');
     setUsername(user?.username || '');
     setBio(user?.bio || '');
     setBirthday(user?.birthday || '');
+    setProfileSong(user?.profile_song || '');
     setEditModal(true);
   }
 
   async function handleSaveProfile() {
     try {
       setBusy(true);
-      await updateProfile({ name, username, bio, birthday });
+      await updateProfile({ name, username, bio, birthday, profileSong });
       setEditModal(false);
       Alert.alert('Saved', 'Profile updated.');
     } catch (err) {
@@ -216,308 +271,425 @@ export default function ProfileScreen({ navigation }) {
     Alert.alert('Saved', `Connected to ${updated}`);
   }
 
+  function handleSignOut() {
+    // Close settings sheet immediately & sign out in 1 tap
+    setSettingsModal(false);
+    logout();
+  }
+
   return (
     <ScreenBackground>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.content}>
-        {/* Clean Instagram-style Profile Header: DP, Name (+Unique Pro Badge), @username, Bio, Birthday */}
-        <View style={[styles.profileCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-          <View style={styles.profileTop}>
-            <TouchableOpacity
-              onPress={() => (stories.length > 0 ? setStoryViewerOpen(true) : handlePickDp())}
-              style={[
-                styles.dpOuter,
-                stories.length > 0 && { borderColor: theme.accent, borderWidth: 2.5, padding: 2 },
-              ]}
-            >
-              <Avatar
-                name={user?.name}
-                avatarUrl={user?.avatar_url}
-                color={user?.avatar_color || theme.accent}
-                size={76}
-              />
-              <TouchableOpacity
-                style={[styles.dpCamBadge, { backgroundColor: theme.primary }]}
-                onPress={handlePickDp}
-              >
-                <Ionicons name="camera" size={12} color={theme.primaryText || '#fff'} />
-              </TouchableOpacity>
-            </TouchableOpacity>
+      <SafeAreaView edges={['top']} style={{ flex: 1 }}>
+        {/* Clean Instagram-style Top Bar: @username + top-right (+) Post & (⚙️) Settings */}
+        <View style={[styles.topBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Ionicons
+              name={isPublic ? 'earth-outline' : 'lock-closed-outline'}
+              size={16}
+              color={theme.inkSoft}
+            />
+            <Text style={[styles.topUsername, { color: theme.ink }]}>@{user?.username}</Text>
+            {isPro && (
+              <View style={styles.uniqueProBadge}>
+                <Ionicons name="diamond" size={10} color="#FEF3C7" />
+                <Text style={styles.uniqueProText}>PRO</Text>
+              </View>
+            )}
+          </View>
 
-            <View style={{ flex: 1 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+            <TouchableOpacity onPress={handleAddPersonalPost}>
+              <Ionicons name="add-circle-outline" size={25} color={theme.ink} />
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setSettingsModal(true)}>
+              <Ionicons name="settings-outline" size={23} color={theme.ink} />
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.content}>
+          {/* Pure IG Profile Header: DP, Name, @username, Bio, Song, Birthday — NO clutter */}
+          <View style={[styles.profileCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <View style={styles.profileTop}>
+              <TouchableOpacity
+                onPress={() => (stories.length > 0 ? setStoryViewerOpen(true) : handlePickDp())}
+                style={[
+                  styles.dpOuter,
+                  stories.length > 0 && { borderColor: theme.accent, borderWidth: 2.5, padding: 2 },
+                ]}
+              >
+                <Avatar
+                  name={user?.name}
+                  avatarUrl={user?.avatar_url}
+                  color={user?.avatar_color || theme.accent}
+                  size={78}
+                />
+                <TouchableOpacity
+                  style={[styles.dpCamBadge, { backgroundColor: theme.primary }]}
+                  onPress={handlePickDp}
+                >
+                  <Ionicons name="camera" size={12} color={theme.primaryText || '#fff'} />
+                </TouchableOpacity>
+              </TouchableOpacity>
+
+              <View style={{ flex: 1 }}>
                 <Text style={[styles.name, { color: theme.ink }]}>{user?.name}</Text>
-                {isPro && (
-                  <View style={styles.uniqueProBadge}>
-                    <Ionicons name="diamond" size={11} color="#FEF3C7" />
-                    <Text style={styles.uniqueProText}>CIRCLE PRO</Text>
+                <Text style={[styles.handle, { color: theme.textMuted }]}>@{user?.username}</Text>
+                <Text
+                  style={[
+                    styles.bioInline,
+                    { color: user?.bio ? theme.inkSoft : theme.placeholder },
+                  ]}
+                >
+                  {user?.bio || 'Add a bio about yourself...'}
+                </Text>
+
+                {!!user?.profile_song && (
+                  <View style={[styles.songChip, { backgroundColor: theme.accentSoft }]}>
+                    <Ionicons name="musical-notes" size={12} color={theme.accentText} />
+                    <Text style={{ color: theme.accentText, fontSize: 11, fontWeight: '700' }} numberOfLines={1}>
+                      {user.profile_song}
+                    </Text>
+                  </View>
+                )}
+
+                {!!user?.birthday && (
+                  <View style={styles.bdayRow}>
+                    <Ionicons name="gift-outline" size={13} color={theme.textMuted} />
+                    <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600' }}>
+                      {user.birthday}
+                    </Text>
                   </View>
                 )}
               </View>
-
-              <Text style={[styles.handle, { color: theme.textMuted }]}>@{user?.username}</Text>
-
-              <Text
-                style={[
-                  styles.bioInline,
-                  { color: user?.bio ? theme.inkSoft : theme.placeholder },
-                ]}
-              >
-                {user?.bio || 'Add a bio about yourself...'}
-              </Text>
-
-              {!!user?.birthday && (
-                <View style={styles.bdayRow}>
-                  <Ionicons name="gift-outline" size={13} color={theme.accentText} />
-                  <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '600' }}>
-                    {user.birthday}
-                  </Text>
-                </View>
-              )}
             </View>
-          </View>
 
-          <View style={styles.profileActionRow}>
             <TouchableOpacity
-              style={[styles.profileActionBtn, { backgroundColor: theme.surfaceMuted }]}
+              style={[styles.editProfileBtn, { backgroundColor: theme.surfaceMuted }]}
               onPress={openEditModal}
             >
               <Text style={{ color: theme.ink, fontSize: 13, fontWeight: '700' }}>Edit Profile</Text>
             </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.profileActionBtn, { backgroundColor: theme.primary }]}
-              onPress={() => navigation.navigate('Camera')}
-            >
-              <Ionicons name="add" size={16} color={theme.primaryText || '#fff'} />
-              <Text style={{ color: theme.primaryText || '#fff', fontSize: 13, fontWeight: '700' }}>
-                Post / 24h Story
+          </View>
+
+          {/* Personal Posts Grid ONLY */}
+          <View style={styles.gridHeader}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Ionicons name="grid-outline" size={15} color={theme.ink} />
+              <Text style={[styles.sectionTitle, { color: theme.ink, marginBottom: 0 }]}>
+                Posts ({posts.length})
               </Text>
+            </View>
+            <TouchableOpacity onPress={handleAddPersonalPost}>
+              <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>+ Add Post</Text>
             </TouchableOpacity>
           </View>
-        </View>
 
-        {/* Personal Posts Grid (Like Instagram) */}
-        <View style={styles.gridHeader}>
-          <Text style={[styles.sectionTitle, { color: theme.inkSoft, marginBottom: 0 }]}>
-            My Posts ({posts.length})
-          </Text>
-          <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-            {isPublic ? 'Public Profile' : 'Private Profile'}
-          </Text>
-        </View>
-
-        {posts.length === 0 ? (
-          <TouchableOpacity
-            style={[styles.emptyPosts, { backgroundColor: theme.surface, borderColor: theme.border }]}
-            onPress={() => navigation.navigate('Camera')}
-          >
-            <Ionicons name="camera-outline" size={26} color={theme.placeholder} />
-            <Text style={{ color: theme.textMuted, fontSize: 13 }}>
-              No personal posts yet. Tap Camera to share a photo!
-            </Text>
-          </TouchableOpacity>
-        ) : (
-          <View style={styles.postsGrid}>
-            {posts.map((p) => (
-              <TouchableOpacity key={p.id} onPress={() => setPreviewPost(p)} style={styles.postTile}>
-                <FilteredPhoto
-                  uri={resolveMediaUrl(p.image_url)}
-                  filter={p.filter || 'original'}
-                  style={styles.postImg}
-                />
-              </TouchableOpacity>
-            ))}
-          </View>
-        )}
-
-        {/* Settings & Account Folders */}
-        <Text style={[styles.sectionTitle, { color: theme.inkSoft, marginTop: 18 }]}>
-          Account & Settings
-        </Text>
-        <View style={[styles.menuCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-          {/* Theme Folder */}
-          <TouchableOpacity style={styles.menuRow} onPress={() => setThemesModal(true)}>
-            <View style={[styles.menuIconBox, { backgroundColor: theme.accentSoft }]}>
-              <Ionicons name="color-palette-outline" size={18} color={theme.accentText} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.menuTitle, { color: theme.ink }]}>Theme Folder</Text>
-              <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-                Current: {theme.name} ({themes.length} themes)
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
-          </TouchableOpacity>
-
-          <View style={[styles.divider, { backgroundColor: theme.border }]} />
-
-          {/* Account Privacy: Public / Private */}
-          <View style={styles.menuRow}>
-            <View style={[styles.menuIconBox, { backgroundColor: theme.surfaceMuted }]}>
-              <Ionicons
-                name={isPublic ? 'earth-outline' : 'lock-closed-outline'}
-                size={18}
-                color={theme.inkSoft}
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.menuTitle, { color: theme.ink }]}>
-                {isPublic ? 'Public Account' : 'Private Account'}
-              </Text>
-              <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-                {isPublic ? 'Anyone can view your posts & stories' : 'Only friends see your posts & stories'}
-              </Text>
-            </View>
-            <Switch
-              value={isPublic}
-              onValueChange={handleTogglePrivacy}
-              trackColor={{ false: theme.border, true: theme.accent }}
-              thumbColor="#fff"
-            />
-          </View>
-
-          <View style={[styles.divider, { backgroundColor: theme.border }]} />
-
-          {/* Activity & Streaks (moved out of main header!) */}
-          <TouchableOpacity style={styles.menuRow} onPress={() => setStreaksModal(true)}>
-            <View style={[styles.menuIconBox, { backgroundColor: theme.warningSoft }]}>
-              <Ionicons name="flame-outline" size={18} color={theme.warning} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.menuTitle, { color: theme.ink }]}>Streaks & Activity</Text>
-              <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-                Best group streak: {stats.bestStreak} days • {stats.friendsCount} friends
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
-          </TouchableOpacity>
-
-          <View style={[styles.divider, { backgroundColor: theme.border }]} />
-
-          {/* Change Password */}
-          <TouchableOpacity style={styles.menuRow} onPress={() => setPwModal(true)}>
-            <View style={[styles.menuIconBox, { backgroundColor: theme.surfaceMuted }]}>
-              <Ionicons name="key-outline" size={18} color={theme.inkSoft} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.menuTitle, { color: theme.ink }]}>Change Password</Text>
-              <Text style={{ color: theme.textMuted, fontSize: 11 }}>Update account password</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
-          </TouchableOpacity>
-
-          <View style={[styles.divider, { backgroundColor: theme.border }]} />
-
-          {/* About This Account */}
-          <TouchableOpacity style={styles.menuRow} onPress={() => setAboutAccountModal(true)}>
-            <View style={[styles.menuIconBox, { backgroundColor: theme.surfaceMuted }]}>
-              <Ionicons name="person-circle-outline" size={18} color={theme.inkSoft} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.menuTitle, { color: theme.ink }]}>About This Account</Text>
-              <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-                Joined {formatJoined(user?.created_at)}
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
-          </TouchableOpacity>
-
-          <View style={[styles.divider, { backgroundColor: theme.border }]} />
-
-          {/* About Our App */}
-          <TouchableOpacity style={styles.menuRow} onPress={() => setAboutAppModal(true)}>
-            <View style={[styles.menuIconBox, { backgroundColor: theme.surfaceMuted }]}>
-              <Ionicons name="information-circle-outline" size={18} color={theme.inkSoft} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.menuTitle, { color: theme.ink }]}>About CircleSpace</Text>
-              <Text style={{ color: theme.textMuted, fontSize: 11 }}>App info, version & features</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
-          </TouchableOpacity>
-
-          <View style={[styles.divider, { backgroundColor: theme.border }]} />
-
-          {/* Server Connection */}
-          <TouchableOpacity style={styles.menuRow} onPress={() => setServerModal(true)}>
-            <View style={[styles.menuIconBox, { backgroundColor: theme.surfaceMuted }]}>
-              <Ionicons name="server-outline" size={18} color={theme.inkSoft} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.menuTitle, { color: theme.ink }]}>Server Connection</Text>
-              <Text style={{ color: theme.textMuted, fontSize: 11 }} numberOfLines={1}>
-                {getServerUrl()}
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
-          </TouchableOpacity>
-        </View>
-
-        {/* Subscription Card (7 Free Groups / ₹99 Pro) */}
-        <Text style={[styles.sectionTitle, { color: theme.inkSoft }]}>Membership</Text>
-        <View
-          style={[
-            styles.planCard,
-            { backgroundColor: theme.surface, borderColor: isPro ? theme.accent : theme.border },
-          ]}
-        >
-          <View style={styles.planHeader}>
-            <Text style={[styles.planTitle, { color: theme.ink }]}>
-              {isPro ? 'CircleSpace Pro' : 'Free Plan'}
-            </Text>
-            <Text style={[styles.price, { color: theme.accentText }]}>
-              {isPro ? '₹99/mo' : 'Free'}
-            </Text>
-          </View>
-          <View style={{ gap: 6, marginBottom: 14 }}>
-            <Text style={{ color: theme.inkSoft, fontSize: 13 }}>
-              ✓ Unlimited Photo Wall, Retro Filters & 24h Stories
-            </Text>
-            <Text style={{ color: theme.inkSoft, fontSize: 13 }}>
-              {isPro ? '✓ Unlimited Groups & 50 members/group' : '✓ Up to 7 Free Groups (10 members each)'}
-            </Text>
-            <Text style={{ color: isPro ? theme.inkSoft : theme.placeholder, fontSize: 13 }}>
-              {isPro ? '✓ Voice Messages & Unique Circle Pro Badge' : '🔒 Voice Messages & Unique Pro Badge'}
-            </Text>
-          </View>
-
-          {isPro ? (
+          {posts.length === 0 ? (
             <TouchableOpacity
-              style={[styles.downgradeBtn, { backgroundColor: theme.surfaceMuted }]}
-              onPress={handleDowngrade}
-              disabled={busy}
+              style={[styles.emptyPosts, { backgroundColor: theme.surface, borderColor: theme.border }]}
+              onPress={handleAddPersonalPost}
             >
-              <Text style={{ color: theme.inkSoft, fontWeight: '600', fontSize: 13 }}>
-                Switch to Free Plan
+              <Ionicons name="images-outline" size={30} color={theme.placeholder} />
+              <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 14 }}>Share Your First Post</Text>
+              <Text style={{ color: theme.textMuted, fontSize: 12, textAlign: 'center' }}>
+                Tap + at the top right to post photos on your personal account.
               </Text>
             </TouchableOpacity>
           ) : (
-            <TouchableOpacity
-              style={[styles.upgradeBtn, { backgroundColor: theme.primary }]}
-              onPress={() => setRazorpayModal(true)}
-            >
-              <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700', fontSize: 14 }}>
-                Upgrade to Pro — ₹99/mo
-              </Text>
-            </TouchableOpacity>
+            <View style={styles.postsGrid}>
+              {posts.map((p) => (
+                <TouchableOpacity key={p.id} onPress={() => setPreviewPost(p)} style={styles.postTile}>
+                  {p.image_url ? (
+                    <FilteredPhoto
+                      uri={resolveMediaUrl(p.image_url)}
+                      filter={p.filter || 'original'}
+                      style={styles.postImg}
+                    />
+                  ) : (
+                    <View style={[styles.blogMiniTile, { backgroundColor: theme.surfaceMuted }]}>
+                      <Text style={{ color: theme.ink, fontSize: 11, fontWeight: '600' }} numberOfLines={4}>
+                        {p.caption}
+                      </Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              ))}
+            </View>
           )}
-        </View>
+        </ScrollView>
 
-        <TouchableOpacity
-          style={[styles.logoutBtn, { backgroundColor: theme.dangerSoft }]}
-          onPress={logout}
-        >
-          <Ionicons name="log-out-outline" size={18} color={theme.danger} />
-          <Text style={[styles.logoutText, { color: theme.danger }]}>Sign out</Text>
-        </TouchableOpacity>
+        {/* SETTINGS MODAL (Opened from top-right ⚙️ icon!) */}
+        <Modal visible={settingsModal} animationType="slide" transparent>
+          <View style={styles.sheetBackdrop}>
+            <View style={[styles.settingsSheet, { backgroundColor: theme.surface }]}>
+              <View style={styles.settingsHeader}>
+                <Text style={[styles.modalTitle, { color: theme.ink, marginBottom: 0 }]}>Settings</Text>
+                <TouchableOpacity onPress={() => setSettingsModal(false)}>
+                  <Ionicons name="close" size={24} color={theme.ink} />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView showsVerticalScrollIndicator={false}>
+                {/* Theme Folder */}
+                <TouchableOpacity
+                  style={styles.menuRow}
+                  onPress={() => {
+                    setSettingsModal(false);
+                    setThemesModal(true);
+                  }}
+                >
+                  <View style={[styles.menuIconBox, { backgroundColor: theme.accentSoft }]}>
+                    <Ionicons name="color-palette-outline" size={18} color={theme.accentText} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.menuTitle, { color: theme.ink }]}>Theme Folder</Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                      {theme.name} • {themes.length} themes
+                    </Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
+                </TouchableOpacity>
+
+                <View style={[styles.divider, { backgroundColor: theme.border }]} />
+
+                {/* Public / Private Account */}
+                <View style={styles.menuRow}>
+                  <View style={[styles.menuIconBox, { backgroundColor: theme.surfaceMuted }]}>
+                    <Ionicons
+                      name={isPublic ? 'earth-outline' : 'lock-closed-outline'}
+                      size={18}
+                      color={theme.inkSoft}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.menuTitle, { color: theme.ink }]}>
+                      {isPublic ? 'Public Account' : 'Private Account'}
+                    </Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                      {isPublic ? 'Everyone can see your posts' : 'Only friends see your posts'}
+                    </Text>
+                  </View>
+                  <Switch
+                    value={isPublic}
+                    onValueChange={handleTogglePrivacy}
+                    trackColor={{ false: theme.border, true: theme.accent }}
+                    thumbColor="#fff"
+                  />
+                </View>
+
+                <View style={[styles.divider, { backgroundColor: theme.border }]} />
+
+                {/* Activity & Streaks */}
+                <TouchableOpacity
+                  style={styles.menuRow}
+                  onPress={() => {
+                    setSettingsModal(false);
+                    setStreaksModal(true);
+                  }}
+                >
+                  <View style={[styles.menuIconBox, { backgroundColor: theme.warningSoft }]}>
+                    <Ionicons name="flame-outline" size={18} color={theme.warning} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.menuTitle, { color: theme.ink }]}>Streaks & Activity</Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                      Best streak: {stats.bestStreak} days
+                    </Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
+                </TouchableOpacity>
+
+                <View style={[styles.divider, { backgroundColor: theme.border }]} />
+
+                {/* Change Password */}
+                <TouchableOpacity
+                  style={styles.menuRow}
+                  onPress={() => {
+                    setSettingsModal(false);
+                    setPwModal(true);
+                  }}
+                >
+                  <View style={[styles.menuIconBox, { backgroundColor: theme.surfaceMuted }]}>
+                    <Ionicons name="key-outline" size={18} color={theme.inkSoft} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.menuTitle, { color: theme.ink }]}>Change Password</Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 11 }}>Update account password</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
+                </TouchableOpacity>
+
+                <View style={[styles.divider, { backgroundColor: theme.border }]} />
+
+                {/* Pro Subscription */}
+                <TouchableOpacity
+                  style={styles.menuRow}
+                  onPress={() => {
+                    setSettingsModal(false);
+                    if (isPro) {
+                      Alert.alert('CircleSpace Pro Active', 'Switch back to Free plan?', [
+                        { text: 'Keep Pro', style: 'cancel' },
+                        { text: 'Switch to Free', onPress: handleDowngrade },
+                      ]);
+                    } else {
+                      setRazorpayModal(true);
+                    }
+                  }}
+                >
+                  <View style={[styles.menuIconBox, { backgroundColor: theme.proBg }]}>
+                    <Ionicons name="diamond-outline" size={18} color={theme.proText} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.menuTitle, { color: theme.ink }]}>
+                      {isPro ? 'CircleSpace Pro (Active)' : 'Upgrade to CircleSpace Pro'}
+                    </Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                      {isPro ? 'Unlimited groups + Voice + Pro badge' : '₹99/mo • Up to 7 groups free'}
+                    </Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
+                </TouchableOpacity>
+
+                <View style={[styles.divider, { backgroundColor: theme.border }]} />
+
+                {/* About This Account */}
+                <TouchableOpacity
+                  style={styles.menuRow}
+                  onPress={() => {
+                    setSettingsModal(false);
+                    setAboutAccountModal(true);
+                  }}
+                >
+                  <View style={[styles.menuIconBox, { backgroundColor: theme.surfaceMuted }]}>
+                    <Ionicons name="person-circle-outline" size={18} color={theme.inkSoft} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.menuTitle, { color: theme.ink }]}>About This Account</Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 11 }}>Joined {formatJoined(user?.created_at)}</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
+                </TouchableOpacity>
+
+                <View style={[styles.divider, { backgroundColor: theme.border }]} />
+
+                {/* About Our App */}
+                <TouchableOpacity
+                  style={styles.menuRow}
+                  onPress={() => {
+                    setSettingsModal(false);
+                    setAboutAppModal(true);
+                  }}
+                >
+                  <View style={[styles.menuIconBox, { backgroundColor: theme.surfaceMuted }]}>
+                    <Ionicons name="information-circle-outline" size={18} color={theme.inkSoft} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.menuTitle, { color: theme.ink }]}>About CircleSpace</Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 11 }}>Version 1.0 • App overview</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
+                </TouchableOpacity>
+
+                <View style={[styles.divider, { backgroundColor: theme.border }]} />
+
+                {/* Server Connection */}
+                <TouchableOpacity
+                  style={styles.menuRow}
+                  onPress={() => {
+                    setSettingsModal(false);
+                    setServerModal(true);
+                  }}
+                >
+                  <View style={[styles.menuIconBox, { backgroundColor: theme.surfaceMuted }]}>
+                    <Ionicons name="server-outline" size={18} color={theme.inkSoft} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.menuTitle, { color: theme.ink }]}>Server Connection</Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 11 }} numberOfLines={1}>
+                      {getServerUrl()}
+                    </Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.logoutBtn, { backgroundColor: theme.dangerSoft, marginTop: 14 }]}
+                  onPress={handleSignOut}
+                >
+                  <Ionicons name="log-out-outline" size={18} color={theme.danger} />
+                  <Text style={[styles.logoutText, { color: theme.danger }]}>Sign out</Text>
+                </TouchableOpacity>
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Add Personal Post Modal (from top-right +) */}
+        <Modal visible={addPostModal} transparent animationType="fade">
+          <View style={styles.centerBackdrop}>
+            <View style={[styles.centerCard, { backgroundColor: theme.surface }]}>
+              <Text style={[styles.modalTitle, { color: theme.ink }]}>New Account Post</Text>
+              {newPostAsset && (
+                <FilteredPhoto
+                  uri={newPostAsset.uri}
+                  filter={newPostFilter}
+                  style={{ width: '100%', height: 200, borderRadius: 12, marginBottom: 10 }}
+                />
+              )}
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+                {PHOTO_FILTERS.map((f) => (
+                  <TouchableOpacity
+                    key={f.id}
+                    style={[
+                      styles.statusChip,
+                      { backgroundColor: newPostFilter === f.id ? theme.accent : theme.surfaceMuted },
+                    ]}
+                    onPress={() => setNewPostFilter(f.id)}
+                  >
+                    <Text style={{ color: newPostFilter === f.id ? '#fff' : theme.inkSoft, fontSize: 11, fontWeight: '700' }}>
+                      {f.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+              <TextInput
+                style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                placeholder="Write a caption..."
+                placeholderTextColor={theme.placeholder}
+                value={newPostCaption}
+                onChangeText={setNewPostCaption}
+              />
+              <TextInput
+                style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                placeholder="🎵 Add a song (optional)"
+                placeholderTextColor={theme.placeholder}
+                value={newPostSong}
+                onChangeText={setNewPostSong}
+              />
+              <View style={styles.modalActions}>
+                <TouchableOpacity onPress={() => setAddPostModal(false)} style={{ padding: 10 }}>
+                  <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.primaryModalBtn, { backgroundColor: theme.primary }]}
+                  onPress={submitPersonalPost}
+                  disabled={busy}
+                >
+                  <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700' }}>
+                    {busy ? 'Posting...' : 'Post'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
 
         {/* Theme Folder Sheet */}
         <Modal visible={themesModal} transparent animationType="slide">
           <View style={styles.sheetBackdrop}>
             <View style={[styles.sheetCard, { backgroundColor: theme.surface }]}>
               <Text style={[styles.modalTitle, { color: theme.ink }]}>Theme Folder</Text>
-              <Text style={{ color: theme.textMuted, fontSize: 12, marginBottom: 14 }}>
-                Choose a Light, Dark, or Retro theme — saved automatically.
-              </Text>
               {themes.map((t) => {
                 const active = t.id === themeId;
                 return (
@@ -614,7 +786,7 @@ export default function ProfileScreen({ navigation }) {
           </View>
         </Modal>
 
-        {/* About CircleSpace (Our App) Modal */}
+        {/* About CircleSpace Modal */}
         <Modal visible={aboutAppModal} transparent animationType="fade">
           <View style={styles.centerBackdrop}>
             <View style={[styles.centerCard, { backgroundColor: theme.surface, alignItems: 'center' }]}>
@@ -626,7 +798,7 @@ export default function ProfileScreen({ navigation }) {
                 Create memories with us and your friends
               </Text>
               <Text style={{ color: theme.textMuted, fontSize: 13, textAlign: 'center', lineHeight: 19 }}>
-                Built with React Native (Expo) + Node.js + Express + Socket.io + SQLite. Keep your school, college, and close friend groups isolated with shared photo walls, retro filters, 24h stories, polls, and hangout alarms.
+                Built with React Native (Expo) + Node.js + Express + Socket.io + SQLite. Separate private circles, retro live camera filters, 24h stories, polls, file sharing & hangout reminders.
               </Text>
               <TouchableOpacity onPress={() => setAboutAppModal(false)} style={{ alignSelf: 'flex-end', marginTop: 16 }}>
                 <Text style={{ color: theme.accentText, fontWeight: '700' }}>Close</Text>
@@ -646,14 +818,23 @@ export default function ProfileScreen({ navigation }) {
             </TouchableOpacity>
             {previewPost && (
               <>
-                <FilteredPhoto
-                  uri={resolveMediaUrl(previewPost.image_url)}
-                  filter={previewPost.filter || 'original'}
-                  style={{ width: '100%', height: '65%' }}
-                  resizeMode="contain"
-                />
+                {previewPost.image_url ? (
+                  <FilteredPhoto
+                    uri={resolveMediaUrl(previewPost.image_url)}
+                    filter={previewPost.filter || 'original'}
+                    style={{ width: '100%', height: '62%' }}
+                    resizeMode="contain"
+                  />
+                ) : null}
+                {!!previewPost.song && (
+                  <Text style={{ color: '#FDE68A', fontSize: 13, marginTop: 10, fontWeight: '700' }}>
+                    🎵 {previewPost.song}
+                  </Text>
+                )}
                 {!!previewPost.caption && (
-                  <Text style={{ color: '#fff', fontSize: 15, marginTop: 12 }}>{previewPost.caption}</Text>
+                  <Text style={{ color: '#fff', fontSize: 15, marginTop: 10, textAlign: 'center' }}>
+                    {previewPost.caption}
+                  </Text>
                 )}
                 <TouchableOpacity
                   style={{ marginTop: 18, backgroundColor: theme.danger, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 20 }}
@@ -728,7 +909,7 @@ export default function ProfileScreen({ navigation }) {
           </View>
         </Modal>
 
-        {/* Edit Profile Modal */}
+        {/* Edit Profile Modal (Name, Username, Bio, Song, Birthday) */}
         <Modal visible={editModal} transparent animationType="slide">
           <View style={styles.sheetBackdrop}>
             <View style={[styles.sheetCard, { backgroundColor: theme.surface }]}>
@@ -754,6 +935,13 @@ export default function ProfileScreen({ navigation }) {
                 placeholderTextColor={theme.placeholder}
                 value={bio}
                 onChangeText={setBio}
+              />
+              <TextInput
+                style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                placeholder="🎵 Profile Song (e.g. Yellow - Coldplay)"
+                placeholderTextColor={theme.placeholder}
+                value={profileSong}
+                onChangeText={setProfileSong}
               />
               <TextInput
                 style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
@@ -859,16 +1047,25 @@ export default function ProfileScreen({ navigation }) {
           visible={storyViewerOpen}
           onClose={() => setStoryViewerOpen(false)}
         />
-      </ScrollView>
+      </SafeAreaView>
     </ScreenBackground>
   );
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 16, paddingBottom: 40 },
-  profileCard: { borderRadius: 18, padding: 16, borderWidth: 1, marginBottom: 18 },
+  topBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+  },
+  topUsername: { fontSize: 17, fontWeight: '800' },
+  content: { padding: 16, paddingBottom: 36 },
+  profileCard: { borderRadius: 18, padding: 16, borderWidth: 1, marginBottom: 16 },
   profileTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 14 },
-  dpOuter: { position: 'relative', borderRadius: 44 },
+  dpOuter: { position: 'relative', borderRadius: 46 },
   dpCamBadge: {
     position: 'absolute',
     bottom: 0,
@@ -889,47 +1086,44 @@ const styles = StyleSheet.create({
     backgroundColor: '#1E1B4B',
     borderWidth: 1,
     borderColor: '#F59E0B',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 10,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 9,
   },
-  uniqueProText: { color: '#FDE68A', fontSize: 9, fontWeight: '900', letterSpacing: 0.6 },
+  uniqueProText: { color: '#FDE68A', fontSize: 9, fontWeight: '900' },
   handle: { fontSize: 13, marginTop: 1 },
   bioInline: { fontSize: 13, marginTop: 5, lineHeight: 18 },
-  bdayRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 6 },
-  profileActionRow: { flexDirection: 'row', gap: 10, marginTop: 14 },
-  profileActionBtn: {
-    flex: 1,
+  songChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    paddingVertical: 10,
+    alignSelf: 'flex-start',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
     borderRadius: 10,
+    marginTop: 6,
   },
-  gridHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
-  emptyPosts: { borderRadius: 14, padding: 20, borderWidth: 1, alignItems: 'center', gap: 6 },
+  bdayRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 5 },
+  editProfileBtn: { marginTop: 14, paddingVertical: 10, borderRadius: 10, alignItems: 'center' },
+  gridHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+  sectionTitle: { fontSize: 13, fontWeight: '700' },
+  emptyPosts: { borderRadius: 14, padding: 24, borderWidth: 1, alignItems: 'center', gap: 6 },
   postsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
   postTile: { width: TILE_SIZE, height: TILE_SIZE, borderRadius: 8, overflow: 'hidden' },
   postImg: { width: '100%', height: '100%' },
-  sectionTitle: { fontSize: 12, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.6, marginBottom: 8 },
-  menuCard: { borderRadius: 16, borderWidth: 1, marginBottom: 20 },
-  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 13 },
-  menuIconBox: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  menuTitle: { fontSize: 14, fontWeight: '700' },
-  divider: { height: 1 },
-  planCard: { borderRadius: 16, padding: 16, borderWidth: 1, marginBottom: 18 },
-  planHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
-  planTitle: { fontSize: 17, fontWeight: '700' },
-  price: { fontSize: 16, fontWeight: '700' },
-  upgradeBtn: { paddingVertical: 13, borderRadius: 11, alignItems: 'center' },
-  downgradeBtn: { paddingVertical: 11, borderRadius: 11, alignItems: 'center' },
-  logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 13, borderRadius: 12 },
-  logoutText: { fontWeight: '700', fontSize: 14 },
+  blogMiniTile: { flex: 1, padding: 8, justifyContent: 'center' },
   sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
+  settingsSheet: { borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 20, maxHeight: '85%' },
+  settingsHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
   sheetCard: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20 },
   centerBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 22 },
   centerCard: { borderRadius: 18, padding: 20 },
+  menuRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },
+  menuIconBox: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  menuTitle: { fontSize: 14, fontWeight: '700' },
+  divider: { height: 1 },
+  logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 13, borderRadius: 12 },
+  logoutText: { fontWeight: '700', fontSize: 14 },
   themeRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 12, marginBottom: 8 },
   swatchRow: { flexDirection: 'row', gap: 4 },
   swatch: { width: 16, height: 16, borderRadius: 8, borderWidth: 1, borderColor: 'rgba(0,0,0,0.1)' },
@@ -946,6 +1140,7 @@ const styles = StyleSheet.create({
   payMethodChip: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingVertical: 10, borderRadius: 10, borderWidth: 1 },
   razorpayPayBtn: { backgroundColor: '#1A459C', paddingHorizontal: 22, paddingVertical: 12, borderRadius: 10, minWidth: 150, alignItems: 'center' },
   input: { borderRadius: 9, padding: 11, borderWidth: 1, marginBottom: 10, fontSize: 13 },
+  statusChip: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: 14, marginRight: 6 },
   modalTitle: { fontSize: 18, fontWeight: '700', marginBottom: 12 },
   modalActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 6 },
   primaryModalBtn: { paddingHorizontal: 18, paddingVertical: 10, borderRadius: 10 },

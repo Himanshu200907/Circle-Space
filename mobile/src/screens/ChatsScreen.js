@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -6,6 +6,9 @@ import {
   StyleSheet,
   FlatList,
   ScrollView,
+  TextInput,
+  Share,
+  Alert,
   RefreshControl,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
@@ -15,127 +18,159 @@ import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import ScreenBackground from '../components/ScreenBackground';
 import Avatar from '../components/Avatar';
-import StoryViewerModal from '../components/StoryViewerModal';
+import UserProfileModal from '../components/UserProfileModal';
 
-export default function ChatsScreen({ navigation }) {
+export default function ChatsScreen({ navigation, route }) {
   const { token, user, pendingRequests, fetchNotifications } = useAuth();
   const { theme } = useTheme();
-  const [segment, setSegment] = useState('direct'); // 'direct' | 'groups'
+  const [segment, setSegment] = useState(route.params?.initialTab || 'direct'); // 'direct' | 'groups' | 'add'
+
   const [dms, setDms] = useState([]);
   const [groups, setGroups] = useState([]);
-  const [storyUsers, setStoryUsers] = useState([]);
-  const [activeStoryUser, setActiveStoryUser] = useState(null);
+  const [friends, setFriends] = useState([]);
+  const [incoming, setIncoming] = useState([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState([]);
+  const [inviteCodeInput, setInviteCodeInput] = useState('');
+  const [inspectUserId, setInspectUserId] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
 
-  const loadChats = useCallback(async () => {
+  useEffect(() => {
+    if (route.params?.initialTab) {
+      setSegment(route.params.initialTab);
+    }
+  }, [route.params?.initialTab]);
+
+  const loadAll = useCallback(async () => {
     try {
-      const [dmData, grpData, stData] = await Promise.all([
+      const [dmData, grpData, frData] = await Promise.all([
         apiFetch('/api/dm/conversations', { token }),
         apiFetch('/api/groups', { token }),
-        apiFetch('/api/posts/stories/feed', { token }),
+        apiFetch('/api/friends', { token }),
       ]);
       setDms(dmData.conversations || []);
       setGroups(grpData.groups || []);
-      setStoryUsers(stData.storyUsers || []);
+      setFriends(frData.friends || []);
+      setIncoming(frData.incomingRequests || []);
       fetchNotifications(token);
     } catch (err) {
-      console.log('Load chats error:', err.message);
+      console.log('Load messages error:', err.message);
     }
   }, [token, fetchNotifications]);
 
   useFocusEffect(
     useCallback(() => {
-      loadChats();
-    }, [loadChats])
+      loadAll();
+    }, [loadAll])
   );
 
   async function onRefresh() {
     setRefreshing(true);
-    await loadChats();
+    await loadAll();
     setRefreshing(false);
+  }
+
+  async function handleSearch(text) {
+    setSearchQuery(text);
+    if (!text.trim()) {
+      setSearchResults([]);
+      return;
+    }
+    try {
+      const data = await apiFetch(`/api/friends/search?q=${encodeURIComponent(text)}`, { token });
+      setSearchResults(data.users || []);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function sendRequest(targetUserId) {
+    try {
+      const data = await apiFetch('/api/friends/request', {
+        method: 'POST',
+        token,
+        body: { targetUserId },
+      });
+      Alert.alert('Request Sent', data.message);
+      handleSearch(searchQuery);
+      loadAll();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  async function respondRequest(friendshipId, action) {
+    try {
+      await apiFetch('/api/friends/respond', {
+        method: 'POST',
+        token,
+        body: { friendshipId, action },
+      });
+      loadAll();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  async function handleShareInvite() {
+    const message = `Add me on CircleSpace! Search @${user.username} or use my invite code: ${user.invite_code}`;
+    await Share.share({ message });
+  }
+
+  async function handleJoinByCode() {
+    const code = inviteCodeInput.trim();
+    if (!code) return;
+    try {
+      const cleanCode = code.includes('/') ? code.split('/').pop() : code;
+      const data = await apiFetch(`/api/friends/invite/${cleanCode}`, { method: 'POST', token });
+      Alert.alert('Connected', data.message);
+      setInviteCodeInput('');
+      loadAll();
+    } catch (err) {
+      Alert.alert('Invalid Code', err.message);
+    }
   }
 
   return (
     <ScreenBackground>
-      {/* 24-Hour Stories Bar */}
-      <View style={[styles.storiesBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 14, gap: 14 }}>
-          <TouchableOpacity style={styles.storyItem} onPress={() => navigation.navigate('Camera')}>
-            <View style={[styles.storyRingAdd, { borderColor: theme.border }]}>
-              <Avatar name={user?.name} avatarUrl={user?.avatar_url} color={user?.avatar_color} size={48} />
-              <View style={[styles.plusBadge, { backgroundColor: theme.accent }]}>
-                <Ionicons name="add" size={12} color="#fff" />
-              </View>
-            </View>
-            <Text style={[styles.storyName, { color: theme.textMuted }]} numberOfLines={1}>
-              Your Story
-            </Text>
-          </TouchableOpacity>
-
-          {storyUsers.map((su) => (
-            <TouchableOpacity
-              key={su.userId}
-              style={styles.storyItem}
-              onPress={() => setActiveStoryUser(su)}
-            >
-              <View style={[styles.storyRingActive, { borderColor: theme.accent }]}>
-                <Avatar name={su.name} avatarUrl={su.avatar_url} color={su.avatar_color} size={48} />
-              </View>
-              <Text style={[styles.storyName, { color: theme.ink }]} numberOfLines={1}>
-                {su.userId === user?.id ? 'My Story' : su.name.split(' ')[0]}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-      </View>
-
-      {/* Friend Request Alert */}
-      {pendingRequests.length > 0 && (
-        <TouchableOpacity
-          style={[styles.notifBar, { backgroundColor: theme.accentSoft, borderColor: theme.accent }]}
-          onPress={() => navigation.navigate('Friends')}
-        >
-          <Ionicons name="notifications-outline" size={17} color={theme.accentText} />
-          <Text style={[styles.notifText, { color: theme.accentText }]}>
-            {pendingRequests[0].name} sent you a friend request!
-          </Text>
-          <Text style={{ color: theme.accentText, fontWeight: '800', fontSize: 12 }}>View</Text>
-        </TouchableOpacity>
-      )}
-
-      {/* Direct vs Groups Switch + New Group Action */}
+      {/* 3-Space Switch inside Messages: Direct | Groups | Add Friend */}
       <View style={[styles.switchBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
         <View style={[styles.segmentWrap, { backgroundColor: theme.surfaceMuted }]}>
-          <TouchableOpacity
-            style={[styles.segmentBtn, segment === 'direct' && { backgroundColor: theme.surface }]}
-            onPress={() => setSegment('direct')}
-          >
-            <Ionicons
-              name="person-outline"
-              size={15}
-              color={segment === 'direct' ? theme.accent : theme.textMuted}
-            />
-            <Text style={[styles.segmentText, { color: segment === 'direct' ? theme.ink : theme.textMuted }]}>
-              Direct ({dms.length})
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.segmentBtn, segment === 'groups' && { backgroundColor: theme.surface }]}
-            onPress={() => setSegment('groups')}
-          >
-            <Ionicons
-              name="people-outline"
-              size={15}
-              color={segment === 'groups' ? theme.accent : theme.textMuted}
-            />
-            <Text style={[styles.segmentText, { color: segment === 'groups' ? theme.ink : theme.textMuted }]}>
-              Groups ({groups.length})
-            </Text>
-          </TouchableOpacity>
+          {[
+            { id: 'direct', label: `Direct (${dms.length})`, icon: 'person-outline' },
+            { id: 'groups', label: `Groups (${groups.length})`, icon: 'people-outline' },
+            {
+              id: 'add',
+              label: pendingRequests.length > 0 ? `Friends (${pendingRequests.length})` : 'Add Friend',
+              icon: 'person-add-outline',
+            },
+          ].map((tab) => {
+            const active = segment === tab.id;
+            return (
+              <TouchableOpacity
+                key={tab.id}
+                style={[styles.segmentBtn, active && { backgroundColor: theme.surface }]}
+                onPress={() => setSegment(tab.id)}
+              >
+                <Ionicons
+                  name={tab.icon}
+                  size={14}
+                  color={active ? theme.accent : theme.textMuted}
+                />
+                <Text
+                  style={[styles.segmentText, { color: active ? theme.ink : theme.textMuted }]}
+                  numberOfLines={1}
+                >
+                  {tab.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
       </View>
 
-      {segment === 'direct' ? (
+      {/* SUB-TAB 1: DIRECT MESSAGES */}
+      {segment === 'direct' && (
         <FlatList
           data={dms}
           keyExtractor={(item) => String(item.id)}
@@ -146,11 +181,11 @@ export default function ChatsScreen({ navigation }) {
               <Ionicons name="chatbubble-ellipses-outline" size={38} color={theme.placeholder} />
               <Text style={[styles.emptyTitle, { color: theme.ink }]}>No direct messages yet</Text>
               <Text style={[styles.emptySub, { color: theme.textMuted }]}>
-                Search friends or inspect someone's profile to send a message!
+                Tap Add Friend above to find someone by username and start messaging!
               </Text>
               <TouchableOpacity
                 style={[styles.ctaBtn, { backgroundColor: theme.primary }]}
-                onPress={() => navigation.navigate('Friends')}
+                onPress={() => setSegment('add')}
               >
                 <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700' }}>Find Friends</Text>
               </TouchableOpacity>
@@ -181,7 +216,10 @@ export default function ChatsScreen({ navigation }) {
             </TouchableOpacity>
           )}
         />
-      ) : (
+      )}
+
+      {/* SUB-TAB 2: GROUPS */}
+      {segment === 'groups' && (
         <View style={{ flex: 1 }}>
           <View style={styles.groupBarHeader}>
             <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600' }}>
@@ -260,44 +298,166 @@ export default function ChatsScreen({ navigation }) {
         </View>
       )}
 
-      <StoryViewerModal
-        storyUser={activeStoryUser}
-        visible={Boolean(activeStoryUser)}
-        onClose={() => setActiveStoryUser(null)}
+      {/* SUB-TAB 3: ADD FRIEND & REQUESTS */}
+      {segment === 'add' && (
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.accent} />}
+        >
+          <Text style={[styles.sectionTitle, { color: theme.inkSoft }]}>Search by Name or Username</Text>
+          <View style={[styles.searchWrap, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <Ionicons name="search" size={18} color={theme.textMuted} />
+            <TextInput
+              style={[styles.searchInput, { color: theme.ink }]}
+              placeholder="Search & tap to inspect profile..."
+              placeholderTextColor={theme.placeholder}
+              autoCapitalize="none"
+              value={searchQuery}
+              onChangeText={handleSearch}
+            />
+            {!!searchQuery && (
+              <TouchableOpacity onPress={() => handleSearch('')}>
+                <Ionicons name="close-circle" size={18} color={theme.placeholder} />
+              </TouchableOpacity>
+            )}
+          </View>
+
+          {searchResults.map((item) => (
+            <TouchableOpacity
+              key={item.id}
+              style={[styles.chatRow, { backgroundColor: theme.surface, borderColor: theme.border }]}
+              onPress={() => setInspectUserId(item.id)}
+            >
+              <Avatar name={item.name} avatarUrl={item.avatar_url} color={item.avatar_color} size={42} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.rowTitle, { color: theme.ink }]}>{item.name}</Text>
+                <Text style={[styles.rowSub, { color: theme.textMuted }]}>@{item.username}</Text>
+              </View>
+              {item.relationStatus === 'none' && (
+                <TouchableOpacity
+                  style={[styles.addBtn, { backgroundColor: theme.accent }]}
+                  onPress={() => sendRequest(item.id)}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Add</Text>
+                </TouchableOpacity>
+              )}
+              {item.relationStatus === 'sent' && (
+                <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600' }}>Requested</Text>
+              )}
+              {item.relationStatus === 'friends' && (
+                <Text style={{ color: theme.success, fontSize: 12, fontWeight: '700' }}>Friends</Text>
+              )}
+            </TouchableOpacity>
+          ))}
+
+          {incoming.length > 0 && (
+            <>
+              <Text style={[styles.sectionTitle, { color: theme.inkSoft }]}>
+                Friend Requests ({incoming.length})
+              </Text>
+              {incoming.map((req) => (
+                <TouchableOpacity
+                  key={req.friendship_id}
+                  style={[styles.chatRow, { backgroundColor: theme.surface, borderColor: theme.border }]}
+                  onPress={() => setInspectUserId(req.id)}
+                >
+                  <Avatar name={req.name} avatarUrl={req.avatar_url} color={req.avatar_color} size={42} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.rowTitle, { color: theme.ink }]}>{req.name}</Text>
+                    <Text style={[styles.rowSub, { color: theme.textMuted }]}>@{req.username}</Text>
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.acceptBtn, { backgroundColor: theme.accent }]}
+                    onPress={() => respondRequest(req.friendship_id, 'accept')}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Accept</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.rejectBtn, { backgroundColor: theme.surfaceMuted }]}
+                    onPress={() => respondRequest(req.friendship_id, 'reject')}
+                  >
+                    <Ionicons name="close" size={16} color={theme.textMuted} />
+                  </TouchableOpacity>
+                </TouchableOpacity>
+              ))}
+            </>
+          )}
+
+          <Text style={[styles.sectionTitle, { color: theme.inkSoft }]}>Invite Code</Text>
+          <View style={[styles.inviteCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: theme.accentText, fontSize: 10, fontWeight: '700' }}>YOUR CODE</Text>
+              <Text style={{ color: theme.ink, fontSize: 20, fontWeight: '800', letterSpacing: 1 }}>
+                {user?.invite_code}
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={[styles.newGrpBtn, { backgroundColor: theme.primary }]}
+              onPress={handleShareInvite}
+            >
+              <Ionicons name="share-outline" size={15} color={theme.primaryText || '#fff'} />
+              <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700', fontSize: 12 }}>
+                Share
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.codeRow}>
+            <TextInput
+              style={[styles.codeInput, { backgroundColor: theme.surface, color: theme.ink, borderColor: theme.border }]}
+              placeholder="Paste friend's invite code..."
+              placeholderTextColor={theme.placeholder}
+              autoCapitalize="characters"
+              value={inviteCodeInput}
+              onChangeText={setInviteCodeInput}
+            />
+            <TouchableOpacity
+              style={[styles.connectBtn, { backgroundColor: theme.accent }]}
+              onPress={handleJoinByCode}
+            >
+              <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>Connect</Text>
+            </TouchableOpacity>
+          </View>
+
+          <Text style={[styles.sectionTitle, { color: theme.inkSoft }]}>My Friends ({friends.length})</Text>
+          {friends.map((f) => (
+            <TouchableOpacity
+              key={f.id}
+              style={[styles.chatRow, { backgroundColor: theme.surface, borderColor: theme.border }]}
+              onPress={() => setInspectUserId(f.id)}
+            >
+              <Avatar name={f.name} avatarUrl={f.avatar_url} color={f.avatar_color} size={40} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.rowTitle, { color: theme.ink }]}>{f.name}</Text>
+                <Text style={[styles.rowSub, { color: theme.textMuted }]}>@{f.username}</Text>
+              </View>
+              <TouchableOpacity
+                style={{ padding: 8 }}
+                onPress={() => navigation.navigate('DirectChat', { friend: f })}
+              >
+                <Ionicons name="chatbubble-outline" size={18} color={theme.accent} />
+              </TouchableOpacity>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      )}
+
+      <UserProfileModal
+        userId={inspectUserId}
+        visible={Boolean(inspectUserId)}
+        onClose={() => setInspectUserId(null)}
+        onChanged={() => {
+          loadAll();
+          if (searchQuery) handleSearch(searchQuery);
+        }}
+        onMessagePress={(friend) => navigation.navigate('DirectChat', { friend })}
       />
     </ScreenBackground>
   );
 }
 
 const styles = StyleSheet.create({
-  storiesBar: { paddingVertical: 10, borderBottomWidth: 1 },
-  storyItem: { alignItems: 'center', width: 62 },
-  storyRingAdd: { position: 'relative', padding: 2, borderRadius: 28, borderWidth: 1.5 },
-  storyRingActive: { padding: 2, borderRadius: 28, borderWidth: 2.5 },
-  plusBadge: {
-    position: 'absolute',
-    bottom: 0,
-    right: 0,
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1.5,
-    borderColor: '#fff',
-  },
-  storyName: { fontSize: 11, fontWeight: '600', marginTop: 4 },
-  notifBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginHorizontal: 14,
-    marginTop: 10,
-    padding: 10,
-    borderRadius: 11,
-    borderWidth: 1,
-  },
-  notifText: { flex: 1, fontSize: 12, fontWeight: '600' },
   switchBar: { paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: 1 },
   segmentWrap: { flexDirection: 'row', borderRadius: 11, padding: 3 },
   segmentBtn: {
@@ -305,11 +465,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 5,
     paddingVertical: 9,
     borderRadius: 9,
   },
-  segmentText: { fontSize: 13, fontWeight: '700' },
+  segmentText: { fontSize: 12, fontWeight: '700' },
   groupBarHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -317,29 +477,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 10,
   },
-  newGrpBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 18,
-  },
-  chatRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    padding: 13,
-    borderRadius: 15,
-    borderWidth: 1,
-    marginBottom: 9,
-  },
+  newGrpBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 18 },
+  chatRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 13, borderRadius: 15, borderWidth: 1, marginBottom: 9 },
   rowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   rowTitle: { fontSize: 15, fontWeight: '700', flex: 1 },
   streakPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 8 },
-  rowSub: { fontSize: 13, marginTop: 2 },
+  rowSub: { fontSize: 12, marginTop: 2 },
   emptyBox: { alignItems: 'center', marginTop: 48, paddingHorizontal: 28, gap: 8 },
   emptyTitle: { fontSize: 17, fontWeight: '700' },
   emptySub: { textAlign: 'center', fontSize: 13, lineHeight: 19 },
   ctaBtn: { marginTop: 10, paddingHorizontal: 18, paddingVertical: 11, borderRadius: 11 },
+  sectionTitle: { fontSize: 12, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.6, marginTop: 12, marginBottom: 8 },
+  searchWrap: { flexDirection: 'row', alignItems: 'center', borderRadius: 12, paddingHorizontal: 12, borderWidth: 1, marginBottom: 10 },
+  searchInput: { flex: 1, paddingVertical: 11, paddingLeft: 8, fontSize: 14 },
+  addBtn: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 9 },
+  acceptBtn: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8 },
+  rejectBtn: { padding: 7, borderRadius: 8 },
+  inviteCard: { borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, marginBottom: 10 },
+  codeRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
+  codeInput: { flex: 1, borderRadius: 11, paddingHorizontal: 14, paddingVertical: 10, fontSize: 14, borderWidth: 1 },
+  connectBtn: { paddingHorizontal: 18, justifyContent: 'center', borderRadius: 11 },
 });

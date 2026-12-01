@@ -85,7 +85,7 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
   const targetId = Number(req.params.userId);
   const target = db
     .prepare(
-      `SELECT id, name, username, avatar_color, avatar_url, bio, is_public, subscription_tier, created_at
+      `SELECT id, name, username, avatar_color, avatar_url, bio, profile_song, is_public, subscription_tier, created_at
        FROM users WHERE id = ?`
     )
     .get(targetId);

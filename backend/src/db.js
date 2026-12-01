@@ -166,6 +166,16 @@ db.exec(`
     expires_at TEXT NOT NULL DEFAULT (datetime('now', '+24 hours')),
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS post_likes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(post_id, user_id),
+    FOREIGN KEY(post_id) REFERENCES personal_posts(id) ON DELETE CASCADE,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
 
 // Safe incremental migrations for existing databases
@@ -183,6 +193,11 @@ const migrations = [
   "ALTER TABLE plans ADD COLUMN event_timestamp TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE plans ADD COLUMN alarm_enabled INTEGER NOT NULL DEFAULT 1",
   "ALTER TABLE users ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1",
+  "ALTER TABLE users ADD COLUMN profile_song TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE personal_posts ADD COLUMN post_type TEXT NOT NULL DEFAULT 'photo'",
+  "ALTER TABLE personal_posts ADD COLUMN song TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE messages ADD COLUMN file_url TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE messages ADD COLUMN file_name TEXT NOT NULL DEFAULT ''",
 ];
 
 for (const sql of migrations) {

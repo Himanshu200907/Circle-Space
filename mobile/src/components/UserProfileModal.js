@@ -117,6 +117,15 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
                   {profile.bio || 'No bio yet.'}
                 </Text>
 
+                {!!profile.profile_song && (
+                  <View style={[styles.joinedPill, { backgroundColor: theme.accentSoft, marginTop: 6 }]}>
+                    <Ionicons name="musical-notes" size={12} color={theme.accentText} />
+                    <Text style={{ color: theme.accentText, fontSize: 11, fontWeight: '700' }}>
+                      {profile.profile_song}
+                    </Text>
+                  </View>
+                )}
+
                 {/* Only Joined Date & Privacy Status ("info of account when they join, nothing more") */}
                 <View style={[styles.joinedPill, { backgroundColor: theme.surfaceMuted }]}>
                   <Ionicons name="calendar-outline" size={12} color={theme.textMuted} />

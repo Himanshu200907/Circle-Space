@@ -1,0 +1,349 @@
+import React, { useCallback, useState } from 'react';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  FlatList,
+  ScrollView,
+  RefreshControl,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFocusEffect } from '@react-navigation/native';
+import { Ionicons } from '@expo/vector-icons';
+import { apiFetch, resolveMediaUrl } from '../api';
+import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
+import ScreenBackground from '../components/ScreenBackground';
+import BrandLogo from '../components/BrandLogo';
+import Avatar from '../components/Avatar';
+import FilteredPhoto from '../components/FilteredPhoto';
+import StoryViewerModal from '../components/StoryViewerModal';
+import UserProfileModal from '../components/UserProfileModal';
+
+export default function HomeScreen({ navigation }) {
+  const { user, token, pendingRequests } = useAuth();
+  const { theme } = useTheme();
+  const [storyUsers, setStoryUsers] = useState([]);
+  const [posts, setPosts] = useState([]);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const [activeStoryUser, setActiveStoryUser] = useState(null);
+  const [inspectUserId, setInspectUserId] = useState(null);
+
+  const loadFeed = useCallback(async () => {
+    try {
+      const [stData, feedData] = await Promise.all([
+        apiFetch('/api/posts/stories/feed', { token }),
+        apiFetch('/api/posts/feed', { token }),
+      ]);
+      setStoryUsers(stData.storyUsers || []);
+      setPosts(feedData.posts || []);
+    } catch (err) {
+      console.log('Load home feed error:', err.message);
+    }
+  }, [token]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadFeed();
+    }, [loadFeed])
+  );
+
+  async function onRefresh() {
+    setRefreshing(true);
+    await loadFeed();
+    setRefreshing(false);
+  }
+
+  async function toggleLike(postId) {
+    setPosts((prev) =>
+      prev.map((p) => {
+        if (p.id !== postId) return p;
+        const nextLiked = !p.liked_by_me;
+        return {
+          ...p,
+          liked_by_me: nextLiked ? 1 : 0,
+          likes_count: Math.max(0, (p.likes_count || 0) + (nextLiked ? 1 : -1)),
+        };
+      })
+    );
+    try {
+      await apiFetch(`/api/posts/${postId}/like`, { method: 'POST', token });
+    } catch {
+      loadFeed();
+    }
+  }
+
+  const storiesHeader = (
+    <View>
+      {/* 24-Hour Stories Tray */}
+      <View style={[styles.storiesBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ paddingHorizontal: 14, gap: 14 }}
+        >
+          <TouchableOpacity style={styles.storyItem} onPress={() => navigation.navigate('Camera')}>
+            <View style={[styles.storyRingAdd, { borderColor: theme.border }]}>
+              <Avatar name={user?.name} avatarUrl={user?.avatar_url} color={user?.avatar_color} size={52} />
+              <View style={[styles.plusBadge, { backgroundColor: theme.accent }]}>
+                <Ionicons name="add" size={12} color="#fff" />
+              </View>
+            </View>
+            <Text style={[styles.storyName, { color: theme.textMuted }]} numberOfLines={1}>
+              Your Story
+            </Text>
+          </TouchableOpacity>
+
+          {storyUsers.map((su) => (
+            <TouchableOpacity
+              key={su.userId}
+              style={styles.storyItem}
+              onPress={() => setActiveStoryUser(su)}
+            >
+              <View style={[styles.storyRingActive, { borderColor: theme.accent }]}>
+                <Avatar name={su.name} avatarUrl={su.avatar_url} color={su.avatar_color} size={52} />
+              </View>
+              <Text style={[styles.storyName, { color: theme.ink }]} numberOfLines={1}>
+                {su.userId === user?.id ? 'My Story' : su.name.split(' ')[0]}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      </View>
+
+      {pendingRequests.length > 0 && (
+        <TouchableOpacity
+          style={[styles.notifBar, { backgroundColor: theme.accentSoft, borderColor: theme.accent }]}
+          onPress={() => navigation.navigate('Messages', { initialTab: 'add' })}
+        >
+          <Ionicons name="notifications" size={16} color={theme.accentText} />
+          <Text style={[styles.notifText, { color: theme.accentText }]}>
+            {pendingRequests[0].name} sent you a friend request!
+          </Text>
+          <Text style={{ color: theme.accentText, fontWeight: '800', fontSize: 12 }}>View</Text>
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+
+  return (
+    <ScreenBackground>
+      <SafeAreaView edges={['top']} style={{ flex: 1 }}>
+        {/* Top App Brand Header */}
+        <View style={[styles.topHeader, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <BrandLogo size={32} />
+            <Text style={[styles.appName, { color: theme.ink }]}>CircleSpace</Text>
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <TouchableOpacity onPress={() => navigation.navigate('Camera')}>
+              <Ionicons name="add-circle-outline" size={24} color={theme.ink} />
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => navigation.navigate('Messages')}>
+              <Ionicons name="paper-plane-outline" size={22} color={theme.ink} />
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <FlatList
+          data={posts}
+          keyExtractor={(item) => String(item.id)}
+          ListHeaderComponent={storiesHeader}
+          contentContainerStyle={{ paddingBottom: 28 }}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.accent} />}
+          ListEmptyComponent={
+            <View style={styles.emptyBox}>
+              <Ionicons name="sparkles-outline" size={38} color={theme.placeholder} />
+              <Text style={[styles.emptyTitle, { color: theme.ink }]}>Welcome to CircleSpace</Text>
+              <Text style={[styles.emptySub, { color: theme.textMuted }]}>
+                Share photos or blogs from Camera, or add friends to see their latest posts & 24h stories here!
+              </Text>
+              <TouchableOpacity
+                style={[styles.ctaBtn, { backgroundColor: theme.primary }]}
+                onPress={() => navigation.navigate('Camera')}
+              >
+                <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700' }}>
+                  Click First Photo
+                </Text>
+              </TouchableOpacity>
+            </View>
+          }
+          renderItem={({ item }) => (
+            <View style={[styles.feedCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+              {/* Creator Header — tap to inspect creator & add friend */}
+              <TouchableOpacity
+                style={styles.creatorRow}
+                onPress={() => item.user_id !== user?.id && setInspectUserId(item.user_id)}
+              >
+                <Avatar
+                  name={item.creator_name}
+                  avatarUrl={item.creator_avatar}
+                  color={item.creator_color}
+                  size={38}
+                />
+                <View style={{ flex: 1 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Text style={[styles.creatorName, { color: theme.ink }]}>{item.creator_name}</Text>
+                    {item.creator_tier === 'pro' && (
+                      <Ionicons name="diamond" size={12} color="#F59E0B" />
+                    )}
+                  </View>
+                  <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                    @{item.creator_username} {item.post_type === 'blog' ? '• Blog' : ''}
+                  </Text>
+                </View>
+                {item.user_id !== user?.id && (
+                  <View style={[styles.creatorBtn, { backgroundColor: theme.surfaceMuted }]}>
+                    <Text style={{ color: theme.inkSoft, fontSize: 11, fontWeight: '700' }}>View</Text>
+                  </View>
+                )}
+              </TouchableOpacity>
+
+              {/* Photo or Blog body */}
+              {item.image_url ? (
+                <FilteredPhoto
+                  uri={resolveMediaUrl(item.image_url)}
+                  filter={item.filter || 'original'}
+                  style={styles.feedPhoto}
+                />
+              ) : (
+                <View style={[styles.blogCardBody, { backgroundColor: theme.surfaceMuted }]}>
+                  <Text style={[styles.blogText, { color: theme.ink }]}>{item.caption}</Text>
+                </View>
+              )}
+
+              {/* Song Pill */}
+              {!!item.song && (
+                <View style={[styles.songPill, { backgroundColor: theme.accentSoft }]}>
+                  <Ionicons name="musical-notes" size={13} color={theme.accentText} />
+                  <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>
+                    {item.song}
+                  </Text>
+                </View>
+              )}
+
+              {/* Actions: Like & Caption */}
+              <View style={styles.actionsRow}>
+                <TouchableOpacity style={styles.likeBtn} onPress={() => toggleLike(item.id)}>
+                  <Ionicons
+                    name={item.liked_by_me ? 'heart' : 'heart-outline'}
+                    size={22}
+                    color={item.liked_by_me ? '#EF4444' : theme.ink}
+                  />
+                  <Text style={{ color: theme.ink, fontSize: 13, fontWeight: '700' }}>
+                    {item.likes_count || 0}
+                  </Text>
+                </TouchableOpacity>
+                {item.user_id !== user?.id && (
+                  <TouchableOpacity
+                    style={styles.likeBtn}
+                    onPress={() => setInspectUserId(item.user_id)}
+                  >
+                    <Ionicons name="person-add-outline" size={19} color={theme.textMuted} />
+                    <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600' }}>
+                      Creator
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              {!!item.caption && !!item.image_url && (
+                <Text style={[styles.caption, { color: theme.inkSoft }]}>
+                  <Text style={{ fontWeight: '700', color: theme.ink }}>@{item.creator_username} </Text>
+                  {item.caption}
+                </Text>
+              )}
+            </View>
+          )}
+        />
+
+        <StoryViewerModal
+          storyUser={activeStoryUser}
+          visible={Boolean(activeStoryUser)}
+          onClose={() => setActiveStoryUser(null)}
+        />
+
+        <UserProfileModal
+          userId={inspectUserId}
+          visible={Boolean(inspectUserId)}
+          onClose={() => setInspectUserId(null)}
+          onChanged={loadFeed}
+          onMessagePress={(friend) => navigation.navigate('DirectChat', { friend })}
+        />
+      </SafeAreaView>
+    </ScreenBackground>
+  );
+}
+
+const styles = StyleSheet.create({
+  topHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+  },
+  appName: { fontSize: 21, fontWeight: '900', letterSpacing: -0.5 },
+  storiesBar: { paddingVertical: 12, borderBottomWidth: 1 },
+  storyItem: { alignItems: 'center', width: 64 },
+  storyRingAdd: { position: 'relative', padding: 2, borderRadius: 30, borderWidth: 1.5 },
+  storyRingActive: { padding: 2, borderRadius: 30, borderWidth: 2.5 },
+  plusBadge: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 19,
+    height: 19,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: '#fff',
+  },
+  storyName: { fontSize: 11, fontWeight: '600', marginTop: 4 },
+  notifBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 14,
+    marginTop: 10,
+    padding: 10,
+    borderRadius: 11,
+    borderWidth: 1,
+  },
+  notifText: { flex: 1, fontSize: 12, fontWeight: '600' },
+  feedCard: {
+    marginHorizontal: 12,
+    marginTop: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  creatorRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 },
+  creatorName: { fontSize: 14, fontWeight: '700' },
+  creatorBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
+  feedPhoto: { width: '100%', height: 320 },
+  blogCardBody: { padding: 22, minHeight: 140, justifyContent: 'center' },
+  blogText: { fontSize: 17, fontWeight: '600', lineHeight: 24 },
+  songPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 5,
+    marginHorizontal: 12,
+    marginTop: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+  },
+  actionsRow: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 6 },
+  likeBtn: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  caption: { paddingHorizontal: 12, paddingBottom: 14, fontSize: 13, lineHeight: 18 },
+  emptyBox: { alignItems: 'center', marginTop: 56, paddingHorizontal: 28, gap: 8 },
+  emptyTitle: { fontSize: 18, fontWeight: '800' },
+  emptySub: { textAlign: 'center', fontSize: 13, lineHeight: 19 },
+  ctaBtn: { marginTop: 10, paddingHorizontal: 20, paddingVertical: 12, borderRadius: 11 },
+});

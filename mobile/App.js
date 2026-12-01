@@ -10,11 +10,11 @@ import { StatusBar } from 'expo-status-bar';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { ThemeProvider, useTheme } from './src/context/ThemeContext';
 import LoginScreen from './src/screens/LoginScreen';
-import ChatsScreen from './src/screens/ChatsScreen';
+import HomeScreen from './src/screens/HomeScreen';
 import CameraScreen from './src/screens/CameraScreen';
+import ChatsScreen from './src/screens/ChatsScreen';
 import DirectChatScreen from './src/screens/DirectChatScreen';
 import CreateGroupScreen from './src/screens/CreateGroupScreen';
-import FriendsScreen from './src/screens/FriendsScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
 import GroupDetailScreen from './src/screens/GroupDetailScreen';
 
@@ -58,27 +58,27 @@ function MainTabs() {
         tabBarInactiveTintColor: theme.textMuted,
         tabBarIcon: ({ focused, color }) => {
           const icons = {
-            Chats: focused ? 'chatbubbles' : 'chatbubbles-outline',
-            Camera: focused ? 'aperture' : 'aperture-outline',
-            Friends: focused ? 'people' : 'people-outline',
+            Home: focused ? 'home' : 'home-outline',
+            Camera: focused ? 'camera' : 'camera-outline',
+            Messages: focused ? 'chatbubbles' : 'chatbubbles-outline',
             Profile: focused ? 'person-circle' : 'person-circle-outline',
           };
           return <Ionicons name={icons[route.name] || 'ellipse'} size={22} color={color} />;
         },
       })}
     >
-      <Tab.Screen name="Chats" component={ChatsScreen} options={{ title: 'Chats' }} />
-      <Tab.Screen name="Camera" component={CameraScreen} options={{ title: 'Camera' }} />
+      <Tab.Screen name="Home" component={HomeScreen} options={{ headerShown: false }} />
+      <Tab.Screen name="Camera" component={CameraScreen} options={{ headerShown: false }} />
       <Tab.Screen
-        name="Friends"
-        component={FriendsScreen}
+        name="Messages"
+        component={ChatsScreen}
         options={{
-          title: 'Friends',
+          title: 'Messages',
           tabBarBadge: pendingRequests.length > 0 ? pendingRequests.length : undefined,
           tabBarBadgeStyle: { backgroundColor: theme.accent, color: '#fff', fontSize: 10 },
         }}
       />
-      <Tab.Screen name="Profile" component={ProfileScreen} options={{ title: 'Account' }} />
+      <Tab.Screen name="Profile" component={ProfileScreen} options={{ headerShown: false }} />
     </Tab.Navigator>
   );
 }
@@ -122,7 +122,7 @@ function RootNavigator() {
         {user ? (
           <>
             <Stack.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
-            <Stack.Screen name="GroupDetail" component={GroupDetailScreen} />
+            <Stack.Screen name="GroupDetail" component={GroupDetailScreen} options={{ headerShown: false }} />
             <Stack.Screen name="DirectChat" component={DirectChatScreen} />
             <Stack.Screen name="CreateGroup" component={CreateGroupScreen} options={{ title: 'New Group' }} />
           </>

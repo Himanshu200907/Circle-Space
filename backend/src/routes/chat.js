@@ -9,19 +9,30 @@ import { ensureGroupMember } from './groups.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const voiceDir = path.join(__dirname, '..', '..', 'uploads', 'voice');
+const filesDir = path.join(__dirname, '..', '..', 'uploads', 'files');
 fs.mkdirSync(voiceDir, { recursive: true });
-
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, voiceDir),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || '') || '.m4a';
-    cb(null, `voice_${Date.now()}_${Math.round(Math.random() * 1e6)}${ext}`);
-  },
-});
+fs.mkdirSync(filesDir, { recursive: true });
 
 const uploadVoice = multer({
-  storage,
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, voiceDir),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '') || '.m4a';
+      cb(null, `voice_${Date.now()}_${Math.round(Math.random() * 1e6)}${ext}`);
+    },
+  }),
   limits: { fileSize: 15 * 1024 * 1024 },
+});
+
+const uploadFile = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, filesDir),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '') || '';
+      cb(null, `file_${Date.now()}_${Math.round(Math.random() * 1e6)}${ext}`);
+    },
+  }),
+  limits: { fileSize: 25 * 1024 * 1024 },
 });
 
 const router = express.Router();
@@ -49,7 +60,7 @@ router.get('/:groupId/messages', authenticateToken, (req, res) => {
   res.json({ messages });
 });
 
-// Send a voice message (CircleSpace Pro feature, supports multipart OR base64 JSON)
+// Send a voice message (CircleSpace Pro feature)
 router.post('/:groupId/voice', authenticateToken, uploadVoice.single('audio'), (req, res) => {
   const groupId = Number(req.params.groupId);
   if (!ensureGroupMember(groupId, req.user.id)) {
@@ -81,6 +92,53 @@ router.post('/:groupId/voice', authenticateToken, uploadVoice.single('audio'), (
   const result = db
     .prepare('INSERT INTO messages (group_id, sender_id, type, content, duration_sec) VALUES (?, ?, ?, ?, ?)')
     .run(groupId, req.user.id, 'voice', voiceUrl, durationSec);
+
+  const savedMsg = db
+    .prepare(
+      `SELECT m.*, u.name AS sender_name, u.username AS sender_username,
+              u.avatar_color AS sender_color, u.avatar_url AS sender_avatar,
+              u.subscription_tier AS sender_tier
+       FROM messages m
+       JOIN users u ON u.id = m.sender_id
+       WHERE m.id = ?`
+    )
+    .get(result.lastInsertRowid);
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(`group_${groupId}`).emit('receive_message', savedMsg);
+  }
+
+  res.status(201).json({ message: savedMsg });
+});
+
+// Send an attachment/file in group chat (PDF, docs, images, etc.)
+router.post('/:groupId/file', authenticateToken, uploadFile.single('file'), (req, res) => {
+  const groupId = Number(req.params.groupId);
+  if (!ensureGroupMember(groupId, req.user.id)) {
+    return res.status(403).json({ error: 'Not a member of this group' });
+  }
+
+  let fileUrl = '';
+  let fileName = req.file?.originalname || req.body?.fileName || 'Attachment';
+
+  if (req.file) {
+    fileUrl = `/uploads/files/${req.file.filename}`;
+  } else if (req.body?.base64) {
+    const raw = req.body.base64.replace(/^data:[\w/+-]+;base64,/, '');
+    const ext = path.extname(fileName) || '.jpg';
+    const savedName = `file_${Date.now()}_${Math.round(Math.random() * 1e6)}${ext}`;
+    fs.writeFileSync(path.join(filesDir, savedName), Buffer.from(raw, 'base64'));
+    fileUrl = `/uploads/files/${savedName}`;
+  } else {
+    return res.status(400).json({ error: 'File is required' });
+  }
+
+  const result = db
+    .prepare(
+      'INSERT INTO messages (group_id, sender_id, type, content, file_url, file_name) VALUES (?, ?, ?, ?, ?, ?)'
+    )
+    .run(groupId, req.user.id, 'text', fileName, fileUrl, fileName);
 
   const savedMsg = db
     .prepare(

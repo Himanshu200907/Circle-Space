@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiFetch } from '../api';
 import { initServerUrl } from '../config';
@@ -13,16 +13,20 @@ export function AuthProvider({ children }) {
   const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  const fetchNotifications = useCallback(async (activeToken) => {
-    const tk = activeToken || token;
+  // Prevents stale in-flight API calls from restoring user after 1-tap logout
+  const activeTokenRef = useRef(null);
+
+  const fetchNotifications = useCallback(async (explicitToken) => {
+    const tk = explicitToken || activeTokenRef.current;
     if (!tk) return;
     try {
       const data = await apiFetch('/api/friends', { token: tk });
+      if (activeTokenRef.current !== tk) return;
       setPendingRequests(data.incomingRequests || []);
     } catch {
       // Ignore background poll error
     }
-  }, [token]);
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -30,21 +34,24 @@ export function AuthProvider({ children }) {
         await initServerUrl();
         const savedToken = await AsyncStorage.getItem(TOKEN_KEY);
         if (savedToken) {
+          activeTokenRef.current = savedToken;
           const data = await apiFetch('/api/auth/me', { token: savedToken });
-          setToken(savedToken);
-          setUser(data.user);
-          if (data.stats) setStats(data.stats);
-          await fetchNotifications(savedToken);
+          if (activeTokenRef.current === savedToken) {
+            setToken(savedToken);
+            setUser(data.user);
+            if (data.stats) setStats(data.stats);
+            await fetchNotifications(savedToken);
+          }
         }
       } catch {
+        activeTokenRef.current = null;
         await AsyncStorage.removeItem(TOKEN_KEY);
       } finally {
         setLoading(false);
       }
     })();
-  }, []);
+  }, [fetchNotifications]);
 
-  // Poll incoming friend requests every 10s for in-app notification banner
   useEffect(() => {
     if (!token) return;
     const interval = setInterval(() => {
@@ -58,6 +65,7 @@ export function AuthProvider({ children }) {
       method: 'POST',
       body: { emailOrUsername, password },
     });
+    activeTokenRef.current = data.token;
     await AsyncStorage.setItem(TOKEN_KEY, data.token);
     setToken(data.token);
     setUser(data.user);
@@ -69,6 +77,7 @@ export function AuthProvider({ children }) {
       method: 'POST',
       body: { name, username, email, password },
     });
+    activeTokenRef.current = data.token;
     await AsyncStorage.setItem(TOKEN_KEY, data.token);
     setToken(data.token);
     setUser(data.user);
@@ -79,6 +88,7 @@ export function AuthProvider({ children }) {
       method: 'POST',
       body: { email, name, avatarUrl },
     });
+    activeTokenRef.current = data.token;
     await AsyncStorage.setItem(TOKEN_KEY, data.token);
     setToken(data.token);
     setUser(data.user);
@@ -86,17 +96,23 @@ export function AuthProvider({ children }) {
   }
 
   async function refreshUser() {
-    if (!token) return;
-    const data = await apiFetch('/api/auth/me', { token });
-    setUser(data.user);
-    if (data.stats) setStats(data.stats);
-    await fetchNotifications(token);
+    const tk = activeTokenRef.current;
+    if (!tk) return;
+    try {
+      const data = await apiFetch('/api/auth/me', { token: tk });
+      if (activeTokenRef.current !== tk) return;
+      setUser(data.user);
+      if (data.stats) setStats(data.stats);
+      await fetchNotifications(tk);
+    } catch {
+      // ignore if token invalidated
+    }
   }
 
   async function updateProfile(fields) {
     const data = await apiFetch('/api/auth/profile', {
       method: 'PUT',
-      token,
+      token: activeTokenRef.current,
       body: fields,
     });
     setUser(data.user);
@@ -104,11 +120,12 @@ export function AuthProvider({ children }) {
   }
 
   async function uploadAvatar(asset) {
+    const tk = activeTokenRef.current;
     let data;
     if (asset.base64) {
       data = await apiFetch('/api/auth/avatar', {
         method: 'POST',
-        token,
+        token: tk,
         body: { base64: asset.base64 },
       });
     } else {
@@ -120,7 +137,7 @@ export function AuthProvider({ children }) {
       });
       data = await apiFetch('/api/auth/avatar', {
         method: 'POST',
-        token,
+        token: tk,
         body: form,
         isFormData: true,
       });
@@ -132,7 +149,7 @@ export function AuthProvider({ children }) {
   async function changePassword(currentPassword, newPassword) {
     return apiFetch('/api/auth/password', {
       method: 'POST',
-      token,
+      token: activeTokenRef.current,
       body: { currentPassword, newPassword },
     });
   }
@@ -140,7 +157,7 @@ export function AuthProvider({ children }) {
   async function setSubscriptionTier(tier) {
     const data = await apiFetch('/api/auth/subscription', {
       method: 'POST',
-      token,
+      token: activeTokenRef.current,
       body: { tier },
     });
     setUser(data.user);
@@ -148,10 +165,13 @@ export function AuthProvider({ children }) {
   }
 
   async function logout() {
-    await AsyncStorage.removeItem(TOKEN_KEY);
+    // Clear synchronously first so UI switches to Login immediately in 1 tap
+    activeTokenRef.current = null;
     setToken(null);
     setUser(null);
     setPendingRequests([]);
+    setStats({ friendsCount: 0, groupsCount: 0, photosCount: 0, bestStreak: 0 });
+    await AsyncStorage.removeItem(TOKEN_KEY);
   }
 
   return (

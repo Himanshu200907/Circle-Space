@@ -9,6 +9,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Alert,
+  Keyboard,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -96,6 +97,13 @@ export default function DirectChatScreen({ route, navigation }) {
     };
   }, [friend.id, token, user.id, loadHistory, isFriend]);
 
+  useEffect(() => {
+    const sub = Keyboard.addListener('keyboardDidShow', () => {
+      setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+    });
+    return () => sub.remove();
+  }, []);
+
   function handleSend() {
     if (!text.trim() || !socketRef.current || !canSend) return;
     socketRef.current.emit('send_dm', { friendId: friend.id, content: text.trim() });
@@ -109,8 +117,8 @@ export default function DirectChatScreen({ route, navigation }) {
     <ScreenBackground>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={90}
+        behavior="padding"
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 84}
       >
         {!isFriend && (
           <View style={[styles.introBanner, { backgroundColor: theme.warningSoft, borderBottomColor: theme.warning }]}>
