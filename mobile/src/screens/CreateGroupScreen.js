@@ -206,6 +206,9 @@ export default function CreateGroupScreen({ navigation }) {
       ) : (
         <View style={{ flex: 1 }}>
           <View style={[styles.searchBox, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
+            <Text style={{ color: theme.ink, fontSize: 16, fontWeight: '800', marginBottom: 8 }}>
+              Which friends do you want to add to "{name}"?
+            </Text>
             <View style={[styles.searchWrap, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}>
               <Ionicons name="search" size={17} color={theme.textMuted} />
               <TextInput
@@ -284,7 +287,11 @@ export default function CreateGroupScreen({ navigation }) {
               disabled={creating}
             >
               <Text style={{ color: theme.primaryText || '#fff', fontWeight: '800', fontSize: 15 }}>
-                {creating ? 'Creating...' : `Create "${name}"`}
+                {creating
+                  ? 'Creating...'
+                  : selectedIds.length > 0
+                  ? `Add ${selectedIds.length} & Create`
+                  : `Skip & Create "${name}"`}
               </Text>
             </TouchableOpacity>
           </View>

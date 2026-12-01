@@ -15,7 +15,8 @@ import chatRoutes from './routes/chat.js';
 import photoRoutes from './routes/photos.js';
 import planRoutes from './routes/plans.js';
 import pollRoutes from './routes/polls.js';
-import dmRoutes, { getDmRoomId } from './routes/dm.js';
+import postRoutes from './routes/posts.js';
+import dmRoutes, { areAcceptedFriends, getDmRoomId } from './routes/dm.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 4000;
@@ -47,6 +48,7 @@ app.use('/api/groups', chatRoutes);
 app.use('/api/groups', photoRoutes);
 app.use('/api/groups', planRoutes);
 app.use('/api/groups', pollRoutes);
+app.use('/api/posts', postRoutes);
 app.use('/api/dm', dmRoutes);
 
 // Global JSON error handler (catches Multer and unexpected errors cleanly)
@@ -120,14 +122,13 @@ io.on('connection', (socket) => {
     const targetId = Number(friendId);
     if (!content || !content.trim() || !targetId) return;
 
-    const rel = db
-      .prepare(
-        `SELECT id FROM friendships
-         WHERE ((requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?))
-           AND status = 'accepted'`
-      )
-      .get(socket.user.id, targetId, targetId, socket.user.id);
-    if (!rel) return;
+    const isFriend = areAcceptedFriends(socket.user.id, targetId);
+    if (!isFriend) {
+      const sentCount = db
+        .prepare('SELECT COUNT(*) AS c FROM direct_messages WHERE sender_id = ? AND receiver_id = ?')
+        .get(socket.user.id, targetId).c;
+      if (sentCount >= 1) return;
+    }
 
     const result = db
       .prepare('INSERT INTO direct_messages (sender_id, receiver_id, content) VALUES (?, ?, ?)')

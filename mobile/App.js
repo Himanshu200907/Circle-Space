@@ -11,8 +11,8 @@ import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { ThemeProvider, useTheme } from './src/context/ThemeContext';
 import LoginScreen from './src/screens/LoginScreen';
 import ChatsScreen from './src/screens/ChatsScreen';
+import CameraScreen from './src/screens/CameraScreen';
 import DirectChatScreen from './src/screens/DirectChatScreen';
-import GroupsScreen from './src/screens/GroupsScreen';
 import CreateGroupScreen from './src/screens/CreateGroupScreen';
 import FriendsScreen from './src/screens/FriendsScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
@@ -59,7 +59,7 @@ function MainTabs() {
         tabBarIcon: ({ focused, color }) => {
           const icons = {
             Chats: focused ? 'chatbubbles' : 'chatbubbles-outline',
-            Groups: focused ? 'albums' : 'albums-outline',
+            Camera: focused ? 'aperture' : 'aperture-outline',
             Friends: focused ? 'people' : 'people-outline',
             Profile: focused ? 'person-circle' : 'person-circle-outline',
           };
@@ -67,8 +67,8 @@ function MainTabs() {
         },
       })}
     >
-      <Tab.Screen name="Chats" component={ChatsScreen} options={{ title: 'Messages' }} />
-      <Tab.Screen name="Groups" component={GroupsScreen} options={{ title: 'Spaces' }} />
+      <Tab.Screen name="Chats" component={ChatsScreen} options={{ title: 'Chats' }} />
+      <Tab.Screen name="Camera" component={CameraScreen} options={{ title: 'Camera' }} />
       <Tab.Screen
         name="Friends"
         component={FriendsScreen}
@@ -124,7 +124,7 @@ function RootNavigator() {
             <Stack.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
             <Stack.Screen name="GroupDetail" component={GroupDetailScreen} />
             <Stack.Screen name="DirectChat" component={DirectChatScreen} />
-            <Stack.Screen name="CreateGroup" component={CreateGroupScreen} options={{ title: 'New Space' }} />
+            <Stack.Screen name="CreateGroup" component={CreateGroupScreen} options={{ title: 'New Group' }} />
           </>
         ) : (
           <Stack.Screen name="Login" component={LoginScreen} options={{ headerShown: false }} />

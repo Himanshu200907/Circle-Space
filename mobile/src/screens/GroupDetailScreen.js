@@ -12,7 +12,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Dimensions,
-  ImageBackground,
+  Image,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -774,12 +774,30 @@ export default function GroupDetailScreen({ route, navigation }) {
           })}
         </View>
 
-        {/* CHAT TAB (With Custom Gallery Background Support) */}
+        {/* CHAT TAB (With Blended Ambient + Crisp Center Photo Background) */}
         {activeTab === 'chat' &&
           (chatBgFullUrl ? (
-            <ImageBackground source={{ uri: chatBgFullUrl }} style={{ flex: 1 }} resizeMode="cover">
+            <View style={{ flex: 1, position: 'relative' }}>
+              {/* Layer 1: Heavily blurred cover spreads the photo's natural top/bottom colors */}
+              <Image
+                source={{ uri: chatBgFullUrl }}
+                blurRadius={45}
+                style={StyleSheet.absoluteFill}
+                resizeMode="cover"
+              />
+              {/* Layer 2: Crisp main photo centered */}
+              <Image
+                source={{ uri: chatBgFullUrl }}
+                style={StyleSheet.absoluteFill}
+                resizeMode="contain"
+              />
+              {/* Layer 3: Soft edge blend overlay for bubble legibility */}
+              <View
+                pointerEvents="none"
+                style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.20)' }]}
+              />
               {chatBody}
-            </ImageBackground>
+            </View>
           ) : (
             chatBody
           ))}

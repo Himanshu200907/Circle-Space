@@ -80,12 +80,12 @@ router.get('/search', authenticateToken, (req, res) => {
   res.json({ users: enriched });
 });
 
-// Inspect a specific user's public profile + friendship status
+// Inspect a specific user's public profile + privacy-gated posts/stories + 1-time DM status
 router.get('/user/:userId', authenticateToken, (req, res) => {
   const targetId = Number(req.params.userId);
   const target = db
     .prepare(
-      `SELECT id, name, username, avatar_color, avatar_url, bio, birthday, status_text, subscription_tier, created_at
+      `SELECT id, name, username, avatar_color, avatar_url, bio, is_public, subscription_tier, created_at
        FROM users WHERE id = ?`
     )
     .get(targetId);
@@ -114,7 +114,33 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
     }
   }
 
-  res.json({ user: { ...target, relationStatus, friendshipId } });
+  const canViewContent = Boolean(target.is_public) || relationStatus === 'friends' || relationStatus === 'self';
+  const posts = canViewContent
+    ? db.prepare('SELECT * FROM personal_posts WHERE user_id = ? ORDER BY id DESC').all(targetId)
+    : [];
+  const stories = canViewContent
+    ? db
+        .prepare(
+          `SELECT * FROM stories WHERE user_id = ? AND datetime(expires_at) > datetime('now') ORDER BY id DESC`
+        )
+        .all(targetId)
+    : [];
+
+  const dmSentCount = db
+    .prepare('SELECT COUNT(*) AS c FROM direct_messages WHERE sender_id = ? AND receiver_id = ?')
+    .get(req.user.id, targetId).c;
+
+  res.json({
+    user: {
+      ...target,
+      relationStatus,
+      friendshipId,
+      canViewContent,
+      posts,
+      stories,
+      dmSentCount,
+    },
+  });
 });
 
 // Send a friend request in-app

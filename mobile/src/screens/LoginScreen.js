@@ -399,8 +399,16 @@ export default function LoginScreen() {
                   </Text>
                 </View>
                 <Text style={[styles.modalDesc, { color: theme.textMuted, marginTop: 6 }]}>
-                  Quick Gmail sign-in for Expo Go demo (or add your Google Web Client ID in Settings for real Google Web account chooser).
+                  Real Google Web Sign-In requires a Google Cloud OAuth Client ID (add it in Server & OAuth Settings). Use quick Gmail sign-in below to test right now:
                 </Text>
+                <TouchableOpacity
+                  onPress={() => WebBrowser.openBrowserAsync('https://console.cloud.google.com/apis/credentials')}
+                  style={{ marginBottom: 12 }}
+                >
+                  <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>
+                    Open Google Cloud Console in Browser →
+                  </Text>
+                </TouchableOpacity>
                 <TextInput
                   style={[
                     styles.input,

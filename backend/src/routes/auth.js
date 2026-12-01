@@ -185,10 +185,10 @@ router.get('/me', authenticateToken, (req, res) => {
   });
 });
 
-// Update profile details (name, username, bio, birthday, status_text)
+// Update profile details (name, username, bio, birthday, status_text, is_public)
 router.put('/profile', authenticateToken, (req, res) => {
   try {
-    const { name, username, bio, birthday, statusText } = req.body;
+    const { name, username, bio, birthday, statusText, isPublic } = req.body;
     const updates = [];
     const params = [];
 
@@ -225,6 +225,11 @@ router.put('/profile', authenticateToken, (req, res) => {
     if (typeof statusText === 'string') {
       updates.push('status_text = ?');
       params.push(statusText.trim().slice(0, 40) || 'Active');
+    }
+
+    if (typeof isPublic === 'boolean' || isPublic === 0 || isPublic === 1) {
+      updates.push('is_public = ?');
+      params.push(isPublic ? 1 : 0);
     }
 
     if (updates.length === 0) {

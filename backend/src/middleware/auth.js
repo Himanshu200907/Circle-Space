@@ -4,7 +4,7 @@ import db from '../db.js';
 export const JWT_SECRET = process.env.JWT_SECRET || 'circlespace-dev-secret-key-2026';
 
 export const USER_PUBLIC_COLS =
-  'id, name, username, email, avatar_color, avatar_url, bio, birthday, status_text, auth_provider, invite_code, subscription_tier, created_at';
+  'id, name, username, email, avatar_color, avatar_url, bio, birthday, status_text, is_public, auth_provider, invite_code, subscription_tier, created_at';
 
 export function authenticateToken(req, res, next) {
   const authHeader = req.headers.authorization;

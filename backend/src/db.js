@@ -145,6 +145,27 @@ db.exec(`
     FOREIGN KEY(poll_id) REFERENCES polls(id) ON DELETE CASCADE,
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS personal_posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    image_url TEXT NOT NULL,
+    caption TEXT NOT NULL DEFAULT '',
+    filter TEXT NOT NULL DEFAULT 'original',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS stories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    image_url TEXT NOT NULL,
+    caption TEXT NOT NULL DEFAULT '',
+    filter TEXT NOT NULL DEFAULT 'original',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at TEXT NOT NULL DEFAULT (datetime('now', '+24 hours')),
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
 
 // Safe incremental migrations for existing databases
@@ -161,6 +182,7 @@ const migrations = [
   "ALTER TABLE groups ADD COLUMN chat_bg_url TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE plans ADD COLUMN event_timestamp TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE plans ADD COLUMN alarm_enabled INTEGER NOT NULL DEFAULT 1",
+  "ALTER TABLE users ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1",
 ];
 
 for (const sql of migrations) {

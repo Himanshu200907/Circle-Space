@@ -23,7 +23,7 @@ const uploadGroupAvatar = multer({
 
 const router = express.Router();
 
-const FREE_MAX_GROUPS = 3;
+const FREE_MAX_GROUPS = 7;
 const FREE_MAX_MEMBERS = 10;
 const PRO_MAX_MEMBERS = 50;
 
