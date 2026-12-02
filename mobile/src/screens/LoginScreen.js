@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -8,7 +8,9 @@ import {
   KeyboardAvoidingView,
   Modal,
   ScrollView,
+  Animated,
   Alert,
+  BackHandler,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -25,7 +27,7 @@ import BrandLogo from '../components/BrandLogo';
 WebBrowser.maybeCompleteAuthSession();
 const SAVED_GMAILS_KEY = 'circlespace_saved_gmails';
 
-function GoogleLogo({ size = 19 }) {
+function GoogleLogo({ size = 18 }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24">
       <Path
@@ -51,7 +53,7 @@ function GoogleLogo({ size = 19 }) {
 export default function LoginScreen() {
   const { login, register, loginWithGoogle } = useAuth();
   const { theme } = useTheme();
-  const [isRegister, setIsRegister] = useState(false);
+  const [screenMode, setScreenMode] = useState('overview'); // 'overview' | 'login' | 'register'
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
@@ -60,12 +62,15 @@ export default function LoginScreen() {
   const [focusedField, setFocusedField] = useState(null);
   const [busy, setBusy] = useState(false);
 
-  // Fallback Google Account Chooser (only used when Google Cloud Client ID isn't set)
+  // Fallback Google Account Chooser (only used when Google Cloud Client ID isn't configured)
   const [googleModal, setGoogleModal] = useState(false);
   const [savedGmails, setSavedGmails] = useState([]);
   const [showAddGoogleForm, setShowAddGoogleForm] = useState(false);
   const [googleName, setGoogleName] = useState('');
   const [googleEmail, setGoogleEmail] = useState('');
+
+  const floatAnim = useRef(new Animated.Value(0)).current;
+  const isRegister = screenMode === 'register';
 
   useEffect(() => {
     AsyncStorage.getItem(SAVED_GMAILS_KEY).then((raw) => {
@@ -81,7 +86,30 @@ export default function LoginScreen() {
         setShowAddGoogleForm(true);
       }
     });
-  }, []);
+
+    Animated.loop(
+      Animated.sequence([
+        Animated.timing(floatAnim, { toValue: -6, duration: 2400, useNativeDriver: true }),
+        Animated.timing(floatAnim, { toValue: 0, duration: 2400, useNativeDriver: true }),
+      ])
+    ).start();
+  }, [floatAnim]);
+
+  // Let Android hardware/gesture Back return from login/register to Overview front page
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (googleModal) {
+        setGoogleModal(false);
+        return true;
+      }
+      if (screenMode !== 'overview') {
+        setScreenMode('overview');
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [screenMode, googleModal]);
 
   async function handleSubmit() {
     try {
@@ -162,178 +190,274 @@ export default function LoginScreen() {
     }
   }
 
-  const inputBorder = (field) =>
-    focusedField === field ? theme.accent : theme.border;
+  const inputBorder = (field) => (focusedField === field ? theme.accent : theme.border);
 
   return (
     <ScreenBackground>
       <SafeAreaView style={{ flex: 1 }}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
           <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-            <View style={styles.container}>
-              {/* Minimal Sleek Brand Header */}
-              <View style={styles.brandBlock}>
-                <BrandLogo size={54} />
-                <Text style={[styles.brandName, { color: theme.ink }]}>CircleSpace</Text>
-                <Text style={[styles.tagline, { color: theme.textMuted }]}>
-                  Create memories with us and your friends
-                </Text>
-              </View>
-
-              {/* Main Title */}
-              <Text style={[styles.pageTitle, { color: theme.ink }]}>
-                {isRegister ? 'Create your account' : 'Log in'}
-              </Text>
-
-              {/* Continue with Google Pill (Lovable-inspired sleek outline) */}
-              <TouchableOpacity
-                style={[
-                  styles.googlePillBtn,
-                  {
-                    backgroundColor: theme.surface,
-                    borderColor: theme.accent,
-                  },
-                ]}
-                activeOpacity={0.8}
-                onPress={handleGooglePress}
-                disabled={busy}
-              >
-                <View style={styles.googleIconWrap}>
-                  <GoogleLogo size={18} />
+            {screenMode === 'overview' ? (
+              /* Clean Modern Overview Front Page (No 4 AI cards, No Server/OAuth footer) */
+              <View style={styles.overviewWrap}>
+                <View style={styles.topBrandRow}>
+                  <BrandLogo size={42} />
+                  <Text style={[styles.brandName, { color: theme.ink }]}>CircleSpace</Text>
                 </View>
-                <Text style={[styles.googlePillText, { color: theme.ink }]}>
-                  {isRegister ? 'Sign up with Google' : 'Continue with Google'}
-                </Text>
-              </TouchableOpacity>
 
-              {/* Clean OR Divider */}
-              <View style={styles.orRow}>
-                <View style={[styles.orLine, { backgroundColor: theme.border }]} />
-                <Text style={[styles.orText, { color: theme.textMuted }]}>OR</Text>
-                <View style={[styles.orLine, { backgroundColor: theme.border }]} />
-              </View>
+                <View style={styles.heroBlock}>
+                  <Text style={[styles.heroHeadline, { color: theme.ink }]}>
+                    Create{' '}
+                    <Text style={{ color: theme.accent }}>memories</Text>
+                    {'\n'}with us and{'\n'}your friends.
+                  </Text>
+                  <Text style={[styles.heroSub, { color: theme.textMuted }]}>
+                    Private spaces for your school, college, and close circle — share stories, music posts, and group plans.
+                  </Text>
+                </View>
 
-              {/* Form Fields */}
-              {isRegister && (
-                <>
-                  <Text style={[styles.fieldLabel, { color: theme.ink }]}>Full Name</Text>
-                  <TextInput
+                {/* Floating Minimal Polaroid Stack */}
+                <Animated.View style={[styles.filmStage, { transform: [{ translateY: floatAnim }] }]}>
+                  <View
                     style={[
-                      styles.input,
-                      {
-                        backgroundColor: theme.surface,
-                        color: theme.ink,
-                        borderColor: inputBorder('name'),
-                      },
+                      styles.filmBack,
+                      { backgroundColor: theme.surface, borderColor: theme.border },
                     ]}
-                    placeholder="Himanshu Verma"
-                    placeholderTextColor={theme.placeholder}
-                    value={name}
-                    onChangeText={setName}
-                    onFocus={() => setFocusedField('name')}
-                    onBlur={() => setFocusedField(null)}
-                  />
+                  >
+                    <View style={[styles.filmPhotoBack, { backgroundColor: theme.warningSoft }]}>
+                      <Ionicons name="musical-notes-outline" size={28} color={theme.warning} />
+                    </View>
+                    <Text style={{ color: theme.textMuted, fontSize: 10, fontWeight: '600', marginTop: 6 }}>
+                      night vibes
+                    </Text>
+                  </View>
 
-                  <Text style={[styles.fieldLabel, { color: theme.ink }]}>Username</Text>
-                  <TextInput
+                  <View
                     style={[
-                      styles.input,
-                      {
-                        backgroundColor: theme.surface,
-                        color: theme.ink,
-                        borderColor: inputBorder('username'),
-                      },
+                      styles.filmFront,
+                      { backgroundColor: theme.surface, borderColor: theme.border },
                     ]}
-                    placeholder="himanshu_07"
-                    placeholderTextColor={theme.placeholder}
-                    autoCapitalize="none"
-                    value={username}
-                    onChangeText={setUsername}
-                    onFocus={() => setFocusedField('username')}
-                    onBlur={() => setFocusedField(null)}
-                  />
-                </>
-              )}
+                  >
+                    <View style={[styles.filmPhotoFront, { backgroundColor: theme.accentSoft }]}>
+                      <Ionicons name="camera-outline" size={34} color={theme.accent} />
+                    </View>
+                    <View style={styles.filmCaptionRow}>
+                      <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>
+                        close circle • memories
+                      </Text>
+                      <Ionicons name="heart" size={14} color={theme.accent} />
+                    </View>
+                  </View>
+                </Animated.View>
 
-              <Text style={[styles.fieldLabel, { color: theme.ink }]}>
-                {isRegister ? 'Email' : 'Email or username'}
-              </Text>
-              <TextInput
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: theme.surface,
-                    color: theme.ink,
-                    borderColor: inputBorder('email'),
-                  },
-                ]}
-                placeholder={isRegister ? 'you@college.edu' : 'Email or username'}
-                placeholderTextColor={theme.placeholder}
-                autoCapitalize="none"
-                keyboardType={isRegister ? 'email-address' : 'default'}
-                value={email}
-                onChangeText={setEmail}
-                onFocus={() => setFocusedField('email')}
-                onBlur={() => setFocusedField(null)}
-              />
+                <View style={styles.overviewActions}>
+                  <TouchableOpacity
+                    style={[
+                      styles.googlePillBtn,
+                      { backgroundColor: theme.surface, borderColor: theme.accent },
+                    ]}
+                    activeOpacity={0.8}
+                    onPress={handleGooglePress}
+                    disabled={busy}
+                  >
+                    <View style={styles.googleIconWrap}>
+                      <GoogleLogo size={18} />
+                    </View>
+                    <Text style={[styles.googlePillText, { color: theme.ink }]}>
+                      Continue with Google
+                    </Text>
+                  </TouchableOpacity>
 
-              <Text style={[styles.fieldLabel, { color: theme.ink }]}>Password</Text>
-              <View
-                style={[
-                  styles.passwordWrap,
-                  {
-                    backgroundColor: theme.surface,
-                    borderColor: inputBorder('password'),
-                  },
-                ]}
-              >
-                <TextInput
-                  style={[styles.passwordInput, { color: theme.ink }]}
-                  placeholder="Password"
-                  placeholderTextColor={theme.placeholder}
-                  secureTextEntry={!showPassword}
-                  value={password}
-                  onChangeText={setPassword}
-                  onFocus={() => setFocusedField('password')}
-                  onBlur={() => setFocusedField(null)}
-                />
-                <TouchableOpacity onPress={() => setShowPassword((prev) => !prev)} style={{ padding: 6 }}>
-                  <Ionicons
-                    name={showPassword ? 'eye-off-outline' : 'eye-outline'}
-                    size={19}
-                    color={theme.textMuted}
-                  />
-                </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.continueBtn, { backgroundColor: theme.primary }]}
+                    activeOpacity={0.85}
+                    onPress={() => setScreenMode('register')}
+                  >
+                    <Text style={[styles.continueBtnText, { color: theme.primaryText || '#fff' }]}>
+                      Get Started
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.secondaryPillBtn,
+                      { backgroundColor: theme.surface, borderColor: theme.border },
+                    ]}
+                    activeOpacity={0.8}
+                    onPress={() => setScreenMode('login')}
+                  >
+                    <Text style={{ color: theme.ink, fontSize: 14, fontWeight: '700' }}>
+                      I already have an account
+                    </Text>
+                  </TouchableOpacity>
+                </View>
               </View>
-
-              {/* High-contrast Continue Pill Button */}
-              <TouchableOpacity
-                style={[
-                  styles.continueBtn,
-                  { backgroundColor: theme.primary },
-                  busy && { opacity: 0.65 },
-                ]}
-                activeOpacity={0.85}
-                onPress={handleSubmit}
-                disabled={busy}
-              >
-                <Text style={[styles.continueBtnText, { color: theme.primaryText || '#fff' }]}>
-                  {busy ? 'Please wait...' : isRegister ? 'Create account' : 'Continue'}
-                </Text>
-              </TouchableOpacity>
-
-              {/* Footer Mode Toggle */}
-              <View style={styles.footerRow}>
-                <Text style={{ color: theme.textMuted, fontSize: 13 }}>
-                  {isRegister ? 'Already have an account? ' : "Don't have an account? "}
-                </Text>
-                <TouchableOpacity onPress={() => setIsRegister((prev) => !prev)}>
-                  <Text style={[styles.footerLink, { color: theme.ink }]}>
-                    {isRegister ? 'Log in' : 'Create your account'}
+            ) : (
+              /* Lovable-Style Login / Create Account View with Clear Back to Overview */
+              <View style={styles.authContainer}>
+                <TouchableOpacity
+                  onPress={() => setScreenMode('overview')}
+                  style={[
+                    styles.backPillBtn,
+                    { backgroundColor: theme.surface, borderColor: theme.border },
+                  ]}
+                >
+                  <Ionicons name="arrow-back" size={17} color={theme.ink} />
+                  <Text style={{ color: theme.ink, fontSize: 13, fontWeight: '600' }}>
+                    Overview
                   </Text>
                 </TouchableOpacity>
+
+                <View style={styles.authBrandRow}>
+                  <BrandLogo size={42} />
+                </View>
+
+                <Text style={[styles.pageTitle, { color: theme.ink }]}>
+                  {isRegister ? 'Create your account' : 'Log in'}
+                </Text>
+
+                <TouchableOpacity
+                  style={[
+                    styles.googlePillBtn,
+                    { backgroundColor: theme.surface, borderColor: theme.accent },
+                  ]}
+                  activeOpacity={0.8}
+                  onPress={handleGooglePress}
+                  disabled={busy}
+                >
+                  <View style={styles.googleIconWrap}>
+                    <GoogleLogo size={18} />
+                  </View>
+                  <Text style={[styles.googlePillText, { color: theme.ink }]}>
+                    {isRegister ? 'Sign up with Google' : 'Continue with Google'}
+                  </Text>
+                </TouchableOpacity>
+
+                <View style={styles.orRow}>
+                  <View style={[styles.orLine, { backgroundColor: theme.border }]} />
+                  <Text style={[styles.orText, { color: theme.textMuted }]}>OR</Text>
+                  <View style={[styles.orLine, { backgroundColor: theme.border }]} />
+                </View>
+
+                {isRegister && (
+                  <>
+                    <Text style={[styles.fieldLabel, { color: theme.ink }]}>Full Name</Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: theme.surface,
+                          color: theme.ink,
+                          borderColor: inputBorder('name'),
+                        },
+                      ]}
+                      placeholder="Himanshu Verma"
+                      placeholderTextColor={theme.placeholder}
+                      value={name}
+                      onChangeText={setName}
+                      onFocus={() => setFocusedField('name')}
+                      onBlur={() => setFocusedField(null)}
+                    />
+
+                    <Text style={[styles.fieldLabel, { color: theme.ink }]}>Username</Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: theme.surface,
+                          color: theme.ink,
+                          borderColor: inputBorder('username'),
+                        },
+                      ]}
+                      placeholder="himanshu_07"
+                      placeholderTextColor={theme.placeholder}
+                      autoCapitalize="none"
+                      value={username}
+                      onChangeText={setUsername}
+                      onFocus={() => setFocusedField('username')}
+                      onBlur={() => setFocusedField(null)}
+                    />
+                  </>
+                )}
+
+                <Text style={[styles.fieldLabel, { color: theme.ink }]}>
+                  {isRegister ? 'Email' : 'Email or username'}
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: theme.surface,
+                      color: theme.ink,
+                      borderColor: inputBorder('email'),
+                    },
+                  ]}
+                  placeholder={isRegister ? 'you@college.edu' : 'Email or username'}
+                  placeholderTextColor={theme.placeholder}
+                  autoCapitalize="none"
+                  keyboardType={isRegister ? 'email-address' : 'default'}
+                  value={email}
+                  onChangeText={setEmail}
+                  onFocus={() => setFocusedField('email')}
+                  onBlur={() => setFocusedField(null)}
+                />
+
+                <Text style={[styles.fieldLabel, { color: theme.ink }]}>Password</Text>
+                <View
+                  style={[
+                    styles.passwordWrap,
+                    {
+                      backgroundColor: theme.surface,
+                      borderColor: inputBorder('password'),
+                    },
+                  ]}
+                >
+                  <TextInput
+                    style={[styles.passwordInput, { color: theme.ink }]}
+                    placeholder="Password"
+                    placeholderTextColor={theme.placeholder}
+                    secureTextEntry={!showPassword}
+                    value={password}
+                    onChangeText={setPassword}
+                    onFocus={() => setFocusedField('password')}
+                    onBlur={() => setFocusedField(null)}
+                  />
+                  <TouchableOpacity onPress={() => setShowPassword((prev) => !prev)} style={{ padding: 6 }}>
+                    <Ionicons
+                      name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                      size={19}
+                      color={theme.textMuted}
+                    />
+                  </TouchableOpacity>
+                </View>
+
+                <TouchableOpacity
+                  style={[
+                    styles.continueBtn,
+                    { backgroundColor: theme.primary },
+                    busy && { opacity: 0.65 },
+                  ]}
+                  activeOpacity={0.85}
+                  onPress={handleSubmit}
+                  disabled={busy}
+                >
+                  <Text style={[styles.continueBtnText, { color: theme.primaryText || '#fff' }]}>
+                    {busy ? 'Please wait...' : isRegister ? 'Create account' : 'Continue'}
+                  </Text>
+                </TouchableOpacity>
+
+                <View style={styles.footerRow}>
+                  <Text style={{ color: theme.textMuted, fontSize: 13 }}>
+                    {isRegister ? 'Already have an account? ' : "Don't have an account? "}
+                  </Text>
+                  <TouchableOpacity onPress={() => setScreenMode(isRegister ? 'login' : 'register')}>
+                    <Text style={[styles.footerLink, { color: theme.ink }]}>
+                      {isRegister ? 'Log in' : 'Create your account'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
               </View>
-            </View>
+            )}
           </ScrollView>
 
           {/* Google-Style Account Chooser Sheet (fallback when Google Cloud Client ID is empty) */}
@@ -353,7 +477,7 @@ export default function LoginScreen() {
                 <View style={styles.gBody}>
                   <BrandLogo size={38} />
                   <Text style={[styles.gTitle, { color: theme.ink }]}>Choose an account</Text>
-                  <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 2, marginBottom: 16 }}>
+                  <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 2, marginBottom: 14 }}>
                     to continue to <Text style={{ color: theme.accentText, fontWeight: '700' }}>CircleSpace</Text>
                   </Text>
 
@@ -393,7 +517,7 @@ export default function LoginScreen() {
                       </Text>
                     </TouchableOpacity>
                   ) : (
-                    <View style={{ marginTop: 10 }}>
+                    <View style={{ marginTop: 8 }}>
                       <TextInput
                         style={[
                           styles.input,
@@ -438,6 +562,10 @@ export default function LoginScreen() {
                       </View>
                     </View>
                   )}
+
+                  <Text style={{ color: theme.textMuted, fontSize: 11, marginTop: 14, lineHeight: 16 }}>
+                    Live browser Google OAuth opens automatically once a Google Cloud Client ID is added to config.
+                  </Text>
                 </View>
               </View>
             </View>
@@ -449,12 +577,59 @@ export default function LoginScreen() {
 }
 
 const styles = StyleSheet.create({
-  scroll: { flexGrow: 1, paddingHorizontal: 26, paddingVertical: 28, justifyContent: 'center' },
-  container: { width: '100%', maxWidth: 420, alignSelf: 'center' },
-  brandBlock: { alignItems: 'flex-start', marginBottom: 24 },
-  brandName: { fontSize: 20, fontWeight: '800', marginTop: 12, letterSpacing: -0.4 },
-  tagline: { fontSize: 13, marginTop: 4, lineHeight: 19 },
-  pageTitle: { fontSize: 30, fontWeight: '800', letterSpacing: -0.8, marginBottom: 22 },
+  scroll: { flexGrow: 1, paddingHorizontal: 24, paddingVertical: 22, justifyContent: 'center' },
+  overviewWrap: { flex: 1, justifyContent: 'space-between', paddingVertical: 6 },
+  topBrandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  brandName: { fontSize: 21, fontWeight: '800', letterSpacing: -0.4 },
+  heroBlock: { marginTop: 18 },
+  heroHeadline: { fontSize: 36, fontWeight: '900', lineHeight: 42, letterSpacing: -1 },
+  heroSub: { fontSize: 14, lineHeight: 20, marginTop: 10, paddingRight: 10 },
+  filmStage: { height: 200, alignItems: 'center', justifyContent: 'center', marginVertical: 10 },
+  filmBack: {
+    position: 'absolute',
+    width: 158,
+    padding: 9,
+    borderRadius: 14,
+    borderWidth: 1,
+    transform: [{ translateX: 52 }, { translateY: -8 }, { rotate: '8deg' }],
+    alignItems: 'center',
+  },
+  filmPhotoBack: { width: '100%', height: 98, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  filmFront: {
+    width: 206,
+    padding: 11,
+    borderRadius: 16,
+    borderWidth: 1,
+    transform: [{ translateX: -18 }, { rotate: '-4deg' }],
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.18,
+    shadowRadius: 16,
+    elevation: 7,
+  },
+  filmPhotoFront: { width: '100%', height: 120, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  filmCaptionRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 },
+  overviewActions: { gap: 10, marginTop: 8 },
+  secondaryPillBtn: {
+    borderRadius: 12,
+    paddingVertical: 14,
+    borderWidth: 1.2,
+    alignItems: 'center',
+  },
+  authContainer: { width: '100%', maxWidth: 420, alignSelf: 'center', flex: 1, justifyContent: 'center' },
+  backPillBtn: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 20,
+    borderWidth: 1,
+    marginBottom: 18,
+  },
+  authBrandRow: { marginBottom: 14 },
+  pageTitle: { fontSize: 29, fontWeight: '800', letterSpacing: -0.7, marginBottom: 20 },
   googlePillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -467,7 +642,7 @@ const styles = StyleSheet.create({
   },
   googleIconWrap: { position: 'absolute', left: 16 },
   googlePillText: { fontSize: 15, fontWeight: '600' },
-  orRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginVertical: 20 },
+  orRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginVertical: 18 },
   orLine: { flex: 1, height: 1 },
   orText: { fontSize: 11, fontWeight: '700', letterSpacing: 0.8 },
   fieldLabel: { fontSize: 13, fontWeight: '600', marginBottom: 7 },
@@ -477,7 +652,7 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     fontSize: 15,
     borderWidth: 1.2,
-    marginBottom: 15,
+    marginBottom: 14,
   },
   passwordWrap: {
     flexDirection: 'row',
@@ -489,13 +664,12 @@ const styles = StyleSheet.create({
   },
   passwordInput: { flex: 1, paddingVertical: 13, fontSize: 15 },
   continueBtn: {
-    borderRadius: 11,
+    borderRadius: 12,
     paddingVertical: 15,
     alignItems: 'center',
-    marginTop: 4,
   },
   continueBtnText: { fontWeight: '700', fontSize: 15 },
-  footerRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginTop: 22 },
+  footerRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginTop: 20 },
   footerLink: { fontSize: 13, fontWeight: '700', textDecorationLine: 'underline' },
   sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
   gChooserCard: {
@@ -519,7 +693,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
-    paddingVertical: 14,
+    paddingVertical: 13,
     borderBottomWidth: 1,
   },
   gAvatar: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
