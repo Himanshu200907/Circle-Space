@@ -124,6 +124,15 @@ db.exec(`
     FOREIGN KEY(receiver_id) REFERENCES users(id) ON DELETE CASCADE
   );
 
+  CREATE TABLE IF NOT EXISTS dm_conversation_settings (
+    user_low_id INTEGER NOT NULL,
+    user_high_id INTEGER NOT NULL,
+    chat_bg_url TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(user_low_id, user_high_id),
+    FOREIGN KEY(user_low_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY(user_high_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
   CREATE TABLE IF NOT EXISTS polls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     group_id INTEGER NOT NULL,
@@ -215,6 +224,13 @@ const migrations = [
   "ALTER TABLE messages ADD COLUMN location_lat REAL",
   "ALTER TABLE messages ADD COLUMN location_lng REAL",
   "ALTER TABLE messages ADD COLUMN location_label TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE direct_messages ADD COLUMN type TEXT NOT NULL DEFAULT 'text'",
+  "ALTER TABLE direct_messages ADD COLUMN duration_sec INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE direct_messages ADD COLUMN file_url TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE direct_messages ADD COLUMN file_name TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE direct_messages ADD COLUMN location_lat REAL",
+  "ALTER TABLE direct_messages ADD COLUMN location_lng REAL",
+  "ALTER TABLE direct_messages ADD COLUMN location_label TEXT NOT NULL DEFAULT ''",
 ];
 
 for (const sql of migrations) {

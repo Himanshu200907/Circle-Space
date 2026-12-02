@@ -12,7 +12,7 @@ A full-stack mobile application built with **React Native (Expo)** and **Node.js
 - **Authentication:** Email/Username login & signup + Continue with Google flow + Password change
 - **Friends & Notifications:** Search friends by name/username, send/accept/reject requests, shareable Invite Code, live request notification banner & tab badge
 - **Isolated Groups:** Only accepted friends can be added; edit group name & photo; leave/remove members
-- **Real-time Chat & Voice Notes:** Instant messaging via Socket.io + Pro voice message recording & playback
+- **Real-time Group & Direct Chat:** Instant messaging, Pro voice notes, photo/file sharing, live locations, and customizable chat wallpapers
 - **Unlimited Photo Wall + Retro Filters + Streaks:** Camera/gallery upload, 6 retro filters, emoji reactions, and daily group photo streaks
 - **Plans & RSVP:** Create group hangout plans with Going / Maybe / Can't responses
 - **Themes & Profiles:** 5 saved Light/Dark/Retro themes, custom DP, bio, birthday, and status

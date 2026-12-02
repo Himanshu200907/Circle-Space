@@ -7,14 +7,26 @@ import {
   StyleSheet,
   FlatList,
   KeyboardAvoidingView,
-  Platform,
   Alert,
   Keyboard,
+  Image,
+  Linking,
+  Modal,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { io } from 'socket.io-client';
-import { apiFetch } from '../api';
+import * as ImagePicker from 'expo-image-picker';
+import * as DocumentPicker from 'expo-document-picker';
+import * as Location from 'expo-location';
+import {
+  useAudioRecorder,
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  createAudioPlayer,
+} from 'expo-audio';
+import { apiFetch, resolveMediaUrl } from '../api';
 import { getServerUrl } from '../config';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
@@ -28,6 +40,14 @@ function formatTime(dateStr) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+function isImageFile(name = '') {
+  return /\.(jpg|jpeg|png|gif|webp)$/i.test(name);
+}
+
+function toFileUri(uri) {
+  return uri.startsWith('file://') || uri.startsWith('content://') ? uri : `file://${uri}`;
+}
+
 export default function DirectChatScreen({ route, navigation }) {
   const { friend } = route.params;
   const { user, token } = useAuth();
@@ -38,22 +58,20 @@ export default function DirectChatScreen({ route, navigation }) {
   const [isFriend, setIsFriend] = useState(true);
   const [canSend, setCanSend] = useState(true);
   const [text, setText] = useState('');
+  const [chatBgUrl, setChatBgUrl] = useState('');
+  const [attachModal, setAttachModal] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [playingId, setPlayingId] = useState(null);
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const recordStartRef = useRef(0);
+  const playerRef = useRef(null);
   const socketRef = useRef(null);
   const flatListRef = useRef(null);
 
-  useEffect(() => {
-    navigation.setOptions({
-      headerTitle: () => (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          <Avatar name={friend.name} avatarUrl={friend.avatar_url} color={friend.avatar_color} size={32} />
-          <View>
-            <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 15 }}>{friend.name}</Text>
-            <Text style={{ color: theme.textMuted, fontSize: 11 }}>@{friend.username}</Text>
-          </View>
-        </View>
-      ),
-    });
-  }, [friend, navigation, theme]);
+  const appendMessage = useCallback((message) => {
+    if (!message) return;
+    setMessages((prev) => (prev.some((item) => item.id === message.id) ? prev : [...prev, message]));
+  }, []);
 
   const loadHistory = useCallback(async () => {
     try {
@@ -61,10 +79,69 @@ export default function DirectChatScreen({ route, navigation }) {
       setMessages(data.messages || []);
       setIsFriend(Boolean(data.isFriend));
       setCanSend(Boolean(data.canSend));
+      setChatBgUrl(data.chatBgUrl || '');
     } catch (err) {
       Alert.alert('Error', err.message);
     }
   }, [friend.id, token]);
+
+  async function pickChatBackground() {
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert('Permission needed', 'Allow photo library access to choose a chat wallpaper.');
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.7,
+      });
+      const asset = result.assets?.[0];
+      if (result.canceled || !asset) return;
+
+      const form = new FormData();
+      form.append('bg', {
+        uri: toFileUri(asset.uri),
+        name: asset.fileName || `dm_background_${Date.now()}.jpg`,
+        type: asset.mimeType || 'image/jpeg',
+      });
+      const data = await apiFetch(`/api/dm/${friend.id}/chat-bg`, {
+        method: 'POST',
+        token,
+        body: form,
+        isFormData: true,
+      });
+      setChatBgUrl(data.chatBgUrl || '');
+    } catch (err) {
+      Alert.alert('Wallpaper Error', err.message);
+    }
+  }
+
+  function resetChatBackground() {
+    Alert.alert('Reset wallpaper?', 'This resets the wallpaper for both people in this chat.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Reset',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            const data = await apiFetch(`/api/dm/${friend.id}/chat-bg`, {
+              method: 'DELETE',
+              token,
+            });
+            setChatBgUrl(data.chatBgUrl || '');
+          } catch (err) {
+            Alert.alert('Wallpaper Error', err.message);
+          }
+        },
+      },
+    ]);
+  }
+
+  useEffect(() => {
+    navigation.setOptions({ headerShown: false });
+  }, [navigation]);
 
   useEffect(() => {
     loadHistory();
@@ -84,18 +161,26 @@ export default function DirectChatScreen({ route, navigation }) {
         (msg.sender_id === user.id && msg.receiver_id === friend.id) ||
         (msg.sender_id === friend.id && msg.receiver_id === user.id);
       if (relevant) {
-        setMessages((prev) => [...prev, msg]);
+        appendMessage(msg);
         if (msg.sender_id === user.id && !isFriend) {
           setCanSend(false);
         }
       }
     });
 
+    socket.on('dm_background_updated', (data) => {
+      setChatBgUrl(data.chatBgUrl || '');
+    });
+
     return () => {
       socket.emit('leave_dm', friend.id);
       socket.disconnect();
+      if (playerRef.current) {
+        playerRef.current.remove();
+        playerRef.current = null;
+      }
     };
-  }, [friend.id, token, user.id, loadHistory, isFriend]);
+  }, [appendMessage, friend.id, isFriend, loadHistory, token, user.id]);
 
   useEffect(() => {
     const sub = Keyboard.addListener('keyboardDidShow', () => {
@@ -108,128 +193,560 @@ export default function DirectChatScreen({ route, navigation }) {
     if (!text.trim() || !socketRef.current || !canSend) return;
     socketRef.current.emit('send_dm', { friendId: friend.id, content: text.trim() });
     setText('');
-    if (!isFriend) {
-      setCanSend(false);
+    if (!isFriend) setCanSend(false);
+  }
+
+  async function sendAttachment(form) {
+    const data = await apiFetch(`/api/dm/${friend.id}/attachments`, {
+      method: 'POST',
+      token,
+      body: form,
+      isFormData: true,
+    });
+    appendMessage(data.message);
+    setCanSend(Boolean(data.canSend));
+  }
+
+  async function pickAndSendPhoto() {
+    setAttachModal(false);
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert('Permission needed', 'Allow photo library access to share a photo.');
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.72,
+      });
+      const asset = result.assets?.[0];
+      if (result.canceled || !asset) return;
+
+      const form = new FormData();
+      form.append('type', 'photo');
+      form.append('file', {
+        uri: toFileUri(asset.uri),
+        name: asset.fileName || `chat_photo_${Date.now()}.jpg`,
+        type: asset.mimeType || 'image/jpeg',
+      });
+      const data = await apiFetch(`/api/dm/${friend.id}/attachments`, {
+        method: 'POST',
+        token,
+        body: form,
+        isFormData: true,
+      });
+      appendMessage(data.message);
+      setCanSend(Boolean(data.canSend));
+    } catch (err) {
+      Alert.alert('Photo Send Error', err.message);
     }
   }
 
+  async function pickAndSendFile() {
+    setAttachModal(false);
+    try {
+      const result = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
+      const file = result.assets?.[0];
+      if (result.canceled || !file) return;
+
+      const form = new FormData();
+      form.append('type', 'file');
+      form.append('file', {
+        uri: toFileUri(file.uri),
+        name: file.name || `file_${Date.now()}`,
+        type: file.mimeType || 'application/octet-stream',
+      });
+      const data = await apiFetch(`/api/dm/${friend.id}/attachments`, {
+        method: 'POST',
+        token,
+        body: form,
+        isFormData: true,
+      });
+      appendMessage(data.message);
+      setCanSend(Boolean(data.canSend));
+    } catch (err) {
+      Alert.alert('File Upload Error', err.message);
+    }
+  }
+
+  async function sendLiveLocation() {
+    setAttachModal(false);
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission needed', 'Allow location access to share your live location.');
+        return;
+      }
+
+      const position = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Balanced,
+      });
+      const { latitude, longitude } = position.coords;
+      let label = `Live Location (${latitude.toFixed(4)}, ${longitude.toFixed(4)})`;
+      try {
+        const places = await Location.reverseGeocodeAsync({ latitude, longitude });
+        if (places?.[0]) {
+          const place = places[0];
+          label = [place.name, place.street, place.city].filter(Boolean).join(', ') || label;
+        }
+      } catch {
+        // Keep the coordinates as the location label if reverse geocoding is unavailable.
+      }
+
+      const data = await apiFetch(`/api/dm/${friend.id}/attachments`, {
+        method: 'POST',
+        token,
+        body: { type: 'location', lat: latitude, lng: longitude, label },
+      });
+      appendMessage(data.message);
+      setCanSend(Boolean(data.canSend));
+    } catch (err) {
+      Alert.alert('Location Error', err.message);
+    }
+  }
+
+  async function startRecording() {
+    if (user?.subscription_tier !== 'pro') {
+      Alert.alert('Pro Feature', 'Voice messages are available on CircleSpace Pro (₹99/mo).', [
+        { text: 'Not Now', style: 'cancel' },
+        { text: 'Upgrade', onPress: () => navigation.navigate('MainTabs', { screen: 'Profile' }) },
+      ]);
+      return;
+    }
+
+    try {
+      const permission = await requestRecordingPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert('Permission needed', 'Microphone access is required for voice notes.');
+        return;
+      }
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
+      recordStartRef.current = Date.now();
+      setRecording(true);
+    } catch (err) {
+      Alert.alert('Recording Error', err.message);
+    }
+  }
+
+  async function stopAndSendRecording() {
+    if (!recording) return;
+    try {
+      await audioRecorder.stop();
+      const uri = audioRecorder.uri;
+      const durationSec = Math.max(1, Math.round((Date.now() - recordStartRef.current) / 1000));
+      setRecording(false);
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+      if (!uri) return;
+
+      const ext = uri.split('.').pop()?.toLowerCase() || 'm4a';
+      const form = new FormData();
+      form.append('type', 'voice');
+      form.append('durationSec', String(durationSec));
+      form.append('file', {
+        uri: toFileUri(uri),
+        name: `voice_${Date.now()}.${ext}`,
+        type: ext === '3gp' ? 'audio/3gpp' : 'audio/mp4',
+      });
+      await sendAttachment(form);
+    } catch (err) {
+      setRecording(false);
+      Alert.alert('Voice Upload Error', err.message);
+    }
+  }
+
+  async function playVoiceNote(message) {
+    try {
+      if (playerRef.current) {
+        playerRef.current.remove();
+        playerRef.current = null;
+      }
+      if (playingId === message.id) {
+        setPlayingId(null);
+        return;
+      }
+
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+      setPlayingId(message.id);
+      const player = createAudioPlayer(resolveMediaUrl(message.file_url || message.content));
+      playerRef.current = player;
+      player.addListener('playbackStatusUpdate', (status) => {
+        if (status.didJustFinish) setPlayingId(null);
+      });
+      player.play();
+    } catch (err) {
+      setPlayingId(null);
+      Alert.alert('Playback Error', err.message);
+    }
+  }
+
+  function openUrl(url) {
+    Linking.openURL(url).catch((err) => Alert.alert('Unable to open attachment', err.message));
+  }
+
+  const chatBgFullUrl = chatBgUrl ? resolveMediaUrl(chatBgUrl) : null;
+  const isBlendedBg = Boolean(chatBgFullUrl);
+
   return (
     <ScreenBackground>
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior="padding"
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 84}
-      >
-        {!isFriend && (
-          <View style={[styles.introBanner, { backgroundColor: theme.warningSoft, borderBottomColor: theme.warning }]}>
-            <Ionicons name="information-circle-outline" size={16} color={theme.warning} />
-            <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '600', flex: 1 }}>
-              {canSend
-                ? 'Not friends yet — you can send 1 intro message until they accept your request.'
-                : '1 intro message sent. Unlimited chat unlocks when they add you back!'}
-            </Text>
-          </View>
+      <View style={{ flex: 1 }}>
+        {chatBgFullUrl && (
+          <>
+            <Image
+              pointerEvents="none"
+              source={{ uri: chatBgFullUrl }}
+              style={StyleSheet.absoluteFill}
+              resizeMode="cover"
+            />
+            <View
+              pointerEvents="none"
+              style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.2)' }]}
+            />
+          </>
         )}
-
-        <FlatList
-          ref={flatListRef}
-          data={messages}
-          keyExtractor={(item) => String(item.id)}
-          contentContainerStyle={{ padding: 14, paddingBottom: 16 }}
-          onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
-          ListEmptyComponent={
-            <Text style={{ color: theme.textMuted, textAlign: 'center', marginTop: 40, fontSize: 13 }}>
-              Say hello to {friend.name}!
-            </Text>
-          }
-          renderItem={({ item }) => {
-            const isMe = item.sender_id === user.id;
-            return (
-              <View
-                style={[
-                  styles.bubble,
-                  isMe
-                    ? { alignSelf: 'flex-end', backgroundColor: theme.bubbleMe, borderBottomRightRadius: 4 }
-                    : {
-                        alignSelf: 'flex-start',
-                        backgroundColor: theme.bubbleOther,
-                        borderBottomLeftRadius: 4,
-                        borderWidth: 1,
-                        borderColor: theme.border,
-                      },
-                ]}
-              >
-                <Text style={{ color: isMe ? '#fff' : theme.ink, fontSize: 15, lineHeight: 20 }}>
-                  {item.content}
-                </Text>
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior="padding"
+          keyboardVerticalOffset={0}
+        >
+          <View
+            style={[
+              styles.header,
+              {
+                paddingTop: Math.max(insets.top, 12) + 4,
+                backgroundColor: isBlendedBg ? 'rgba(0,0,0,0.34)' : theme.surface,
+                borderBottomColor: isBlendedBg ? 'rgba(255,255,255,0.14)' : theme.border,
+              },
+            ]}
+          >
+            <TouchableOpacity onPress={() => navigation.goBack()} style={{ padding: 4 }}>
+              <Ionicons name="arrow-back" size={22} color={isBlendedBg ? '#fff' : theme.ink} />
+            </TouchableOpacity>
+            <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Avatar
+                name={friend.name}
+                avatarUrl={friend.avatar_url}
+                color={friend.avatar_color}
+                size={36}
+              />
+              <View style={{ flex: 1 }}>
                 <Text
-                  style={{
-                    color: isMe ? 'rgba(255,255,255,0.75)' : theme.textMuted,
-                    fontSize: 10,
-                    alignSelf: 'flex-end',
-                    marginTop: 3,
-                  }}
+                  style={{ color: isBlendedBg ? '#fff' : theme.ink, fontWeight: '700', fontSize: 15 }}
+                  numberOfLines={1}
                 >
-                  {formatTime(item.created_at)}
+                  {friend.name}
+                </Text>
+                <Text style={{ color: isBlendedBg ? 'rgba(255,255,255,0.75)' : theme.textMuted, fontSize: 11 }}>
+                  @{friend.username}
                 </Text>
               </View>
-            );
-          }}
-        />
-
-        {canSend ? (
-          <View
-            style={[
-              styles.inputBar,
-              {
-                backgroundColor: theme.surface,
-                borderTopColor: theme.border,
-                paddingBottom: Math.max(insets.bottom, 10),
-              },
-            ]}
-          >
-            <TextInput
-              style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink }]}
-              placeholder={isFriend ? `Message ${friend.name}...` : 'Send 1 intro message...'}
-              placeholderTextColor={theme.placeholder}
-              value={text}
-              onChangeText={setText}
-            />
+            </View>
             <TouchableOpacity
-              style={[styles.sendBtn, { backgroundColor: theme.primary }, !text.trim() && { opacity: 0.4 }]}
-              onPress={handleSend}
-              disabled={!text.trim()}
+              onPress={pickChatBackground}
+              style={{ padding: 6 }}
+              accessibilityLabel="Change chat wallpaper"
             >
-              <Ionicons name="arrow-up" size={18} color={theme.primaryText || '#fff'} />
+              <Ionicons name="image-outline" size={21} color={isBlendedBg ? '#fff' : theme.ink} />
             </TouchableOpacity>
+            {!!chatBgUrl && (
+              <TouchableOpacity
+                onPress={resetChatBackground}
+                style={{ padding: 6 }}
+                accessibilityLabel="Reset chat wallpaper"
+              >
+                <Ionicons name="refresh-outline" size={21} color={isBlendedBg ? '#fff' : theme.ink} />
+              </TouchableOpacity>
+            )}
           </View>
-        ) : (
-          <View
-            style={[
-              styles.lockedBar,
-              {
-                backgroundColor: theme.surface,
-                borderTopColor: theme.border,
-                paddingBottom: Math.max(insets.bottom, 12),
-              },
-            ]}
+
+          {!isFriend && (
+            <View
+              style={[
+                styles.introBanner,
+                {
+                  backgroundColor: isBlendedBg ? 'rgba(0,0,0,0.48)' : theme.warningSoft,
+                  borderBottomColor: isBlendedBg ? 'rgba(255,255,255,0.18)' : theme.warning,
+                },
+              ]}
+            >
+              <Ionicons name="information-circle-outline" size={16} color={theme.warning} />
+              <Text style={{ color: isBlendedBg ? '#fff' : theme.ink, fontSize: 12, fontWeight: '600', flex: 1 }}>
+                {canSend
+                  ? 'Not friends yet — you can send 1 intro message until they accept your request.'
+                  : '1 intro message sent. Unlimited chat unlocks when they add you back!'}
+              </Text>
+            </View>
+          )}
+
+          <FlatList
+            ref={flatListRef}
+            data={messages}
+            keyExtractor={(item) => String(item.id)}
+            contentContainerStyle={{ padding: 14, paddingBottom: 16, flexGrow: 1 }}
+            onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
+            ListEmptyComponent={
+              <Text
+                style={{
+                  color: isBlendedBg ? '#fff' : theme.textMuted,
+                  textAlign: 'center',
+                  marginTop: 40,
+                  fontSize: 13,
+                }}
+              >
+                Say hello to {friend.name}!
+              </Text>
+            }
+            renderItem={({ item }) => {
+              const isMe = item.sender_id === user.id;
+              const hasLocation = item.location_lat != null && item.location_lng != null;
+              return (
+                <View
+                  style={[
+                    styles.bubble,
+                    isMe
+                      ? { alignSelf: 'flex-end', backgroundColor: theme.bubbleMe, borderBottomRightRadius: 4 }
+                      : {
+                          alignSelf: 'flex-start',
+                          backgroundColor: theme.bubbleOther,
+                          borderBottomLeftRadius: 4,
+                          borderWidth: 1,
+                          borderColor: theme.border,
+                        },
+                  ]}
+                >
+                  {item.type === 'voice' ? (
+                    <TouchableOpacity style={styles.mediaRow} onPress={() => playVoiceNote(item)}>
+                      <Ionicons
+                        name={playingId === item.id ? 'pause-circle' : 'play-circle'}
+                        size={26}
+                        color={isMe ? '#fff' : theme.accent}
+                      />
+                      <Text style={{ color: isMe ? '#fff' : theme.ink, fontSize: 14 }}>
+                        Voice note • {item.duration_sec}s
+                      </Text>
+                    </TouchableOpacity>
+                  ) : hasLocation ? (
+                    <TouchableOpacity
+                      onPress={() =>
+                        openUrl(`https://maps.google.com/?q=${item.location_lat},${item.location_lng}`)
+                      }
+                      style={styles.mediaRow}
+                    >
+                      <Ionicons name="location" size={22} color={isMe ? '#fff' : theme.danger} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: isMe ? '#fff' : theme.ink, fontSize: 13, fontWeight: '700' }}>
+                          {item.location_label || 'Live Location'}
+                        </Text>
+                        <Text style={{ color: isMe ? 'rgba(255,255,255,0.8)' : theme.accentText, fontSize: 11 }}>
+                          Tap to open in Maps
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+                  ) : item.file_url ? (
+                    <TouchableOpacity onPress={() => openUrl(resolveMediaUrl(item.file_url))} style={{ gap: 6 }}>
+                      {item.type === 'photo' || isImageFile(item.file_name || item.file_url) ? (
+                        <Image
+                          source={{ uri: resolveMediaUrl(item.file_url) }}
+                          style={{ width: 200, height: 150, borderRadius: 10 }}
+                          resizeMode="cover"
+                        />
+                      ) : (
+                        <View style={styles.mediaRow}>
+                          <Ionicons
+                            name="document-attach-outline"
+                            size={22}
+                            color={isMe ? '#fff' : theme.accent}
+                          />
+                          <Text
+                            style={{ color: isMe ? '#fff' : theme.ink, fontSize: 13, fontWeight: '700', flex: 1 }}
+                            numberOfLines={2}
+                          >
+                            {item.file_name || 'Attachment'}
+                          </Text>
+                        </View>
+                      )}
+                    </TouchableOpacity>
+                  ) : (
+                    <Text style={{ color: isMe ? '#fff' : theme.ink, fontSize: 15, lineHeight: 20 }}>
+                      {item.content}
+                    </Text>
+                  )}
+                  <Text
+                    style={{
+                      color: isMe ? 'rgba(255,255,255,0.75)' : theme.textMuted,
+                      fontSize: 10,
+                      alignSelf: 'flex-end',
+                      marginTop: 3,
+                    }}
+                  >
+                    {formatTime(item.created_at)}
+                  </Text>
+                </View>
+              );
+            }}
+          />
+
+          {canSend ? (
+            <View
+              style={[
+                styles.inputBar,
+                {
+                  backgroundColor: isBlendedBg ? 'rgba(0,0,0,0.38)' : theme.surface,
+                  borderTopColor: isBlendedBg ? 'rgba(255,255,255,0.14)' : theme.border,
+                  paddingBottom: Math.max(insets.bottom, 10),
+                },
+              ]}
+            >
+              <TouchableOpacity
+                style={[
+                  styles.iconButton,
+                  { backgroundColor: isBlendedBg ? 'rgba(255,255,255,0.16)' : theme.surfaceMuted },
+                ]}
+                onPress={() => setAttachModal(true)}
+              >
+                <Ionicons name="add" size={21} color={isBlendedBg ? '#fff' : theme.inkSoft} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.iconButton,
+                  {
+                    backgroundColor: recording
+                      ? theme.danger
+                      : isBlendedBg
+                      ? 'rgba(255,255,255,0.16)'
+                      : theme.surfaceMuted,
+                  },
+                ]}
+                onPress={recording ? stopAndSendRecording : startRecording}
+              >
+                <Ionicons
+                  name={recording ? 'stop' : 'mic-outline'}
+                  size={19}
+                  color={recording || isBlendedBg ? '#fff' : theme.inkSoft}
+                />
+              </TouchableOpacity>
+              <TextInput
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: isBlendedBg ? 'rgba(255,255,255,0.18)' : theme.surfaceMuted,
+                    color: isBlendedBg ? '#fff' : theme.ink,
+                  },
+                ]}
+                placeholder={recording ? 'Recording... tap stop' : `Message ${friend.name}...`}
+                placeholderTextColor={isBlendedBg ? 'rgba(255,255,255,0.65)' : theme.placeholder}
+                value={text}
+                onChangeText={setText}
+                editable={!recording}
+              />
+              <TouchableOpacity
+                style={[styles.sendButton, { backgroundColor: theme.primary }, !text.trim() && { opacity: 0.4 }]}
+                onPress={handleSend}
+                disabled={!text.trim()}
+              >
+                <Ionicons name="arrow-up" size={18} color={theme.primaryText || '#fff'} />
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <View
+              style={[
+                styles.lockedBar,
+                {
+                  backgroundColor: isBlendedBg ? 'rgba(0,0,0,0.38)' : theme.surface,
+                  borderTopColor: isBlendedBg ? 'rgba(255,255,255,0.14)' : theme.border,
+                  paddingBottom: Math.max(insets.bottom, 12),
+                },
+              ]}
+            >
+              <Ionicons name="lock-closed-outline" size={16} color={isBlendedBg ? '#fff' : theme.textMuted} />
+              <Text style={{ color: isBlendedBg ? '#fff' : theme.textMuted, fontSize: 12, fontWeight: '600' }}>
+                Waiting for {friend.name} to accept your friend request
+              </Text>
+            </View>
+          )}
+        </KeyboardAvoidingView>
+
+        <Modal visible={attachModal} transparent animationType="slide" onRequestClose={() => setAttachModal(false)}>
+          <TouchableOpacity
+            activeOpacity={1}
+            style={styles.sheetBackdrop}
+            onPress={() => setAttachModal(false)}
           >
-            <Ionicons name="lock-closed-outline" size={16} color={theme.textMuted} />
-            <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600' }}>
-              Waiting for {friend.name} to accept your friend request
-            </Text>
-          </View>
-        )}
-      </KeyboardAvoidingView>
+            <View style={[styles.sheetCard, { backgroundColor: theme.surface, paddingBottom: Math.max(insets.bottom, 22) }]}>
+              <Text style={{ color: theme.ink, fontSize: 16, fontWeight: '700', textAlign: 'center' }}>
+                Share in Chat
+              </Text>
+              <View style={styles.attachmentOptions}>
+                <TouchableOpacity style={styles.attachOption} onPress={pickAndSendPhoto}>
+                  <View style={[styles.attachCircle, { backgroundColor: '#2563EB' }]}>
+                    <Ionicons name="image" size={24} color="#fff" />
+                  </View>
+                  <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>Photo</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.attachOption} onPress={pickAndSendFile}>
+                  <View style={[styles.attachCircle, { backgroundColor: '#7C3AED' }]}>
+                    <Ionicons name="document-text" size={24} color="#fff" />
+                  </View>
+                  <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>File</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.attachOption} onPress={sendLiveLocation}>
+                  <View style={[styles.attachCircle, { backgroundColor: '#16A34A' }]}>
+                    <Ionicons name="location" size={24} color="#fff" />
+                  </View>
+                  <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>Live Location</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </TouchableOpacity>
+        </Modal>
+      </View>
     </ScreenBackground>
   );
 }
 
 const styles = StyleSheet.create({
-  introBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 9, borderBottomWidth: 1 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+  },
+  introBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+  },
   bubble: { maxWidth: '78%', paddingHorizontal: 13, paddingVertical: 9, borderRadius: 16, marginBottom: 8 },
-  inputBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingTop: 8, gap: 8, borderTopWidth: 1 },
-  input: { flex: 1, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 10, fontSize: 14 },
-  sendBtn: { padding: 10, borderRadius: 20 },
-  lockedBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingTop: 12, borderTopWidth: 1 },
+  mediaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 150 },
+  inputBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingTop: 8,
+    gap: 7,
+    borderTopWidth: 1,
+  },
+  iconButton: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  input: { flex: 1, minWidth: 60, borderRadius: 20, paddingHorizontal: 13, paddingVertical: 10, fontSize: 14 },
+  sendButton: { padding: 10, borderRadius: 20 },
+  lockedBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingTop: 12,
+    borderTopWidth: 1,
+  },
+  sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
+  sheetCard: { borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 20, gap: 14 },
+  attachmentOptions: { flexDirection: 'row', justifyContent: 'space-around', marginTop: 4 },
+  attachOption: { alignItems: 'center', gap: 7 },
+  attachCircle: { width: 54, height: 54, borderRadius: 27, alignItems: 'center', justifyContent: 'center' },
 });
