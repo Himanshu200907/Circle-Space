@@ -95,6 +95,17 @@ export function AuthProvider({ children }) {
     await fetchNotifications(data.token);
   }
 
+  async function loginWithToken(jwtToken) {
+    activeTokenRef.current = jwtToken;
+    const data = await apiFetch('/api/auth/me', { token: jwtToken });
+    if (activeTokenRef.current !== jwtToken) return;
+    await AsyncStorage.setItem(TOKEN_KEY, jwtToken);
+    setToken(jwtToken);
+    setUser(data.user);
+    if (data.stats) setStats(data.stats);
+    await fetchNotifications(jwtToken);
+  }
+
   async function refreshUser() {
     const tk = activeTokenRef.current;
     if (!tk) return;
@@ -185,6 +196,7 @@ export function AuthProvider({ children }) {
         login,
         register,
         loginWithGoogle,
+        loginWithToken,
         refreshUser,
         fetchNotifications,
         updateProfile,

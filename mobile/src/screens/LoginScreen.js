@@ -20,7 +20,8 @@ import * as WebBrowser from 'expo-web-browser';
 import * as AuthSession from 'expo-auth-session';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
-import { getGoogleClientId } from '../config';
+import { apiFetch } from '../api';
+import { getGoogleClientId, getServerUrl } from '../config';
 import ScreenBackground from '../components/ScreenBackground';
 import BrandLogo from '../components/BrandLogo';
 
@@ -51,7 +52,7 @@ function GoogleLogo({ size = 18 }) {
 }
 
 export default function LoginScreen() {
-  const { login, register, loginWithGoogle } = useAuth();
+  const { login, register, loginWithGoogle, loginWithToken } = useAuth();
   const { theme } = useTheme();
   const [screenMode, setScreenMode] = useState('overview'); // 'overview' | 'login' | 'register'
   const [name, setName] = useState('');
@@ -138,14 +139,34 @@ export default function LoginScreen() {
   }
 
   async function handleGooglePress() {
-    const clientId = getGoogleClientId();
-    if (!clientId) {
-      setShowAddGoogleForm(savedGmails.length === 0);
-      setGoogleModal(true);
-      return;
-    }
     try {
       setBusy(true);
+      const oauthCfg = await apiFetch('/api/auth/google/config').catch(() => null);
+      if (oauthCfg?.enabled) {
+        const redirectUri = AuthSession.makeRedirectUri({ scheme: 'circlespace' });
+        const startUrl = `${getServerUrl()}/api/auth/google/start?app_redirect=${encodeURIComponent(
+          redirectUri
+        )}`;
+        const result = await WebBrowser.openAuthSessionAsync(startUrl, redirectUri);
+        if (result.type === 'success' && result.url) {
+          const match = result.url.match(/[?&]token=([^&]+)/);
+          if (match?.[1]) {
+            await loginWithToken(decodeURIComponent(match[1]));
+            return;
+          }
+        }
+        if (result.type === 'cancel' || result.type === 'dismiss') {
+          return;
+        }
+      }
+
+      const clientId = getGoogleClientId();
+      if (!clientId) {
+        setShowAddGoogleForm(savedGmails.length === 0);
+        setGoogleModal(true);
+        return;
+      }
+
       const redirectUri = AuthSession.makeRedirectUri({ scheme: 'circlespace' });
       const authUrl =
         `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}` +

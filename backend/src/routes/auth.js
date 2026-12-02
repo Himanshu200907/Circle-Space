@@ -110,47 +110,148 @@ router.post('/login', async (req, res) => {
   }
 });
 
-// Continue with Google (logs in existing Gmail user or creates a new CircleSpace account)
+async function findOrCreateGoogleUser({ email, name, avatarUrl = '' }) {
+  const cleanEmail = email.trim().toLowerCase();
+  let userRow = db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
+
+  if (!userRow) {
+    const displayName = (name || cleanEmail.split('@')[0] || 'Friend').trim();
+    const baseHandle =
+      displayName.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 12) || 'user';
+    let uniqueUsername = baseHandle;
+    let suffix = 1;
+    while (db.prepare('SELECT id FROM users WHERE username = ?').get(uniqueUsername)) {
+      uniqueUsername = `${baseHandle}_${suffix++}`;
+    }
+
+    const randomHash = await bcrypt.hash(`google_${Date.now()}_${Math.random()}`, 10);
+    const inviteCode = generateInviteCode();
+    const avatarColor = pickAvatarColor();
+
+    const result = db
+      .prepare(
+        `INSERT INTO users (name, username, email, password_hash, avatar_color, avatar_url, invite_code, auth_provider)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'google')`
+      )
+      .run(displayName, uniqueUsername, cleanEmail, randomHash, avatarColor, avatarUrl || '', inviteCode);
+
+    userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid);
+  } else if (avatarUrl && !userRow.avatar_url) {
+    db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?').run(avatarUrl, userRow.id);
+    userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userRow.id);
+  }
+
+  const token = jwt.sign({ userId: userRow.id }, JWT_SECRET, { expiresIn: '30d' });
+  const { password_hash, ...user } = userRow;
+  return { token, user };
+}
+
+function getGoogleOAuthConfig(req) {
+  const clientId = process.env.GOOGLE_CLIENT_ID || '';
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET || '';
+  const proto = req.get('x-forwarded-proto') || req.protocol || 'http';
+  const host = req.get('host') || 'localhost:4000';
+  const isHttpsOrLocal = proto === 'https' || host.startsWith('localhost') || host.startsWith('127.0.0.1');
+  const callbackUrl =
+    process.env.GOOGLE_CALLBACK_URL ||
+    (isHttpsOrLocal
+      ? `${proto}://${host}/api/auth/google/callback`
+      : 'http://localhost:4000/api/auth/google/callback');
+  return { clientId, clientSecret, callbackUrl };
+}
+
+router.get('/google/config', (req, res) => {
+  const { clientId, clientSecret, callbackUrl } = getGoogleOAuthConfig(req);
+  res.json({
+    enabled: Boolean(clientId && clientSecret),
+    clientId,
+    callbackUrl,
+  });
+});
+
+// Start real Google OAuth 2.0 browser flow
+router.get('/google/start', (req, res) => {
+  const { clientId, clientSecret, callbackUrl } = getGoogleOAuthConfig(req);
+  if (!clientId || !clientSecret) {
+    return res.status(503).send('Google OAuth is not configured on the server.');
+  }
+  const appRedirect = typeof req.query.app_redirect === 'string' ? req.query.app_redirect : '';
+  const state = Buffer.from(JSON.stringify({ appRedirect, callbackUrl })).toString('base64url');
+  const authUrl =
+    `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}` +
+    `&redirect_uri=${encodeURIComponent(callbackUrl)}` +
+    `&response_type=code&scope=${encodeURIComponent('openid email profile')}` +
+    `&prompt=select_account&state=${encodeURIComponent(state)}`;
+  res.redirect(authUrl);
+});
+
+// Google OAuth 2.0 callback: exchanges authorization code and redirects back into CircleSpace app
+router.get('/google/callback', async (req, res) => {
+  try {
+    const { code, error, state } = req.query;
+    if (error || !code) {
+      return res.status(400).send(`Google Sign-In failed: ${error || 'Missing code'}`);
+    }
+
+    let parsedState = {};
+    if (typeof state === 'string' && state) {
+      try {
+        parsedState = JSON.parse(Buffer.from(state, 'base64url').toString('utf8'));
+      } catch {
+        parsedState = {};
+      }
+    }
+
+    const { clientId, clientSecret, callbackUrl } = getGoogleOAuthConfig(req);
+    const redirectUri = parsedState.callbackUrl || callbackUrl;
+
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: String(code),
+        client_id: clientId,
+        client_secret: clientSecret,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      }).toString(),
+    });
+    const tokenData = await tokenRes.json();
+    if (!tokenRes.ok || !tokenData.access_token) {
+      return res.status(400).send(`Google token error: ${tokenData.error_description || tokenData.error || 'Unknown'}`);
+    }
+
+    const profileRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+    const profile = await profileRes.json();
+    if (!profile.email) {
+      return res.status(400).send('Google account did not return an email address.');
+    }
+
+    const { token } = await findOrCreateGoogleUser({
+      email: profile.email,
+      name: profile.name || '',
+      avatarUrl: profile.picture || '',
+    });
+
+    const appRedirect = parsedState.appRedirect || 'circlespace://auth';
+    const sep = appRedirect.includes('?') ? '&' : '?';
+    const targetUrl = `${appRedirect}${sep}token=${encodeURIComponent(token)}`;
+    res.redirect(targetUrl);
+  } catch (err) {
+    res.status(500).send(`Google callback error: ${err.message}`);
+  }
+});
+
+// Continue with Google (direct email fallback for offline/local testing)
 router.post('/google', async (req, res) => {
   try {
     const { email, name, avatarUrl = '' } = req.body;
     if (!email || !email.trim()) {
       return res.status(400).json({ error: 'Google email is required' });
     }
-
-    const cleanEmail = email.trim().toLowerCase();
-    let userRow = db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
-
-    if (!userRow) {
-      const displayName = (name || cleanEmail.split('@')[0] || 'Friend').trim();
-      const baseHandle =
-        displayName.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 12) || 'user';
-      let uniqueUsername = baseHandle;
-      let suffix = 1;
-      while (db.prepare('SELECT id FROM users WHERE username = ?').get(uniqueUsername)) {
-        uniqueUsername = `${baseHandle}_${suffix++}`;
-      }
-
-      const randomHash = await bcrypt.hash(`google_${Date.now()}_${Math.random()}`, 10);
-      const inviteCode = generateInviteCode();
-      const avatarColor = pickAvatarColor();
-
-      const result = db
-        .prepare(
-          `INSERT INTO users (name, username, email, password_hash, avatar_color, avatar_url, invite_code, auth_provider)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'google')`
-        )
-        .run(displayName, uniqueUsername, cleanEmail, randomHash, avatarColor, avatarUrl || '', inviteCode);
-
-      userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid);
-    } else if (avatarUrl && !userRow.avatar_url) {
-      db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?').run(avatarUrl, userRow.id);
-      userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userRow.id);
-    }
-
-    const token = jwt.sign({ userId: userRow.id }, JWT_SECRET, { expiresIn: '30d' });
-    const { password_hash, ...user } = userRow;
-
+    const { token, user } = await findOrCreateGoogleUser({ email, name, avatarUrl });
     res.json({ token, user });
   } catch (err) {
     res.status(500).json({ error: err.message });
