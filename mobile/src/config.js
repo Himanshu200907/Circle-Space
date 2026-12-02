@@ -26,7 +26,7 @@ function getDefaultServerUrl() {
 }
 
 let cachedUrl = getDefaultServerUrl();
-let cachedGoogleClientId = '';
+let cachedGoogleClientId = process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID || '';
 
 export async function initServerUrl() {
   const [savedUrl, savedGoogleId] = await Promise.all([
@@ -34,7 +34,7 @@ export async function initServerUrl() {
     AsyncStorage.getItem(GOOGLE_CLIENT_KEY),
   ]);
   cachedUrl = savedUrl ? savedUrl.replace(/\/$/, '') : getDefaultServerUrl();
-  cachedGoogleClientId = savedGoogleId || '';
+  cachedGoogleClientId = savedGoogleId || process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID || '';
   return cachedUrl;
 }
 

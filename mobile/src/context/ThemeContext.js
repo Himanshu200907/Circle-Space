@@ -156,22 +156,22 @@ export const THEMES = {
   },
   midnight_dark: {
     id: 'midnight_dark',
-    name: 'Midnight Film',
-    badge: 'Dark',
+    name: 'Midnight Obsidian',
+    badge: 'Modern Dark',
     isDark: true,
-    bg: '#101216',
-    surface: '#191C22',
-    surfaceMuted: '#242933',
-    border: '#2E3440',
-    ink: '#F3F4F6',
-    inkSoft: '#D1D5DB',
-    textMuted: '#9CA3AF',
-    placeholder: '#6B7280',
-    primary: '#F3F4F6',
-    primaryText: '#111827',
-    accent: '#E07A5F',
-    accentSoft: 'rgba(224, 122, 95, 0.18)',
-    accentText: '#F4A28C',
+    bg: '#0B0D12',
+    surface: '#141720',
+    surfaceMuted: '#1C202B',
+    border: '#272C3A',
+    ink: '#F8FAFC',
+    inkSoft: '#CBD5E1',
+    textMuted: '#94A3B8',
+    placeholder: '#64748B',
+    primary: '#F8FAFC',
+    primaryText: '#0B0D12',
+    accent: '#3B82F6',
+    accentSoft: 'rgba(59, 130, 246, 0.16)',
+    accentText: '#60A5FA',
     success: '#34D399',
     successSoft: 'rgba(52, 211, 153, 0.16)',
     warning: '#FBBF24',
@@ -180,10 +180,10 @@ export const THEMES = {
     dangerSoft: 'rgba(248, 113, 113, 0.16)',
     proBg: 'rgba(251, 191, 36, 0.2)',
     proText: '#FDE68A',
-    bubbleMe: '#E07A5F',
-    bubbleOther: '#191C22',
-    patternOrb1: 'rgba(224, 122, 95, 0.10)',
-    patternOrb2: 'rgba(99, 102, 241, 0.08)',
+    bubbleMe: '#2563EB',
+    bubbleOther: '#141720',
+    patternOrb1: 'rgba(59, 130, 246, 0.08)',
+    patternOrb2: 'rgba(139, 92, 246, 0.07)',
   },
   forest_dark: {
     id: 'forest_dark',
@@ -252,7 +252,7 @@ export const THEMES = {
 const ThemeContext = createContext(null);
 
 export function ThemeProvider({ children }) {
-  const [themeId, setThemeId] = useState('retro_warm');
+  const [themeId, setThemeId] = useState('midnight_dark');
 
   useEffect(() => {
     AsyncStorage.getItem(THEME_KEY).then((saved) => {
