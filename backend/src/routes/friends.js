@@ -250,4 +250,17 @@ router.post('/invite/:code', authenticateToken, (req, res) => {
   res.status(201).json({ message: `You are now friends with ${inviter.name}!`, friend: inviter });
 });
 
+// Lookup user by exact username (used when scanning a friend's QR code)
+router.get('/by-username/:username', authenticateToken, (req, res) => {
+  const uname = (req.params.username || '').trim().toLowerCase();
+  const row = db
+    .prepare('SELECT id, name, username, avatar_color, avatar_url FROM users WHERE username = ?')
+    .get(uname);
+
+  if (!row) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+  res.json({ user: row });
+});
+
 export default router;

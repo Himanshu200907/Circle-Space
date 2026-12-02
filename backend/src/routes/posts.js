@@ -36,14 +36,13 @@ function saveImageFromReq(req, prefix) {
   return null;
 }
 
-// Home Feed: personal posts & blogs from me, accepted friends, and public accounts
+// Home Feed: personal posts from me, accepted friends, and public accounts
 router.get('/feed', authenticateToken, (req, res) => {
   const userId = req.user.id;
   const rows = db
     .prepare(
       `SELECT p.*, u.name AS creator_name, u.username AS creator_username,
               u.avatar_color AS creator_color, u.avatar_url AS creator_avatar,
-              u.subscription_tier AS creator_tier,
               (SELECT COUNT(*) FROM post_likes WHERE post_id = p.id) AS likes_count,
               EXISTS(SELECT 1 FROM post_likes WHERE post_id = p.id AND user_id = ?) AS liked_by_me
        FROM personal_posts p
@@ -84,23 +83,24 @@ router.get('/me', authenticateToken, (req, res) => {
   res.json({ posts, stories });
 });
 
-// Create a personal profile post (photo or blog, with optional song)
+// Create a personal profile post (with optional song & audio preview URL)
 router.post('/', authenticateToken, uploadPersonal.single('photo'), (req, res) => {
   const imageUrl = saveImageFromReq(req, 'post') || '';
   const caption = (req.body.caption || '').trim();
   const filter = (req.body.filter || 'original').trim();
   const postType = req.body.postType === 'blog' ? 'blog' : 'photo';
   const song = (req.body.song || '').trim().slice(0, 80);
+  const songPreviewUrl = (req.body.songPreviewUrl || '').trim().slice(0, 400);
 
   if (!imageUrl && !caption) {
-    return res.status(400).json({ error: 'Please add a photo or write a blog caption' });
+    return res.status(400).json({ error: 'Please add a photo or write a caption' });
   }
 
   const result = db
     .prepare(
-      'INSERT INTO personal_posts (user_id, image_url, caption, filter, post_type, song) VALUES (?, ?, ?, ?, ?, ?)'
+      'INSERT INTO personal_posts (user_id, image_url, caption, filter, post_type, song, song_preview_url) VALUES (?, ?, ?, ?, ?, ?, ?)'
     )
-    .run(req.user.id, imageUrl, caption, filter, postType, song);
+    .run(req.user.id, imageUrl, caption, filter, postType, song, songPreviewUrl);
 
   const post = db.prepare('SELECT * FROM personal_posts WHERE id = ?').get(result.lastInsertRowid);
   res.status(201).json({ post });
@@ -133,7 +133,7 @@ router.delete('/:postId', authenticateToken, (req, res) => {
   res.json({ message: 'Post deleted' });
 });
 
-// List active 24h stories from me + accepted friends
+// List active stories (Public stories visible to friends, Close Friends stories visible ONLY to selected recipients!)
 router.get('/stories/feed', authenticateToken, (req, res) => {
   const userId = req.user.id;
   const rows = db
@@ -144,15 +144,24 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
        WHERE datetime(s.expires_at) > datetime('now')
          AND (
            s.user_id = ?
-           OR s.user_id IN (
-             SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END
-             FROM friendships
-             WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'
+           OR (
+             s.is_private = 0
+             AND s.user_id IN (
+               SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END
+               FROM friendships
+               WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'
+             )
+           )
+           OR (
+             s.is_private = 1
+             AND EXISTS (
+               SELECT 1 FROM story_recipients sr WHERE sr.story_id = s.id AND sr.user_id = ?
+             )
            )
          )
        ORDER BY s.id DESC`
     )
-    .all(userId, userId, userId, userId);
+    .all(userId, userId, userId, userId, userId);
 
   const byUser = new Map();
   for (const row of rows) {
@@ -163,14 +172,20 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
         username: row.username,
         avatar_color: row.avatar_color,
         avatar_url: row.avatar_url,
+        hasPrivateStory: false,
         items: [],
       });
     }
-    byUser.get(row.user_id).items.push({
+    const entry = byUser.get(row.user_id);
+    if (row.is_private === 1) entry.hasPrivateStory = true;
+    entry.items.push({
       id: row.id,
       image_url: row.image_url,
       caption: row.caption,
       filter: row.filter,
+      is_private: row.is_private,
+      song: row.song,
+      song_preview_url: row.song_preview_url,
       created_at: row.created_at,
       expires_at: row.expires_at,
     });
@@ -179,7 +194,7 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
   res.json({ storyUsers: Array.from(byUser.values()) });
 });
 
-// Post a 24-hour story
+// Post a story (Public or Close Friends / Private with selected friend IDs + optional song)
 router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req, res) => {
   const imageUrl = saveImageFromReq(req, 'story');
   if (!imageUrl) {
@@ -187,15 +202,27 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
   }
   const caption = (req.body.caption || '').trim();
   const filter = (req.body.filter || 'original').trim();
+  const isPrivate = req.body.isPrivate ? 1 : 0;
+  const recipientIds = Array.isArray(req.body.recipientIds) ? req.body.recipientIds.map(Number) : [];
+  const song = (req.body.song || '').trim().slice(0, 80);
+  const songPreviewUrl = (req.body.songPreviewUrl || '').trim().slice(0, 400);
 
   const result = db
     .prepare(
-      `INSERT INTO stories (user_id, image_url, caption, filter, expires_at)
-       VALUES (?, ?, ?, ?, datetime('now', '+24 hours'))`
+      `INSERT INTO stories (user_id, image_url, caption, filter, is_private, song, song_preview_url, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', '+24 hours'))`
     )
-    .run(req.user.id, imageUrl, caption, filter);
+    .run(req.user.id, imageUrl, caption, filter, isPrivate, song, songPreviewUrl);
 
-  const story = db.prepare('SELECT * FROM stories WHERE id = ?').get(result.lastInsertRowid);
+  const storyId = result.lastInsertRowid;
+  if (isPrivate && recipientIds.length > 0) {
+    const insertRec = db.prepare('INSERT OR IGNORE INTO story_recipients (story_id, user_id) VALUES (?, ?)');
+    for (const rid of recipientIds) {
+      insertRec.run(storyId, rid);
+    }
+  }
+
+  const story = db.prepare('SELECT * FROM stories WHERE id = ?').get(storyId);
   res.status(201).json({ story });
 });
 

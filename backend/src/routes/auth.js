@@ -188,7 +188,7 @@ router.get('/me', authenticateToken, (req, res) => {
 // Update profile details (name, username, bio, birthday, status_text, is_public)
 router.put('/profile', authenticateToken, (req, res) => {
   try {
-    const { name, username, bio, birthday, statusText, isPublic, profileSong } = req.body;
+    const { name, username, bio, birthday, statusText, isPublic, profileSong, profileSongPreview } = req.body;
     const updates = [];
     const params = [];
 
@@ -235,6 +235,11 @@ router.put('/profile', authenticateToken, (req, res) => {
     if (typeof profileSong === 'string') {
       updates.push('profile_song = ?');
       params.push(profileSong.trim().slice(0, 80));
+    }
+
+    if (typeof profileSongPreview === 'string') {
+      updates.push('profile_song_preview = ?');
+      params.push(profileSongPreview.trim().slice(0, 400));
     }
 
     if (updates.length === 0) {

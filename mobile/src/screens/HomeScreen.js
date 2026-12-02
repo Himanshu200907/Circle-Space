@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -11,6 +11,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
+import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import { apiFetch, resolveMediaUrl } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
@@ -30,6 +31,8 @@ export default function HomeScreen({ navigation }) {
 
   const [activeStoryUser, setActiveStoryUser] = useState(null);
   const [inspectUserId, setInspectUserId] = useState(null);
+  const [playingPostId, setPlayingPostId] = useState(null);
+  const playerRef = useRef(null);
 
   const loadFeed = useCallback(async () => {
     try {
@@ -47,13 +50,57 @@ export default function HomeScreen({ navigation }) {
   useFocusEffect(
     useCallback(() => {
       loadFeed();
+      return () => {
+        if (playerRef.current) {
+          playerRef.current.remove();
+          playerRef.current = null;
+          setPlayingPostId(null);
+        }
+      };
     }, [loadFeed])
   );
+
+  useEffect(() => {
+    return () => {
+      if (playerRef.current) {
+        playerRef.current.remove();
+        playerRef.current = null;
+      }
+    };
+  }, []);
 
   async function onRefresh() {
     setRefreshing(true);
     await loadFeed();
     setRefreshing(false);
+  }
+
+  async function togglePostSong(post) {
+    if (!post.song_preview_url) return;
+    if (playingPostId === post.id) {
+      if (playerRef.current) {
+        playerRef.current.remove();
+        playerRef.current = null;
+      }
+      setPlayingPostId(null);
+      return;
+    }
+    try {
+      if (playerRef.current) {
+        playerRef.current.remove();
+        playerRef.current = null;
+      }
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+      const player = createAudioPlayer(post.song_preview_url);
+      playerRef.current = player;
+      setPlayingPostId(post.id);
+      player.addListener('playbackStatusUpdate', (st) => {
+        if (st.didJustFinish) setPlayingPostId(null);
+      });
+      player.play();
+    } catch {
+      setPlayingPostId(null);
+    }
   }
 
   async function toggleLike(postId) {
@@ -77,7 +124,6 @@ export default function HomeScreen({ navigation }) {
 
   const storiesHeader = (
     <View>
-      {/* 24-Hour Stories Tray */}
       <View style={[styles.storiesBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
         <ScrollView
           horizontal
@@ -102,7 +148,12 @@ export default function HomeScreen({ navigation }) {
               style={styles.storyItem}
               onPress={() => setActiveStoryUser(su)}
             >
-              <View style={[styles.storyRingActive, { borderColor: theme.accent }]}>
+              <View
+                style={[
+                  styles.storyRingActive,
+                  { borderColor: su.hasPrivateStory ? '#16A34A' : theme.accent },
+                ]}
+              >
                 <Avatar name={su.name} avatarUrl={su.avatar_url} color={su.avatar_color} size={52} />
               </View>
               <Text style={[styles.storyName, { color: theme.ink }]} numberOfLines={1}>
@@ -131,7 +182,6 @@ export default function HomeScreen({ navigation }) {
   return (
     <ScreenBackground>
       <SafeAreaView edges={['top']} style={{ flex: 1 }}>
-        {/* Top App Brand Header */}
         <View style={[styles.topHeader, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <BrandLogo size={32} />
@@ -158,21 +208,18 @@ export default function HomeScreen({ navigation }) {
               <Ionicons name="sparkles-outline" size={38} color={theme.placeholder} />
               <Text style={[styles.emptyTitle, { color: theme.ink }]}>Welcome to CircleSpace</Text>
               <Text style={[styles.emptySub, { color: theme.textMuted }]}>
-                Share photos or blogs from Camera, or add friends to see their latest posts & 24h stories here!
+                Share photos from Camera, or add friends to see their latest posts & stories here!
               </Text>
               <TouchableOpacity
                 style={[styles.ctaBtn, { backgroundColor: theme.primary }]}
                 onPress={() => navigation.navigate('Camera')}
               >
-                <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700' }}>
-                  Click First Photo
-                </Text>
+                <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700' }}>Click First Photo</Text>
               </TouchableOpacity>
             </View>
           }
           renderItem={({ item }) => (
             <View style={[styles.feedCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-              {/* Creator Header — tap to inspect creator & add friend */}
               <TouchableOpacity
                 style={styles.creatorRow}
                 onPress={() => item.user_id !== user?.id && setInspectUserId(item.user_id)}
@@ -184,15 +231,8 @@ export default function HomeScreen({ navigation }) {
                   size={38}
                 />
                 <View style={{ flex: 1 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Text style={[styles.creatorName, { color: theme.ink }]}>{item.creator_name}</Text>
-                    {item.creator_tier === 'pro' && (
-                      <Ionicons name="diamond" size={12} color="#F59E0B" />
-                    )}
-                  </View>
-                  <Text style={{ color: theme.textMuted, fontSize: 11 }}>
-                    @{item.creator_username} {item.post_type === 'blog' ? '• Blog' : ''}
-                  </Text>
+                  <Text style={[styles.creatorName, { color: theme.ink }]}>{item.creator_name}</Text>
+                  <Text style={{ color: theme.textMuted, fontSize: 11 }}>@{item.creator_username}</Text>
                 </View>
                 {item.user_id !== user?.id && (
                   <View style={[styles.creatorBtn, { backgroundColor: theme.surfaceMuted }]}>
@@ -201,7 +241,6 @@ export default function HomeScreen({ navigation }) {
                 )}
               </TouchableOpacity>
 
-              {/* Photo or Blog body */}
               {item.image_url ? (
                 <FilteredPhoto
                   uri={resolveMediaUrl(item.image_url)}
@@ -214,17 +253,29 @@ export default function HomeScreen({ navigation }) {
                 </View>
               )}
 
-              {/* Song Pill */}
               {!!item.song && (
-                <View style={[styles.songPill, { backgroundColor: theme.accentSoft }]}>
-                  <Ionicons name="musical-notes" size={13} color={theme.accentText} />
+                <TouchableOpacity
+                  style={[styles.songPill, { backgroundColor: theme.accentSoft }]}
+                  onPress={() => togglePostSong(item)}
+                  disabled={!item.song_preview_url}
+                >
+                  <Ionicons
+                    name={
+                      item.song_preview_url
+                        ? playingPostId === item.id
+                          ? 'pause-circle'
+                          : 'play-circle'
+                        : 'musical-notes'
+                    }
+                    size={15}
+                    color={theme.accentText}
+                  />
                   <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>
                     {item.song}
                   </Text>
-                </View>
+                </TouchableOpacity>
               )}
 
-              {/* Actions: Like & Caption */}
               <View style={styles.actionsRow}>
                 <TouchableOpacity style={styles.likeBtn} onPress={() => toggleLike(item.id)}>
                   <Ionicons
@@ -237,14 +288,9 @@ export default function HomeScreen({ navigation }) {
                   </Text>
                 </TouchableOpacity>
                 {item.user_id !== user?.id && (
-                  <TouchableOpacity
-                    style={styles.likeBtn}
-                    onPress={() => setInspectUserId(item.user_id)}
-                  >
+                  <TouchableOpacity style={styles.likeBtn} onPress={() => setInspectUserId(item.user_id)}>
                     <Ionicons name="person-add-outline" size={19} color={theme.textMuted} />
-                    <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600' }}>
-                      Creator
-                    </Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600' }}>Creator</Text>
                   </TouchableOpacity>
                 )}
               </View>
@@ -278,67 +324,24 @@ export default function HomeScreen({ navigation }) {
 }
 
 const styles = StyleSheet.create({
-  topHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 11,
-    borderBottomWidth: 1,
-  },
+  topHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 11, borderBottomWidth: 1 },
   appName: { fontSize: 21, fontWeight: '900', letterSpacing: -0.5 },
   storiesBar: { paddingVertical: 12, borderBottomWidth: 1 },
   storyItem: { alignItems: 'center', width: 64 },
   storyRingAdd: { position: 'relative', padding: 2, borderRadius: 30, borderWidth: 1.5 },
   storyRingActive: { padding: 2, borderRadius: 30, borderWidth: 2.5 },
-  plusBadge: {
-    position: 'absolute',
-    bottom: 0,
-    right: 0,
-    width: 19,
-    height: 19,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: '#fff',
-  },
+  plusBadge: { position: 'absolute', bottom: 0, right: 0, width: 19, height: 19, borderRadius: 10, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#fff' },
   storyName: { fontSize: 11, fontWeight: '600', marginTop: 4 },
-  notifBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginHorizontal: 14,
-    marginTop: 10,
-    padding: 10,
-    borderRadius: 11,
-    borderWidth: 1,
-  },
+  notifBar: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 14, marginTop: 10, padding: 10, borderRadius: 11, borderWidth: 1 },
   notifText: { flex: 1, fontSize: 12, fontWeight: '600' },
-  feedCard: {
-    marginHorizontal: 12,
-    marginTop: 12,
-    borderRadius: 16,
-    borderWidth: 1,
-    overflow: 'hidden',
-  },
+  feedCard: { marginHorizontal: 12, marginTop: 12, borderRadius: 16, borderWidth: 1, overflow: 'hidden' },
   creatorRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 },
   creatorName: { fontSize: 14, fontWeight: '700' },
   creatorBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
   feedPhoto: { width: '100%', height: 320 },
   blogCardBody: { padding: 22, minHeight: 140, justifyContent: 'center' },
   blogText: { fontSize: 17, fontWeight: '600', lineHeight: 24 },
-  songPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 5,
-    marginHorizontal: 12,
-    marginTop: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-  },
+  songPill: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 5, marginHorizontal: 12, marginTop: 10, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12 },
   actionsRow: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 6 },
   likeBtn: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   caption: { paddingHorizontal: 12, paddingBottom: 14, fontSize: 13, lineHeight: 18 },

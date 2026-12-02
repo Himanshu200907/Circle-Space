@@ -25,6 +25,8 @@ import Avatar from '../components/Avatar';
 import BrandLogo from '../components/BrandLogo';
 import FilteredPhoto, { PHOTO_FILTERS } from '../components/FilteredPhoto';
 import StoryViewerModal from '../components/StoryViewerModal';
+import QRShareModal from '../components/QRShareModal';
+import SongPickerModal from '../components/SongPickerModal';
 
 const TILE_SIZE = (Dimensions.get('window').width - 40) / 3;
 
@@ -63,7 +65,9 @@ export default function ProfileScreen() {
   const [newPostAsset, setNewPostAsset] = useState(null);
   const [newPostFilter, setNewPostFilter] = useState('original');
   const [newPostCaption, setNewPostCaption] = useState('');
-  const [newPostSong, setNewPostSong] = useState('');
+  const [newPostSong, setNewPostSong] = useState(null);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [songPickerTarget, setSongPickerTarget] = useState(null); // 'profile' | 'post' | null
 
   const [editModal, setEditModal] = useState(false);
   const [themesModal, setThemesModal] = useState(false);
@@ -80,6 +84,7 @@ export default function ProfileScreen() {
   const [bio, setBio] = useState(user?.bio || '');
   const [birthday, setBirthday] = useState(user?.birthday || '');
   const [profileSong, setProfileSong] = useState(user?.profile_song || '');
+  const [profileSongPreview, setProfileSongPreview] = useState(user?.profile_song_preview || '');
 
   // Password form
   const [currentPw, setCurrentPw] = useState('');
@@ -148,7 +153,7 @@ export default function ProfileScreen() {
       setNewPostAsset(res.assets[0]);
       setNewPostFilter('original');
       setNewPostCaption('');
-      setNewPostSong('');
+      setNewPostSong(null);
       setAddPostModal(true);
     }
   }
@@ -165,7 +170,8 @@ export default function ProfileScreen() {
           caption: newPostCaption,
           filter: newPostFilter,
           postType: 'photo',
-          song: newPostSong,
+          song: newPostSong?.label || '',
+          songPreviewUrl: newPostSong?.previewUrl || '',
         },
       });
       setAddPostModal(false);
@@ -184,13 +190,14 @@ export default function ProfileScreen() {
     setBio(user?.bio || '');
     setBirthday(user?.birthday || '');
     setProfileSong(user?.profile_song || '');
+    setProfileSongPreview(user?.profile_song_preview || '');
     setEditModal(true);
   }
 
   async function handleSaveProfile() {
     try {
       setBusy(true);
-      await updateProfile({ name, username, bio, birthday, profileSong });
+      await updateProfile({ name, username, bio, birthday, profileSong, profileSongPreview });
       setEditModal(false);
       Alert.alert('Saved', 'Profile updated.');
     } catch (err) {
@@ -289,12 +296,6 @@ export default function ProfileScreen() {
               color={theme.inkSoft}
             />
             <Text style={[styles.topUsername, { color: theme.ink }]}>@{user?.username}</Text>
-            {isPro && (
-              <View style={styles.uniqueProBadge}>
-                <Ionicons name="diamond" size={10} color="#FEF3C7" />
-                <Text style={styles.uniqueProText}>PRO</Text>
-              </View>
-            )}
           </View>
 
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
@@ -364,12 +365,23 @@ export default function ProfileScreen() {
               </View>
             </View>
 
-            <TouchableOpacity
-              style={[styles.editProfileBtn, { backgroundColor: theme.surfaceMuted }]}
-              onPress={openEditModal}
-            >
-              <Text style={{ color: theme.ink, fontSize: 13, fontWeight: '700' }}>Edit Profile</Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
+              <TouchableOpacity
+                style={[styles.editProfileBtn, { flex: 1, marginTop: 0, backgroundColor: theme.surfaceMuted }]}
+                onPress={openEditModal}
+              >
+                <Text style={{ color: theme.ink, fontSize: 13, fontWeight: '700' }}>Edit Profile</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.editProfileBtn, { flex: 1, marginTop: 0, backgroundColor: theme.primary, flexDirection: 'row', justifyContent: 'center', gap: 6 }]}
+                onPress={() => setQrModalOpen(true)}
+              >
+                <Ionicons name="qr-code-outline" size={15} color={theme.primaryText || '#fff'} />
+                <Text style={{ color: theme.primaryText || '#fff', fontSize: 13, fontWeight: '700' }}>
+                  Share Profile
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
 
           {/* Personal Posts Grid ONLY */}
@@ -660,13 +672,15 @@ export default function ProfileScreen() {
                 value={newPostCaption}
                 onChangeText={setNewPostCaption}
               />
-              <TextInput
-                style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
-                placeholder="🎵 Add a song (optional)"
-                placeholderTextColor={theme.placeholder}
-                value={newPostSong}
-                onChangeText={setNewPostSong}
-              />
+              <TouchableOpacity
+                style={[styles.input, { backgroundColor: theme.surfaceMuted, borderColor: theme.border, flexDirection: 'row', alignItems: 'center', gap: 8 }]}
+                onPress={() => setSongPickerTarget('post')}
+              >
+                <Ionicons name="musical-notes" size={16} color={theme.accent} />
+                <Text style={{ color: newPostSong ? theme.ink : theme.placeholder, fontSize: 13, flex: 1 }} numberOfLines={1}>
+                  {newPostSong ? newPostSong.label : 'Choose a song (optional)'}
+                </Text>
+              </TouchableOpacity>
               <View style={styles.modalActions}>
                 <TouchableOpacity onPress={() => setAddPostModal(false)} style={{ padding: 10 }}>
                   <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
@@ -936,13 +950,15 @@ export default function ProfileScreen() {
                 value={bio}
                 onChangeText={setBio}
               />
-              <TextInput
-                style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
-                placeholder="🎵 Profile Song (e.g. Yellow - Coldplay)"
-                placeholderTextColor={theme.placeholder}
-                value={profileSong}
-                onChangeText={setProfileSong}
-              />
+              <TouchableOpacity
+                style={[styles.input, { backgroundColor: theme.surfaceMuted, borderColor: theme.border, flexDirection: 'row', alignItems: 'center', gap: 8 }]}
+                onPress={() => setSongPickerTarget('profile')}
+              >
+                <Ionicons name="musical-notes" size={16} color={theme.accent} />
+                <Text style={{ color: profileSong ? theme.ink : theme.placeholder, fontSize: 13, flex: 1 }} numberOfLines={1}>
+                  {profileSong || 'Choose profile song...'}
+                </Text>
+              </TouchableOpacity>
               <TextInput
                 style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
                 placeholder="Birthday (e.g. 14 Aug 2006)"
@@ -1046,6 +1062,25 @@ export default function ProfileScreen() {
           }
           visible={storyViewerOpen}
           onClose={() => setStoryViewerOpen(false)}
+        />
+
+        <QRShareModal
+          user={user}
+          visible={qrModalOpen}
+          onClose={() => setQrModalOpen(false)}
+        />
+
+        <SongPickerModal
+          visible={Boolean(songPickerTarget)}
+          onClose={() => setSongPickerTarget(null)}
+          onSelect={(song) => {
+            if (songPickerTarget === 'profile') {
+              setProfileSong(song.label);
+              setProfileSongPreview(song.previewUrl || '');
+            } else {
+              setNewPostSong(song);
+            }
+          }}
         />
       </SafeAreaView>
     </ScreenBackground>

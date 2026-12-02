@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -7,6 +7,7 @@ import {
   ScrollView,
   TextInput,
   Alert,
+  Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
@@ -16,7 +17,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { apiFetch } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
-import FilteredPhoto, { PHOTO_FILTERS } from '../components/FilteredPhoto';
+import FilteredPhoto, { FilterOverlay, PHOTO_FILTERS } from '../components/FilteredPhoto';
+import SongPickerModal from '../components/SongPickerModal';
+import Avatar from '../components/Avatar';
 
 export default function CameraScreen({ navigation }) {
   const { token } = useAuth();
@@ -30,8 +33,23 @@ export default function CameraScreen({ navigation }) {
   const [filter, setFilter] = useState('retro');
   const [captured, setCaptured] = useState(null);
   const [caption, setCaption] = useState('');
-  const [song, setSong] = useState('');
+  const [selectedSong, setSelectedSong] = useState(null); // { label, previewUrl }
+  const [songModal, setSongModal] = useState(false);
+
+  // Story Audience Sheet (Public Story vs Close Friends / Private Story)
+  const [storyAudienceModal, setStoryAudienceModal] = useState(false);
+  const [showFriendPicker, setShowFriendPicker] = useState(false);
+  const [friends, setFriends] = useState([]);
+  const [selectedFriends, setSelectedFriends] = useState([]);
   const [posting, setPosting] = useState(false);
+
+  useEffect(() => {
+    if (storyAudienceModal && token) {
+      apiFetch('/api/friends', { token })
+        .then((d) => setFriends(d.friends || []))
+        .catch(() => {});
+    }
+  }, [storyAudienceModal, token]);
 
   const activeFilterObj = PHOTO_FILTERS.find((f) => f.id === filter) || PHOTO_FILTERS[0];
 
@@ -66,34 +84,43 @@ export default function CameraScreen({ navigation }) {
     }
   }
 
-  async function handlePost(dest) {
+  function toggleCloseFriend(id) {
+    setSelectedFriends((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
+  async function submitStory(isPrivate) {
     if (!captured?.base64) return;
+    if (isPrivate && selectedFriends.length === 0) {
+      Alert.alert('Select Friends', 'Choose at least 1 friend for your Close Friends story.');
+      return;
+    }
     try {
       setPosting(true);
-      if (dest === 'story') {
-        await apiFetch('/api/posts/stories', {
-          method: 'POST',
-          token,
-          body: { base64: captured.base64, caption, filter },
-        });
-        Alert.alert('24-Hr Story Posted', 'Your story is live for 24 hours!');
-      } else {
-        await apiFetch('/api/posts', {
-          method: 'POST',
-          token,
-          body: {
-            base64: captured.base64,
-            caption,
-            filter,
-            postType: dest === 'blog' ? 'blog' : 'photo',
-            song,
-          },
-        });
-        Alert.alert('Posted!', 'Shared to Home feed and your Account!');
-      }
+      await apiFetch('/api/posts/stories', {
+        method: 'POST',
+        token,
+        body: {
+          base64: captured.base64,
+          caption,
+          filter,
+          isPrivate,
+          recipientIds: isPrivate ? selectedFriends : [],
+          song: selectedSong?.label || '',
+          songPreviewUrl: selectedSong?.previewUrl || '',
+        },
+      });
+      setStoryAudienceModal(false);
+      setShowFriendPicker(false);
+      setSelectedFriends([]);
       setCaptured(null);
       setCaption('');
-      setSong('');
+      setSelectedSong(null);
+      Alert.alert(
+        isPrivate ? 'Close Friends Story Posted' : 'Story Posted',
+        isPrivate ? 'Only selected friends can see this story!' : 'Visible to your friends!'
+      );
       navigation.navigate('Home');
     } catch (err) {
       Alert.alert('Upload Error', err.message);
@@ -102,7 +129,34 @@ export default function CameraScreen({ navigation }) {
     }
   }
 
-  // Review & Post Screen after photo is clicked
+  async function submitToPost() {
+    if (!captured?.base64) return;
+    try {
+      setPosting(true);
+      await apiFetch('/api/posts', {
+        method: 'POST',
+        token,
+        body: {
+          base64: captured.base64,
+          caption,
+          filter,
+          postType: 'photo',
+          song: selectedSong?.label || '',
+          songPreviewUrl: selectedSong?.previewUrl || '',
+        },
+      });
+      setCaptured(null);
+      setCaption('');
+      setSelectedSong(null);
+      Alert.alert('Posted!', 'Added to your Account & Home feed.');
+      navigation.navigate('Home');
+    } catch (err) {
+      Alert.alert('Upload Error', err.message);
+    } finally {
+      setPosting(false);
+    }
+  }
+
   if (captured) {
     return (
       <SafeAreaView style={[styles.reviewContainer, { backgroundColor: theme.bg }]}>
@@ -139,52 +193,186 @@ export default function CameraScreen({ navigation }) {
 
           <TextInput
             style={[styles.input, { backgroundColor: theme.surface, color: theme.ink, borderColor: theme.border }]}
-            placeholder="Write a caption or blog note..."
+            placeholder="Write a caption..."
             placeholderTextColor={theme.placeholder}
             value={caption}
             onChangeText={setCaption}
           />
 
-          <TextInput
-            style={[styles.input, { backgroundColor: theme.surface, color: theme.ink, borderColor: theme.border }]}
-            placeholder="🎵 Add a song (e.g. Night Changes - One Direction)"
-            placeholderTextColor={theme.placeholder}
-            value={song}
-            onChangeText={setSong}
-          />
+          {/* Real Song Selector Button */}
+          <TouchableOpacity
+            style={[styles.songBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
+            onPress={() => setSongModal(true)}
+          >
+            <Ionicons name="musical-notes" size={18} color={theme.accent} />
+            <Text
+              style={{
+                color: selectedSong ? theme.ink : theme.textMuted,
+                fontSize: 14,
+                fontWeight: selectedSong ? '700' : '500',
+                flex: 1,
+              }}
+              numberOfLines={1}
+            >
+              {selectedSong ? selectedSong.label : 'Add music / song...'}
+            </Text>
+            {selectedSong ? (
+              <TouchableOpacity onPress={() => setSelectedSong(null)}>
+                <Ionicons name="close-circle" size={18} color={theme.textMuted} />
+              </TouchableOpacity>
+            ) : (
+              <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
+            )}
+          </TouchableOpacity>
 
           <View style={styles.postActionsRow}>
             <TouchableOpacity
-              style={[styles.postChoiceBtn, { backgroundColor: theme.surface, borderColor: theme.accent, borderWidth: 1.5 }]}
-              onPress={() => handlePost('story')}
+              style={[
+                styles.postChoiceBtn,
+                { backgroundColor: theme.surface, borderColor: theme.accent, borderWidth: 1.5 },
+              ]}
+              onPress={() => {
+                setShowFriendPicker(false);
+                setStoryAudienceModal(true);
+              }}
               disabled={posting}
             >
-              <Ionicons name="time-outline" size={18} color={theme.accentText} />
-              <Text style={{ color: theme.accentText, fontWeight: '800', fontSize: 14 }}>
-                24h Story
-              </Text>
+              <Ionicons name="add-circle-outline" size={18} color={theme.accentText} />
+              <Text style={{ color: theme.accentText, fontWeight: '800', fontSize: 14 }}>Story</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
               style={[styles.postChoiceBtn, { backgroundColor: theme.primary }]}
-              onPress={() => handlePost('blog')}
+              onPress={submitToPost}
               disabled={posting}
             >
-              <Ionicons name="sparkles-outline" size={18} color={theme.primaryText || '#fff'} />
+              <Ionicons name="checkmark" size={18} color={theme.primaryText || '#fff'} />
               <Text style={{ color: theme.primaryText || '#fff', fontWeight: '800', fontSize: 14 }}>
-                {posting ? 'Posting...' : 'Post Blog / Feed'}
+                {posting ? 'Posting...' : 'Add to Post'}
               </Text>
             </TouchableOpacity>
           </View>
         </ScrollView>
+
+        <SongPickerModal
+          visible={songModal}
+          onClose={() => setSongModal(false)}
+          onSelect={setSelectedSong}
+        />
+
+        {/* Public Story vs Close Friends / Private Story Modal */}
+        <Modal visible={storyAudienceModal} transparent animationType="slide">
+          <View style={styles.sheetBackdrop}>
+            <View style={[styles.sheetCard, { backgroundColor: theme.surface }]}>
+              <Text style={[styles.sheetTitle, { color: theme.ink }]}>
+                {showFriendPicker ? 'Choose Close Friends' : 'Share Story To'}
+              </Text>
+
+              {!showFriendPicker ? (
+                <View style={{ gap: 10 }}>
+                  <TouchableOpacity
+                    style={[styles.audCard, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
+                    onPress={() => submitStory(false)}
+                    disabled={posting}
+                  >
+                    <View style={[styles.audIcon, { backgroundColor: theme.accentSoft }]}>
+                      <Ionicons name="earth-outline" size={20} color={theme.accentText} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 15 }}>Public Story</Text>
+                      <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+                        All your friends can view this story
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.audCard, { backgroundColor: theme.surfaceMuted, borderColor: '#16A34A' }]}
+                    onPress={() => setShowFriendPicker(true)}
+                  >
+                    <View style={[styles.audIcon, { backgroundColor: '#DCFCE7' }]}>
+                      <Ionicons name="star" size={19} color="#16A34A" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 15 }}>
+                        Close Friends (Private Story)
+                      </Text>
+                      <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+                        Pick specific friends • green ring badge
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color="#16A34A" />
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={() => setStoryAudienceModal(false)}
+                    style={{ alignSelf: 'center', padding: 10 }}
+                  >
+                    <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <View>
+                  <ScrollView style={{ maxHeight: 260, marginBottom: 12 }}>
+                    {friends.length === 0 ? (
+                      <Text style={{ color: theme.textMuted, fontSize: 13 }}>
+                        No friends added yet. Add friends first!
+                      </Text>
+                    ) : (
+                      friends.map((f) => {
+                        const checked = selectedFriends.includes(f.id);
+                        return (
+                          <TouchableOpacity
+                            key={f.id}
+                            style={[
+                              styles.friendPickRow,
+                              {
+                                backgroundColor: checked ? '#DCFCE7' : theme.surfaceMuted,
+                                borderColor: checked ? '#16A34A' : theme.border,
+                              },
+                            ]}
+                            onPress={() => toggleCloseFriend(f.id)}
+                          >
+                            <Avatar name={f.name} avatarUrl={f.avatar_url} color={f.avatar_color} size={36} />
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 14 }}>{f.name}</Text>
+                              <Text style={{ color: theme.textMuted, fontSize: 11 }}>@{f.username}</Text>
+                            </View>
+                            <Ionicons
+                              name={checked ? 'checkmark-circle' : 'ellipse-outline'}
+                              size={22}
+                              color={checked ? '#16A34A' : theme.placeholder}
+                            />
+                          </TouchableOpacity>
+                        );
+                      })
+                    )}
+                  </ScrollView>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <TouchableOpacity onPress={() => setShowFriendPicker(false)} style={{ padding: 10 }}>
+                      <Text style={{ color: theme.textMuted, fontWeight: '600' }}>← Back</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={{ backgroundColor: '#16A34A', paddingHorizontal: 20, paddingVertical: 12, borderRadius: 11 }}
+                      onPress={() => submitStory(true)}
+                      disabled={posting}
+                    >
+                      <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>
+                        {posting ? 'Posting...' : `Share (${selectedFriends.length})`}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              )}
+            </View>
+          </View>
+        </Modal>
       </SafeAreaView>
     );
   }
 
-  // Permission Gate
-  if (!permission) {
-    return <View style={{ flex: 1, backgroundColor: '#000' }} />;
-  }
+  if (!permission) return <View style={{ flex: 1, backgroundColor: '#000' }} />;
 
   if (!permission.granted) {
     return (
@@ -194,7 +382,7 @@ export default function CameraScreen({ navigation }) {
           Enable Live Camera
         </Text>
         <Text style={{ color: theme.textMuted, textAlign: 'center', marginTop: 6, fontSize: 13 }}>
-          Allow camera access to click retro-filtered photos & 24h stories inside CircleSpace.
+          Allow camera access to click filtered photos & stories inside CircleSpace.
         </Text>
         <TouchableOpacity
           style={[styles.permBtn, { backgroundColor: theme.primary }]}
@@ -212,26 +400,12 @@ export default function CameraScreen({ navigation }) {
   return (
     <View style={styles.liveWrap}>
       {isFocused && (
-        <CameraView
-          ref={cameraRef}
-          style={StyleSheet.absoluteFill}
-          facing={facing}
-          flash={flash}
-        />
+        <CameraView ref={cameraRef} style={StyleSheet.absoluteFill} facing={facing} flash={flash} />
       )}
 
-      {/* Live Filter Tint Overlay */}
-      {activeFilterObj.overlay && (
-        <View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            { backgroundColor: activeFilterObj.overlay, opacity: activeFilterObj.opacity },
-          ]}
-        />
-      )}
+      {/* Live Color + Cute/Funny Snapchat Overlay */}
+      <FilterOverlay filter={filter} />
 
-      {/* Top Controls */}
       <SafeAreaView edges={['top']} style={styles.camTopBar}>
         <TouchableOpacity
           style={styles.camPillBtn}
@@ -240,9 +414,7 @@ export default function CameraScreen({ navigation }) {
           <Ionicons name={flash === 'on' ? 'flash' : 'flash-off'} size={20} color="#fff" />
         </TouchableOpacity>
         <View style={styles.camTitleBadge}>
-          <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>
-            {activeFilterObj.label}
-          </Text>
+          <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>{activeFilterObj.label}</Text>
         </View>
         <TouchableOpacity
           style={styles.camPillBtn}
@@ -252,7 +424,6 @@ export default function CameraScreen({ navigation }) {
         </TouchableOpacity>
       </SafeAreaView>
 
-      {/* Bottom Filter Strip & Shutter */}
       <View style={styles.camBottom}>
         <ScrollView
           horizontal
@@ -293,88 +464,31 @@ export default function CameraScreen({ navigation }) {
 
 const styles = StyleSheet.create({
   liveWrap: { flex: 1, backgroundColor: '#000', justifyContent: 'space-between' },
-  camTopBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingTop: 10,
-  },
-  camPillBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: 'rgba(0,0,0,0.45)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  camTitleBadge: {
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 16,
-  },
+  camTopBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingTop: 10 },
+  camPillBtn: { width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' },
+  camTitleBadge: { backgroundColor: 'rgba(0,0,0,0.5)', paddingHorizontal: 14, paddingVertical: 6, borderRadius: 16 },
   camBottom: { paddingBottom: 24 },
-  liveFilterChip: {
-    backgroundColor: 'rgba(0,0,0,0.55)',
-    paddingHorizontal: 13,
-    paddingVertical: 7,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.25)',
-  },
+  liveFilterChip: { backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 13, paddingVertical: 7, borderRadius: 18, borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)' },
   liveFilterChipActive: { backgroundColor: '#fff', borderColor: '#fff' },
-  shutterRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingHorizontal: 24,
-  },
-  sideActionBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  shutterOuter: {
-    width: 76,
-    height: 76,
-    borderRadius: 38,
-    borderWidth: 4,
-    borderColor: '#fff',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  shutterInner: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: '#fff',
-  },
+  shutterRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingHorizontal: 24 },
+  sideActionBtn: { width: 48, height: 48, borderRadius: 24, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center' },
+  shutterOuter: { width: 76, height: 76, borderRadius: 38, borderWidth: 4, borderColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+  shutterInner: { width: 60, height: 60, borderRadius: 30, backgroundColor: '#fff' },
   permBox: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28 },
   permBtn: { marginTop: 18, paddingHorizontal: 24, paddingVertical: 13, borderRadius: 12 },
   reviewContainer: { flex: 1 },
-  reviewTopBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
+  reviewTopBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 10 },
   iconCircle: { padding: 6 },
-  capturedPreview: { width: '100%', height: 340, borderRadius: 16 },
+  capturedPreview: { width: '100%', height: 320, borderRadius: 16 },
   filterChip: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 18, borderWidth: 1, marginRight: 8 },
-  input: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, borderWidth: 1, marginBottom: 12, fontSize: 14 },
-  postActionsRow: { flexDirection: 'row', gap: 10, marginTop: 4 },
-  postChoiceBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-    paddingVertical: 14,
-    borderRadius: 12,
-  },
+  input: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, borderWidth: 1, marginBottom: 10, fontSize: 14 },
+  songBtn: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 13, borderWidth: 1, marginBottom: 14 },
+  postActionsRow: { flexDirection: 'row', gap: 10 },
+  postChoiceBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 14, borderRadius: 12 },
+  sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
+  sheetCard: { borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 20 },
+  sheetTitle: { fontSize: 18, fontWeight: '800', marginBottom: 14 },
+  audCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 14, borderWidth: 1 },
+  audIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  friendPickRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 11, borderRadius: 12, borderWidth: 1, marginBottom: 8 },
 });

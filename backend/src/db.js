@@ -176,6 +176,15 @@ db.exec(`
     FOREIGN KEY(post_id) REFERENCES personal_posts(id) ON DELETE CASCADE,
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS story_recipients (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    story_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    UNIQUE(story_id, user_id),
+    FOREIGN KEY(story_id) REFERENCES stories(id) ON DELETE CASCADE,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
 
 // Safe incremental migrations for existing databases
@@ -198,6 +207,14 @@ const migrations = [
   "ALTER TABLE personal_posts ADD COLUMN song TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE messages ADD COLUMN file_url TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE messages ADD COLUMN file_name TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE stories ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE stories ADD COLUMN song TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE stories ADD COLUMN song_preview_url TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE personal_posts ADD COLUMN song_preview_url TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE users ADD COLUMN profile_song_preview TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE messages ADD COLUMN location_lat REAL",
+  "ALTER TABLE messages ADD COLUMN location_lng REAL",
+  "ALTER TABLE messages ADD COLUMN location_label TEXT NOT NULL DEFAULT ''",
 ];
 
 for (const sql of migrations) {

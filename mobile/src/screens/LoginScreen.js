@@ -13,21 +13,18 @@ import {
   Animated,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import * as WebBrowser from 'expo-web-browser';
 import * as AuthSession from 'expo-auth-session';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
-import {
-  getServerUrl,
-  setServerUrl,
-  getGoogleClientId,
-  setGoogleClientId,
-} from '../config';
+import { getGoogleClientId } from '../config';
 import ScreenBackground from '../components/ScreenBackground';
 import BrandLogo from '../components/BrandLogo';
 
 WebBrowser.maybeCompleteAuthSession();
+const SAVED_GMAILS_KEY = 'circlespace_saved_gmails';
 
 export default function LoginScreen() {
   const { login, register, loginWithGoogle } = useAuth();
@@ -40,40 +37,34 @@ export default function LoginScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  // Interactive landing step vs auth card
   const [showAuthCard, setShowAuthCard] = useState(false);
 
-  // Google account sheet (real OAuth when Client ID set + fallback demo chooser)
+  // Google account picker sheet
   const [googleModal, setGoogleModal] = useState(false);
+  const [savedGmails, setSavedGmails] = useState([]);
   const [googleName, setGoogleName] = useState('');
   const [googleEmail, setGoogleEmail] = useState('');
-  const [clientIdInput, setClientIdInput] = useState(getGoogleClientId());
 
-  const [serverModal, setServerModal] = useState(false);
-  const [customUrl, setCustomUrl] = useState(getServerUrl());
-
-  // Glimmering / floating animation for landing tagline & hero
-  const shimmerAnim = useRef(new Animated.Value(0)).current;
   const floatAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    Animated.loop(
-      Animated.sequence([
-        Animated.timing(shimmerAnim, { toValue: 1, duration: 1600, useNativeDriver: true }),
-        Animated.timing(shimmerAnim, { toValue: 0, duration: 1600, useNativeDriver: true }),
-      ])
-    ).start();
+    AsyncStorage.getItem(SAVED_GMAILS_KEY).then((raw) => {
+      if (raw) {
+        try {
+          setSavedGmails(JSON.parse(raw));
+        } catch {
+          // ignore
+        }
+      }
+    });
 
     Animated.loop(
       Animated.sequence([
-        Animated.timing(floatAnim, { toValue: -6, duration: 1800, useNativeDriver: true }),
-        Animated.timing(floatAnim, { toValue: 0, duration: 1800, useNativeDriver: true }),
+        Animated.timing(floatAnim, { toValue: -5, duration: 2200, useNativeDriver: true }),
+        Animated.timing(floatAnim, { toValue: 0, duration: 2200, useNativeDriver: true }),
       ])
     ).start();
-  }, [shimmerAnim, floatAnim]);
-
-  const taglineOpacity = shimmerAnim.interpolate({ inputRange: [0, 1], outputRange: [0.78, 1] });
-  const taglineScale = shimmerAnim.interpolate({ inputRange: [0, 1], outputRange: [0.985, 1.02] });
+  }, [floatAnim]);
 
   async function handleSubmit() {
     try {
@@ -90,7 +81,17 @@ export default function LoginScreen() {
     }
   }
 
-  async function handleGoogleWebOAuth() {
+  async function rememberGmail(gmail, displayName) {
+    const clean = gmail.trim().toLowerCase();
+    const updated = [
+      { email: clean, name: displayName || clean.split('@')[0] },
+      ...savedGmails.filter((g) => g.email !== clean),
+    ].slice(0, 4);
+    setSavedGmails(updated);
+    await AsyncStorage.setItem(SAVED_GMAILS_KEY, JSON.stringify(updated));
+  }
+
+  async function handleGooglePress() {
     const clientId = getGoogleClientId();
     if (!clientId) {
       setGoogleModal(true);
@@ -119,44 +120,27 @@ export default function LoginScreen() {
         }
       }
     } catch (err) {
-      Alert.alert('Google OAuth Error', err.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleGoogleDemoSubmit() {
-    if (!googleEmail.trim() || !googleEmail.includes('@')) {
-      Alert.alert('Valid Gmail Required', 'Please enter a valid Google email address.');
-      return;
-    }
-    try {
-      setBusy(true);
-      await loginWithGoogle(googleEmail, googleName, '');
-      setGoogleModal(false);
-    } catch (err) {
       Alert.alert('Google Sign-In Error', err.message);
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleSaveGoogleClientId() {
-    const saved = await setGoogleClientId(clientIdInput);
-    setClientIdInput(saved);
-    Alert.alert(
-      saved ? 'Google OAuth Ready' : 'Cleared',
-      saved
-        ? 'Now tapping Continue with Google will open the Google account chooser!'
-        : 'Google Client ID cleared.'
-    );
-  }
-
-  async function handleSaveServer() {
-    const updated = await setServerUrl(customUrl);
-    setCustomUrl(updated);
-    setServerModal(false);
-    Alert.alert('Updated', `Connected to ${updated}`);
+  async function signInGmailAccount(targetEmail, targetName) {
+    if (!targetEmail.trim() || !targetEmail.includes('@')) {
+      Alert.alert('Valid Gmail Required', 'Please enter a valid Google email address.');
+      return;
+    }
+    try {
+      setBusy(true);
+      await rememberGmail(targetEmail, targetName);
+      await loginWithGoogle(targetEmail, targetName, '');
+      setGoogleModal(false);
+    } catch (err) {
+      Alert.alert('Google Sign-In Error', err.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -167,61 +151,51 @@ export default function LoginScreen() {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
           <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-            {/* Interactive Hero Section */}
-            <Animated.View style={[styles.brandBox, { transform: [{ translateY: floatAnim }] }]}>
-              <BrandLogo size={72} />
-
-              {/* 3D Layered Title */}
-              <View style={styles.title3dWrap}>
-                <Text style={[styles.titleShadow, { color: theme.accent }]}>CircleSpace</Text>
-                <Text style={[styles.title, { color: theme.ink }]}>CircleSpace</Text>
-              </View>
-
-              {/* Glittering / Shimmering Styled Tagline */}
-              <Animated.View
-                style={[
-                  styles.taglinePill,
-                  {
-                    backgroundColor: theme.accentSoft,
-                    borderColor: theme.accent,
-                    opacity: taglineOpacity,
-                    transform: [{ scale: taglineScale }],
-                  },
-                ]}
-              >
-                <Ionicons name="sparkles" size={14} color={theme.accentText} />
-                <Text style={[styles.tagline, { color: theme.accentText }]}>
-                  Create memories with us and your friends
-                </Text>
-                <Ionicons name="sparkles" size={14} color={theme.accentText} />
-              </Animated.View>
-            </Animated.View>
+            {/* Clean Editorial Brand Header */}
+            <View style={styles.brandBox}>
+              <BrandLogo size={64} />
+              <Text style={[styles.title, { color: theme.ink }]}>CircleSpace</Text>
+              <Text style={[styles.tagline, { color: theme.accentText }]}>
+                Create memories with us and your friends
+              </Text>
+            </View>
 
             {!showAuthCard ? (
-              /* Interactive Welcome Showcase */
-              <View style={styles.landingShowcase}>
-                <View style={styles.pillGrid}>
-                  {[
-                    { icon: 'albums-outline', title: 'Private Spaces', sub: 'School & College separate' },
-                    { icon: 'chatbubbles-outline', title: 'Direct + Groups', sub: '1-on-1 & group rooms' },
-                    { icon: 'camera-outline', title: 'Retro Photo Wall', sub: 'Filters & daily streaks' },
-                    { icon: 'alarm-outline', title: 'Smart Plans', sub: 'Polls & 1-hr reminders' },
-                  ].map((f, idx) => (
-                    <View
-                      key={idx}
-                      style={[
-                        styles.featureTile,
-                        { backgroundColor: theme.surface, borderColor: theme.border },
-                      ]}
-                    >
-                      <View style={[styles.tileIcon, { backgroundColor: theme.accentSoft }]}>
-                        <Ionicons name={f.icon} size={18} color={theme.accentText} />
-                      </View>
-                      <Text style={[styles.tileTitle, { color: theme.ink }]}>{f.title}</Text>
-                      <Text style={[styles.tileSub, { color: theme.textMuted }]}>{f.sub}</Text>
+              <View style={styles.landingWrap}>
+                {/* Minimal Layered Polaroid Visual (Clean & Human-Designed) */}
+                <Animated.View style={[styles.polaroidStage, { transform: [{ translateY: floatAnim }] }]}>
+                  <View
+                    style={[
+                      styles.polaroidBack,
+                      { backgroundColor: theme.surface, borderColor: theme.border },
+                    ]}
+                  >
+                    <View style={[styles.polaroidArtBack, { backgroundColor: theme.warningSoft }]}>
+                      <Ionicons name="sunny-outline" size={34} color={theme.warning} />
                     </View>
-                  ))}
-                </View>
+                    <Text style={[styles.polaroidCap, { color: theme.textMuted }]}>
+                      weekend sunset
+                    </Text>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.polaroidFront,
+                      { backgroundColor: theme.surface, borderColor: theme.border },
+                    ]}
+                  >
+                    <View style={[styles.polaroidArtFront, { backgroundColor: theme.accentSoft }]}>
+                      <Ionicons name="people" size={38} color={theme.accent} />
+                    </View>
+                    <Text style={[styles.polaroidCapMain, { color: theme.ink }]}>
+                      school • college • close friends
+                    </Text>
+                  </View>
+                </Animated.View>
+
+                <Text style={[styles.editorialDesc, { color: theme.textMuted }]}>
+                  Private spaces, 24-hour stories, retro camera filters, and group hangouts — kept neatly in separate circles.
+                </Text>
 
                 <TouchableOpacity
                   style={[styles.heroCtaBtn, { backgroundColor: theme.primary }]}
@@ -250,7 +224,6 @@ export default function LoginScreen() {
                 </TouchableOpacity>
               </View>
             ) : (
-              /* Auth Card */
               <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
                 <View style={[styles.segmentWrap, { backgroundColor: theme.surfaceMuted }]}>
                   <TouchableOpacity
@@ -361,7 +334,7 @@ export default function LoginScreen() {
 
                 <TouchableOpacity
                   style={[styles.googleBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
-                  onPress={handleGoogleWebOAuth}
+                  onPress={handleGooglePress}
                 >
                   <Ionicons name="logo-google" size={18} color="#DB4437" />
                   <Text style={[styles.googleBtnText, { color: theme.ink }]}>
@@ -374,39 +347,54 @@ export default function LoginScreen() {
                   style={{ alignSelf: 'center', marginTop: 14 }}
                 >
                   <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600' }}>
-                    ← Back to overview
+                    ← Back
                   </Text>
                 </TouchableOpacity>
               </View>
             )}
-
-            <TouchableOpacity style={styles.serverLink} onPress={() => setServerModal(true)}>
-              <Ionicons name="settings-outline" size={14} color={theme.textMuted} />
-              <Text style={[styles.serverLinkText, { color: theme.textMuted }]}>
-                Server & OAuth Settings
-              </Text>
-            </TouchableOpacity>
           </ScrollView>
 
-          {/* Google Account Sheet (When Google Client ID isn't configured yet) */}
+          {/* Clean Google Account Picker Sheet */}
           <Modal visible={googleModal} transparent animationType="slide">
             <View style={styles.sheetBackdrop}>
               <View style={[styles.sheetCard, { backgroundColor: theme.surface }]}>
                 <View style={styles.googleHeader}>
                   <Ionicons name="logo-google" size={22} color="#DB4437" />
                   <Text style={[styles.modalTitle, { color: theme.ink, marginBottom: 0 }]}>
-                    Choose a Google Account
+                    Choose an account
                   </Text>
                 </View>
-                <Text style={[styles.modalDesc, { color: theme.textMuted, marginTop: 6 }]}>
-                  Sign in instantly to CircleSpace with your Google account:
+                <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 4, marginBottom: 14 }}>
+                  to continue to CircleSpace
+                </Text>
+
+                {savedGmails.map((g) => (
+                  <TouchableOpacity
+                    key={g.email}
+                    style={[styles.savedAccountRow, { borderColor: theme.border, backgroundColor: theme.surfaceMuted }]}
+                    onPress={() => signInGmailAccount(g.email, g.name)}
+                    disabled={busy}
+                  >
+                    <View style={[styles.gAvatar, { backgroundColor: theme.accent }]}>
+                      <Text style={{ color: '#fff', fontWeight: '800' }}>{g.name[0].toUpperCase()}</Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 14 }}>{g.name}</Text>
+                      <Text style={{ color: theme.textMuted, fontSize: 12 }}>{g.email}</Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={16} color={theme.textMuted} />
+                  </TouchableOpacity>
+                ))}
+
+                <Text style={[styles.fieldLabel, { color: theme.inkSoft, marginTop: 6 }]}>
+                  Use another Google account
                 </Text>
                 <TextInput
                   style={[
                     styles.input,
                     { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border },
                   ]}
-                  placeholder="Your Name"
+                  placeholder="Full Name"
                   placeholderTextColor={theme.placeholder}
                   value={googleName}
                   onChangeText={setGoogleName}
@@ -416,78 +404,26 @@ export default function LoginScreen() {
                     styles.input,
                     { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border },
                   ]}
-                  placeholder="yourname@gmail.com"
+                  placeholder="example@gmail.com"
                   placeholderTextColor={theme.placeholder}
                   autoCapitalize="none"
                   keyboardType="email-address"
                   value={googleEmail}
                   onChangeText={setGoogleEmail}
                 />
+
                 <View style={styles.modalActions}>
                   <TouchableOpacity style={styles.cancelBtn} onPress={() => setGoogleModal(false)}>
                     <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={[styles.saveBtn, { backgroundColor: theme.primary }]}
-                    onPress={handleGoogleDemoSubmit}
+                    onPress={() => signInGmailAccount(googleEmail, googleName)}
                     disabled={busy}
                   >
                     <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700' }}>
                       {busy ? 'Signing in...' : 'Continue'}
                     </Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            </View>
-          </Modal>
-
-          {/* Server & Google OAuth Settings Modal */}
-          <Modal visible={serverModal} transparent animationType="fade">
-            <View style={styles.modalBackdrop}>
-              <View style={[styles.modalCard, { backgroundColor: theme.surface }]}>
-                <Text style={[styles.modalTitle, { color: theme.ink }]}>Connection & Google OAuth</Text>
-                <Text style={[styles.fieldLabel, { color: theme.inkSoft, marginTop: 6 }]}>
-                  Backend Server URL
-                </Text>
-                <TextInput
-                  style={[
-                    styles.input,
-                    { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border },
-                  ]}
-                  value={customUrl}
-                  onChangeText={setCustomUrl}
-                  autoCapitalize="none"
-                  placeholder="https://circlespace-api.onrender.com"
-                  placeholderTextColor={theme.placeholder}
-                />
-
-                <Text style={[styles.fieldLabel, { color: theme.inkSoft }]}>
-                  Google OAuth Client ID (Optional — for real browser chooser)
-                </Text>
-                <TextInput
-                  style={[
-                    styles.input,
-                    { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border },
-                  ]}
-                  value={clientIdInput}
-                  onChangeText={setClientIdInput}
-                  autoCapitalize="none"
-                  placeholder="xxxx.apps.googleusercontent.com"
-                  placeholderTextColor={theme.placeholder}
-                />
-
-                <View style={styles.modalActions}>
-                  <TouchableOpacity style={styles.cancelBtn} onPress={() => setServerModal(false)}>
-                    <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Close</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.saveBtn, { backgroundColor: theme.accent }]}
-                    onPress={async () => {
-                      await handleSaveGoogleClientId();
-                      await handleSaveServer();
-                    }}
-                  >
-                    <Text style={{ color: '#fff', fontWeight: '600' }}>Save All</Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -500,59 +436,56 @@ export default function LoginScreen() {
 }
 
 const styles = StyleSheet.create({
-  scroll: { flexGrow: 1, justifyContent: 'center', padding: 20 },
-  brandBox: { alignItems: 'center', marginBottom: 20 },
-  title3dWrap: { position: 'relative', marginTop: 10 },
-  titleShadow: {
-    position: 'absolute',
-    fontSize: 34,
-    fontWeight: '900',
-    letterSpacing: -0.8,
-    transform: [{ translateX: 2 }, { translateY: 2 }],
-    opacity: 0.28,
-  },
-  title: { fontSize: 34, fontWeight: '900', letterSpacing: -0.8 },
-  taglinePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 20,
-    borderWidth: 1,
-    marginTop: 10,
-  },
-  tagline: { fontSize: 13, fontWeight: '800', letterSpacing: 0.2 },
-  landingShowcase: { gap: 12 },
-  pillGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 6 },
-  featureTile: {
-    width: '48%',
-    padding: 14,
-    borderRadius: 16,
-    borderWidth: 1,
-  },
-  tileIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+  scroll: { flexGrow: 1, justifyContent: 'center', padding: 22 },
+  brandBox: { alignItems: 'center', marginBottom: 24 },
+  title: { fontSize: 32, fontWeight: '900', letterSpacing: -0.7, marginTop: 10 },
+  tagline: { fontSize: 14, fontWeight: '700', marginTop: 4, textAlign: 'center' },
+  landingWrap: { gap: 12 },
+  polaroidStage: {
+    height: 220,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 8,
   },
-  tileTitle: { fontSize: 14, fontWeight: '800' },
-  tileSub: { fontSize: 11, marginTop: 2 },
+  polaroidBack: {
+    position: 'absolute',
+    width: 175,
+    padding: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    transform: [{ translateX: 52 }, { translateY: -12 }, { rotate: '8deg' }],
+    alignItems: 'center',
+  },
+  polaroidArtBack: { width: '100%', height: 112, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  polaroidFront: {
+    width: 205,
+    padding: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    transform: [{ translateX: -24 }, { rotate: '-5deg' }],
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.12,
+    shadowRadius: 14,
+    elevation: 6,
+  },
+  polaroidArtFront: { width: '100%', height: 132, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  polaroidCap: { fontSize: 11, fontWeight: '600', marginTop: 8 },
+  polaroidCapMain: { fontSize: 12, fontWeight: '700', marginTop: 10, textAlign: 'center' },
+  editorialDesc: { fontSize: 13, textAlign: 'center', lineHeight: 19, paddingHorizontal: 10, marginBottom: 6 },
   heroCtaBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
     paddingVertical: 15,
-    borderRadius: 14,
+    borderRadius: 13,
   },
   heroCtaText: { fontSize: 16, fontWeight: '800' },
   heroSecondaryBtn: {
     paddingVertical: 13,
-    borderRadius: 14,
+    borderRadius: 13,
     borderWidth: 1,
     alignItems: 'center',
   },
@@ -593,15 +526,20 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   googleBtnText: { fontWeight: '700', fontSize: 14 },
-  serverLink: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 18 },
-  serverLinkText: { fontSize: 12 },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 20 },
-  modalCard: { borderRadius: 16, padding: 20 },
   sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
-  sheetCard: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20 },
+  sheetCard: { borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 20 },
   googleHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  modalTitle: { fontSize: 17, fontWeight: '700', marginBottom: 4 },
-  modalDesc: { fontSize: 13, marginBottom: 14 },
+  savedAccountRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginBottom: 8,
+  },
+  gAvatar: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  modalTitle: { fontSize: 18, fontWeight: '700', marginBottom: 4 },
   modalActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10 },
   cancelBtn: { paddingVertical: 10, paddingHorizontal: 14 },
   saveBtn: { paddingVertical: 10, paddingHorizontal: 18, borderRadius: 10 },

@@ -159,4 +159,44 @@ router.post('/:groupId/file', authenticateToken, uploadFile.single('file'), (req
   res.status(201).json({ message: savedMsg });
 });
 
+// Send live location pin in group chat
+router.post('/:groupId/location', authenticateToken, (req, res) => {
+  const groupId = Number(req.params.groupId);
+  if (!ensureGroupMember(groupId, req.user.id)) {
+    return res.status(403).json({ error: 'Not a member of this group' });
+  }
+
+  const lat = Number(req.body.lat);
+  const lng = Number(req.body.lng);
+  const label = (req.body.label || 'Shared Live Location').trim();
+
+  if (Number.isNaN(lat) || Number.isNaN(lng)) {
+    return res.status(400).json({ error: 'Valid latitude and longitude required' });
+  }
+
+  const result = db
+    .prepare(
+      'INSERT INTO messages (group_id, sender_id, type, content, location_lat, location_lng, location_label) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+    .run(groupId, req.user.id, 'text', label, lat, lng, label);
+
+  const savedMsg = db
+    .prepare(
+      `SELECT m.*, u.name AS sender_name, u.username AS sender_username,
+              u.avatar_color AS sender_color, u.avatar_url AS sender_avatar,
+              u.subscription_tier AS sender_tier
+       FROM messages m
+       JOIN users u ON u.id = m.sender_id
+       WHERE m.id = ?`
+    )
+    .get(result.lastInsertRowid);
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(`group_${groupId}`).emit('receive_message', savedMsg);
+  }
+
+  res.status(201).json({ message: savedMsg });
+});
+
 export default router;

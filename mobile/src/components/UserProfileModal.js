@@ -103,12 +103,6 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
 
                 <View style={styles.nameRow}>
                   <Text style={[styles.name, { color: theme.ink }]}>{profile.name}</Text>
-                  {profile.subscription_tier === 'pro' && (
-                    <View style={styles.uniqueProBadge}>
-                      <Ionicons name="diamond" size={10} color="#FEF3C7" />
-                      <Text style={styles.uniqueProText}>PRO</Text>
-                    </View>
-                  )}
                 </View>
 
                 <Text style={[styles.handle, { color: theme.textMuted }]}>@{profile.username}</Text>

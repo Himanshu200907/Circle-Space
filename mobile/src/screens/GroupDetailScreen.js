@@ -21,6 +21,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { io } from 'socket.io-client';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
+import * as Location from 'expo-location';
 import {
   useAudioRecorder,
   RecordingPresets,
@@ -116,7 +117,8 @@ export default function GroupDetailScreen({ route, navigation }) {
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollOptions, setPollOptions] = useState(['', '', '']);
 
-  // Add member, Edit Group & Inspect Profile modals
+  // Add member, Edit Group, Attachments & Inspect Profile modals
+  const [attachModal, setAttachModal] = useState(false);
   const [addMemberModal, setAddMemberModal] = useState(false);
   const [editGroupModal, setEditGroupModal] = useState(false);
   const [editName, setEditName] = useState(groupName);
@@ -197,6 +199,7 @@ export default function GroupDetailScreen({ route, navigation }) {
   }
 
   async function pickAndSendFile() {
+    setAttachModal(false);
     try {
       const res = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
       if (res.canceled || !res.assets?.[0]) return;
@@ -222,6 +225,62 @@ export default function GroupDetailScreen({ route, navigation }) {
       });
     } catch (err) {
       Alert.alert('File Upload Error', err.message);
+    }
+  }
+
+  async function pickAndSendChatPhoto() {
+    setAttachModal(false);
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) return;
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.72,
+      base64: true,
+    });
+    if (!res.canceled && res.assets?.[0]) {
+      try {
+        await apiFetch(`/api/groups/${groupId}/file`, {
+          method: 'POST',
+          token,
+          body: {
+            base64: res.assets[0].base64,
+            fileName: `chat_photo_${Date.now()}.jpg`,
+          },
+        });
+      } catch (err) {
+        Alert.alert('Photo Send Error', err.message);
+      }
+    }
+  }
+
+  async function sendLiveLocation() {
+    setAttachModal(false);
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission needed', 'Allow location access to share your live location.');
+        return;
+      }
+      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      const { latitude, longitude } = pos.coords;
+      let label = `Live Location (${latitude.toFixed(4)}, ${longitude.toFixed(4)})`;
+      try {
+        const places = await Location.reverseGeocodeAsync({ latitude, longitude });
+        if (places?.[0]) {
+          const p = places[0];
+          label = [p.name, p.street, p.city].filter(Boolean).join(', ') || label;
+        }
+      } catch {
+        // fallback to coords label
+      }
+
+      await apiFetch(`/api/groups/${groupId}/location`, {
+        method: 'POST',
+        token,
+        body: { lat: latitude, lng: longitude, label },
+      });
+    } catch (err) {
+      Alert.alert('Location Error', err.message);
     }
   }
 
@@ -759,6 +818,34 @@ export default function GroupDetailScreen({ route, navigation }) {
                         Voice note • {item.duration_sec}s
                       </Text>
                     </TouchableOpacity>
+                  ) : item.location_lat != null && item.location_lng != null ? (
+                    <TouchableOpacity
+                      onPress={() =>
+                        Linking.openURL(
+                          `https://maps.google.com/?q=${item.location_lat},${item.location_lng}`
+                        )
+                      }
+                      style={styles.fileCard}
+                    >
+                      <Ionicons
+                        name="location"
+                        size={22}
+                        color={isMe ? '#fff' : theme.danger}
+                      />
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: isMe ? '#fff' : theme.ink, fontSize: 13, fontWeight: '700' }}>
+                          {item.location_label || 'Live Location'}
+                        </Text>
+                        <Text
+                          style={{
+                            color: isMe ? 'rgba(255,255,255,0.8)' : theme.accentText,
+                            fontSize: 11,
+                          }}
+                        >
+                          Tap to open in Maps
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
                   ) : item.file_url ? (
                     <TouchableOpacity
                       onPress={() => Linking.openURL(resolveMediaUrl(item.file_url))}
@@ -820,9 +907,9 @@ export default function GroupDetailScreen({ route, navigation }) {
                 styles.iconActionBtn,
                 { backgroundColor: isBlendedBg ? 'rgba(255,255,255,0.16)' : theme.surfaceMuted },
               ]}
-              onPress={pickAndSendFile}
+              onPress={() => setAttachModal(true)}
             >
-              <Ionicons name="attach" size={20} color={isBlendedBg ? '#fff' : theme.inkSoft} />
+              <Ionicons name="add" size={21} color={isBlendedBg ? '#fff' : theme.inkSoft} />
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -1493,6 +1580,41 @@ export default function GroupDetailScreen({ route, navigation }) {
         </View>
       </Modal>
 
+      {/* WhatsApp-Style Attachment Sheet (Photo, File, Live Location) */}
+      <Modal visible={attachModal} transparent animationType="slide" onRequestClose={() => setAttachModal(false)}>
+        <TouchableOpacity
+          activeOpacity={1}
+          style={styles.sheetBackdrop}
+          onPress={() => setAttachModal(false)}
+        >
+          <View style={[styles.sheetCard, { backgroundColor: theme.surface, paddingBottom: Math.max(insets.bottom, 22) }]}>
+            <Text style={[styles.modalTitle, { color: theme.ink, textAlign: 'center' }]}>Share in Chat</Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-around', marginTop: 8 }}>
+              <TouchableOpacity style={styles.attachOption} onPress={pickAndSendChatPhoto}>
+                <View style={[styles.attachCircle, { backgroundColor: '#2563EB' }]}>
+                  <Ionicons name="image" size={24} color="#fff" />
+                </View>
+                <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>Photo</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity style={styles.attachOption} onPress={pickAndSendFile}>
+                <View style={[styles.attachCircle, { backgroundColor: '#7C3AED' }]}>
+                  <Ionicons name="document-text" size={24} color="#fff" />
+                </View>
+                <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>File</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity style={styles.attachOption} onPress={sendLiveLocation}>
+                <View style={[styles.attachCircle, { backgroundColor: '#16A34A' }]}>
+                  <Ionicons name="location" size={24} color="#fff" />
+                </View>
+                <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>Live Location</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+
       <UserProfileModal
         userId={inspectUserId}
         visible={Boolean(inspectUserId)}
@@ -1506,19 +1628,13 @@ export default function GroupDetailScreen({ route, navigation }) {
   if (isBlendedBg) {
     return (
       <View style={{ flex: 1, backgroundColor: '#000' }}>
-        {/* Full-screen blurred ambient background extends behind top header & bottom navbar! */}
+        {/* Full-bleed crisp photo covers top header, chat area, AND bottom input bar without shrinking! */}
         <Image
           source={{ uri: chatBgFullUrl }}
-          blurRadius={55}
           style={StyleSheet.absoluteFill}
           resizeMode="cover"
         />
-        <Image
-          source={{ uri: chatBgFullUrl }}
-          style={StyleSheet.absoluteFill}
-          resizeMode="contain"
-        />
-        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.18)' }]} />
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.24)' }]} />
         {screenContent}
       </View>
     );
@@ -1553,6 +1669,8 @@ const styles = StyleSheet.create({
   msgTime: { fontSize: 10, alignSelf: 'flex-end', marginTop: 3 },
   voiceRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   fileCard: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 140 },
+  attachOption: { alignItems: 'center', gap: 7 },
+  attachCircle: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
   chatInputBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingTop: 8, gap: 7, borderTopWidth: 1 },
   iconActionBtn: { padding: 9, borderRadius: 20 },
   chatInput: { flex: 1, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 9, fontSize: 14 },

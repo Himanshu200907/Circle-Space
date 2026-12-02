@@ -7,7 +7,6 @@ import {
   FlatList,
   ScrollView,
   TextInput,
-  Share,
   Alert,
   RefreshControl,
 } from 'react-native';
@@ -19,11 +18,12 @@ import { useTheme } from '../context/ThemeContext';
 import ScreenBackground from '../components/ScreenBackground';
 import Avatar from '../components/Avatar';
 import UserProfileModal from '../components/UserProfileModal';
+import QRScannerModal from '../components/QRScannerModal';
 
 export default function ChatsScreen({ navigation, route }) {
   const { token, user, pendingRequests, fetchNotifications } = useAuth();
   const { theme } = useTheme();
-  const [segment, setSegment] = useState(route.params?.initialTab || 'direct'); // 'direct' | 'groups' | 'add'
+  const [segment, setSegment] = useState(route.params?.initialTab || 'direct');
 
   const [dms, setDms] = useState([]);
   const [groups, setGroups] = useState([]);
@@ -31,8 +31,8 @@ export default function ChatsScreen({ navigation, route }) {
   const [incoming, setIncoming] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState([]);
-  const [inviteCodeInput, setInviteCodeInput] = useState('');
   const [inspectUserId, setInspectUserId] = useState(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
@@ -84,6 +84,28 @@ export default function ChatsScreen({ navigation, route }) {
     }
   }
 
+  async function handleQrScanned(rawData) {
+    setScannerOpen(false);
+    try {
+      const clean = rawData.trim();
+      if (clean.includes('circlespace://add/')) {
+        const uname = clean.split('circlespace://add/').pop().trim();
+        const data = await apiFetch(`/api/friends/by-username/${encodeURIComponent(uname)}`, { token });
+        if (data.user?.id) {
+          setInspectUserId(data.user.id);
+        }
+      } else {
+        // Fallback if an invite code QR was scanned
+        const code = clean.includes('/') ? clean.split('/').pop() : clean;
+        const res = await apiFetch(`/api/friends/invite/${code}`, { method: 'POST', token });
+        Alert.alert('Connected!', res.message);
+        loadAll();
+      }
+    } catch (err) {
+      Alert.alert('QR Error', err.message || 'Could not recognize this QR code.');
+    }
+  }
+
   async function sendRequest(targetUserId) {
     try {
       const data = await apiFetch('/api/friends/request', {
@@ -112,28 +134,8 @@ export default function ChatsScreen({ navigation, route }) {
     }
   }
 
-  async function handleShareInvite() {
-    const message = `Add me on CircleSpace! Search @${user.username} or use my invite code: ${user.invite_code}`;
-    await Share.share({ message });
-  }
-
-  async function handleJoinByCode() {
-    const code = inviteCodeInput.trim();
-    if (!code) return;
-    try {
-      const cleanCode = code.includes('/') ? code.split('/').pop() : code;
-      const data = await apiFetch(`/api/friends/invite/${cleanCode}`, { method: 'POST', token });
-      Alert.alert('Connected', data.message);
-      setInviteCodeInput('');
-      loadAll();
-    } catch (err) {
-      Alert.alert('Invalid Code', err.message);
-    }
-  }
-
   return (
     <ScreenBackground>
-      {/* 3-Space Switch inside Messages: Direct | Groups | Add Friend */}
       <View style={[styles.switchBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
         <View style={[styles.segmentWrap, { backgroundColor: theme.surfaceMuted }]}>
           {[
@@ -152,11 +154,7 @@ export default function ChatsScreen({ navigation, route }) {
                 style={[styles.segmentBtn, active && { backgroundColor: theme.surface }]}
                 onPress={() => setSegment(tab.id)}
               >
-                <Ionicons
-                  name={tab.icon}
-                  size={14}
-                  color={active ? theme.accent : theme.textMuted}
-                />
+                <Ionicons name={tab.icon} size={14} color={active ? theme.accent : theme.textMuted} />
                 <Text
                   style={[styles.segmentText, { color: active ? theme.ink : theme.textMuted }]}
                   numberOfLines={1}
@@ -169,7 +167,7 @@ export default function ChatsScreen({ navigation, route }) {
         </View>
       </View>
 
-      {/* SUB-TAB 1: DIRECT MESSAGES */}
+      {/* DIRECT */}
       {segment === 'direct' && (
         <FlatList
           data={dms}
@@ -181,7 +179,7 @@ export default function ChatsScreen({ navigation, route }) {
               <Ionicons name="chatbubble-ellipses-outline" size={38} color={theme.placeholder} />
               <Text style={[styles.emptyTitle, { color: theme.ink }]}>No direct messages yet</Text>
               <Text style={[styles.emptySub, { color: theme.textMuted }]}>
-                Tap Add Friend above to find someone by username and start messaging!
+                Connect via @username or QR code in Add Friend to start messaging!
               </Text>
               <TouchableOpacity
                 style={[styles.ctaBtn, { backgroundColor: theme.primary }]}
@@ -218,7 +216,7 @@ export default function ChatsScreen({ navigation, route }) {
         />
       )}
 
-      {/* SUB-TAB 2: GROUPS */}
+      {/* GROUPS */}
       {segment === 'groups' && (
         <View style={{ flex: 1 }}>
           <View style={styles.groupBarHeader}>
@@ -298,29 +296,37 @@ export default function ChatsScreen({ navigation, route }) {
         </View>
       )}
 
-      {/* SUB-TAB 3: ADD FRIEND & REQUESTS */}
+      {/* ADD FRIEND: Search Username + Scan QR */}
       {segment === 'add' && (
         <ScrollView
           style={{ flex: 1 }}
           contentContainerStyle={{ padding: 16, paddingBottom: 32 }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.accent} />}
         >
-          <Text style={[styles.sectionTitle, { color: theme.inkSoft }]}>Search by Name or Username</Text>
-          <View style={[styles.searchWrap, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-            <Ionicons name="search" size={18} color={theme.textMuted} />
-            <TextInput
-              style={[styles.searchInput, { color: theme.ink }]}
-              placeholder="Search & tap to inspect profile..."
-              placeholderTextColor={theme.placeholder}
-              autoCapitalize="none"
-              value={searchQuery}
-              onChangeText={handleSearch}
-            />
-            {!!searchQuery && (
-              <TouchableOpacity onPress={() => handleSearch('')}>
-                <Ionicons name="close-circle" size={18} color={theme.placeholder} />
-              </TouchableOpacity>
-            )}
+          <View style={styles.addTopRow}>
+            <View style={[styles.searchWrap, { flex: 1, marginBottom: 0, backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <Ionicons name="search" size={18} color={theme.textMuted} />
+              <TextInput
+                style={[styles.searchInput, { color: theme.ink }]}
+                placeholder="Search by @username or name..."
+                placeholderTextColor={theme.placeholder}
+                autoCapitalize="none"
+                value={searchQuery}
+                onChangeText={handleSearch}
+              />
+              {!!searchQuery && (
+                <TouchableOpacity onPress={() => handleSearch('')}>
+                  <Ionicons name="close-circle" size={18} color={theme.placeholder} />
+                </TouchableOpacity>
+              )}
+            </View>
+
+            <TouchableOpacity
+              style={[styles.qrScanBtn, { backgroundColor: theme.primary }]}
+              onPress={() => setScannerOpen(true)}
+            >
+              <Ionicons name="qr-code-outline" size={20} color={theme.primaryText || '#fff'} />
+            </TouchableOpacity>
           </View>
 
           {searchResults.map((item) => (
@@ -384,64 +390,43 @@ export default function ChatsScreen({ navigation, route }) {
             </>
           )}
 
-          <Text style={[styles.sectionTitle, { color: theme.inkSoft }]}>Invite Code</Text>
-          <View style={[styles.inviteCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-            <View style={{ flex: 1 }}>
-              <Text style={{ color: theme.accentText, fontSize: 10, fontWeight: '700' }}>YOUR CODE</Text>
-              <Text style={{ color: theme.ink, fontSize: 20, fontWeight: '800', letterSpacing: 1 }}>
-                {user?.invite_code}
+          <Text style={[styles.sectionTitle, { color: theme.inkSoft }]}>My Friends ({friends.length})</Text>
+          {friends.length === 0 ? (
+            <View style={[styles.emptyCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <Ionicons name="qr-code-outline" size={28} color={theme.placeholder} />
+              <Text style={{ color: theme.textMuted, textAlign: 'center', fontSize: 13 }}>
+                Search by @username or tap the QR icon above to scan a friend's profile QR!
               </Text>
             </View>
-            <TouchableOpacity
-              style={[styles.newGrpBtn, { backgroundColor: theme.primary }]}
-              onPress={handleShareInvite}
-            >
-              <Ionicons name="share-outline" size={15} color={theme.primaryText || '#fff'} />
-              <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700', fontSize: 12 }}>
-                Share
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          <View style={styles.codeRow}>
-            <TextInput
-              style={[styles.codeInput, { backgroundColor: theme.surface, color: theme.ink, borderColor: theme.border }]}
-              placeholder="Paste friend's invite code..."
-              placeholderTextColor={theme.placeholder}
-              autoCapitalize="characters"
-              value={inviteCodeInput}
-              onChangeText={setInviteCodeInput}
-            />
-            <TouchableOpacity
-              style={[styles.connectBtn, { backgroundColor: theme.accent }]}
-              onPress={handleJoinByCode}
-            >
-              <Text style={{ color: '#fff', fontWeight: '700', fontSize: 13 }}>Connect</Text>
-            </TouchableOpacity>
-          </View>
-
-          <Text style={[styles.sectionTitle, { color: theme.inkSoft }]}>My Friends ({friends.length})</Text>
-          {friends.map((f) => (
-            <TouchableOpacity
-              key={f.id}
-              style={[styles.chatRow, { backgroundColor: theme.surface, borderColor: theme.border }]}
-              onPress={() => setInspectUserId(f.id)}
-            >
-              <Avatar name={f.name} avatarUrl={f.avatar_url} color={f.avatar_color} size={40} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.rowTitle, { color: theme.ink }]}>{f.name}</Text>
-                <Text style={[styles.rowSub, { color: theme.textMuted }]}>@{f.username}</Text>
-              </View>
+          ) : (
+            friends.map((f) => (
               <TouchableOpacity
-                style={{ padding: 8 }}
-                onPress={() => navigation.navigate('DirectChat', { friend: f })}
+                key={f.id}
+                style={[styles.chatRow, { backgroundColor: theme.surface, borderColor: theme.border }]}
+                onPress={() => setInspectUserId(f.id)}
               >
-                <Ionicons name="chatbubble-outline" size={18} color={theme.accent} />
+                <Avatar name={f.name} avatarUrl={f.avatar_url} color={f.avatar_color} size={40} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.rowTitle, { color: theme.ink }]}>{f.name}</Text>
+                  <Text style={[styles.rowSub, { color: theme.textMuted }]}>@{f.username}</Text>
+                </View>
+                <TouchableOpacity
+                  style={{ padding: 8 }}
+                  onPress={() => navigation.navigate('DirectChat', { friend: f })}
+                >
+                  <Ionicons name="chatbubble-outline" size={18} color={theme.accent} />
+                </TouchableOpacity>
               </TouchableOpacity>
-            </TouchableOpacity>
-          ))}
+            ))
+          )}
         </ScrollView>
       )}
+
+      <QRScannerModal
+        visible={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScanned={handleQrScanned}
+      />
 
       <UserProfileModal
         userId={inspectUserId}
@@ -460,23 +445,9 @@ export default function ChatsScreen({ navigation, route }) {
 const styles = StyleSheet.create({
   switchBar: { paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: 1 },
   segmentWrap: { flexDirection: 'row', borderRadius: 11, padding: 3 },
-  segmentBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingVertical: 9,
-    borderRadius: 9,
-  },
+  segmentBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingVertical: 9, borderRadius: 9 },
   segmentText: { fontSize: 12, fontWeight: '700' },
-  groupBarHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-  },
+  groupBarHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10 },
   newGrpBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 18 },
   chatRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 13, borderRadius: 15, borderWidth: 1, marginBottom: 9 },
   rowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
@@ -487,14 +458,13 @@ const styles = StyleSheet.create({
   emptyTitle: { fontSize: 17, fontWeight: '700' },
   emptySub: { textAlign: 'center', fontSize: 13, lineHeight: 19 },
   ctaBtn: { marginTop: 10, paddingHorizontal: 18, paddingVertical: 11, borderRadius: 11 },
-  sectionTitle: { fontSize: 12, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.6, marginTop: 12, marginBottom: 8 },
-  searchWrap: { flexDirection: 'row', alignItems: 'center', borderRadius: 12, paddingHorizontal: 12, borderWidth: 1, marginBottom: 10 },
+  addTopRow: { flexDirection: 'row', gap: 10, alignItems: 'center', marginBottom: 12 },
+  searchWrap: { flexDirection: 'row', alignItems: 'center', borderRadius: 12, paddingHorizontal: 12, borderWidth: 1 },
   searchInput: { flex: 1, paddingVertical: 11, paddingLeft: 8, fontSize: 14 },
+  qrScanBtn: { width: 46, height: 46, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  sectionTitle: { fontSize: 12, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.6, marginTop: 12, marginBottom: 8 },
   addBtn: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 9 },
   acceptBtn: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8 },
   rejectBtn: { padding: 7, borderRadius: 8 },
-  inviteCard: { borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, marginBottom: 10 },
-  codeRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
-  codeInput: { flex: 1, borderRadius: 11, paddingHorizontal: 14, paddingVertical: 10, fontSize: 14, borderWidth: 1 },
-  connectBtn: { paddingHorizontal: 18, justifyContent: 'center', borderRadius: 11 },
+  emptyCard: { borderRadius: 14, padding: 22, alignItems: 'center', borderWidth: 1, gap: 8 },
 });
