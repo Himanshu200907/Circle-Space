@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import db from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
+import { getDmRoomId } from './dm.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const postsDir = path.join(__dirname, '..', '..', 'uploads', 'personal');
@@ -94,9 +95,11 @@ router.get('/me', authenticateToken, (req, res) => {
 
   const stories = db
     .prepare(
-      `SELECT * FROM stories
-       WHERE user_id = ? AND datetime(expires_at) > datetime('now')
-       ORDER BY id DESC`
+      `SELECT s.*,
+              (SELECT COUNT(*) FROM story_views sv WHERE sv.story_id = s.id AND sv.viewer_id != s.user_id) AS views_count
+       FROM stories s
+       WHERE s.user_id = ? AND datetime(s.expires_at) > datetime('now')
+       ORDER BY s.id ASC`
     )
     .all(req.user.id);
 
@@ -172,7 +175,9 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
   const userId = req.user.id;
   const rows = db
     .prepare(
-      `SELECT s.*, u.name, u.username, u.avatar_color, u.avatar_url
+      `SELECT s.*, u.name, u.username, u.avatar_color, u.avatar_url,
+              (SELECT COUNT(*) FROM story_views sv WHERE sv.story_id = s.id AND sv.viewer_id != s.user_id) AS views_count,
+              (SELECT emoji FROM story_reactions sr WHERE sr.story_id = s.id AND sr.user_id = ?) AS my_reaction
        FROM stories s
        JOIN users u ON u.id = s.user_id
        WHERE datetime(s.expires_at) > datetime('now')
@@ -195,7 +200,7 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
          )
        ORDER BY s.id DESC`
     )
-    .all(userId, userId, userId, userId, userId);
+    .all(userId, userId, userId, userId, userId, userId);
 
   const byUser = new Map();
   for (const row of rows) {
@@ -221,6 +226,8 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
       is_private: row.is_private,
       song: row.song,
       song_preview_url: row.song_preview_url,
+      views_count: row.views_count || 0,
+      my_reaction: row.my_reaction || '',
       created_at: row.created_at,
       expires_at: row.expires_at,
     });
@@ -271,6 +278,105 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
 
   const story = db.prepare('SELECT * FROM stories WHERE id = ?').get(storyId);
   res.status(201).json({ story });
+});
+
+// Record a story view (ignores self-views so owner view counts stay accurate)
+router.post('/stories/:storyId/view', authenticateToken, (req, res) => {
+  const storyId = Number(req.params.storyId);
+  const story = db.prepare('SELECT id, user_id FROM stories WHERE id = ?').get(storyId);
+  if (!story) return res.status(404).json({ error: 'Story not found' });
+
+  if (story.user_id !== req.user.id) {
+    db.prepare('INSERT OR IGNORE INTO story_views (story_id, viewer_id) VALUES (?, ?)').run(
+      storyId,
+      req.user.id
+    );
+  }
+
+  const viewsCount = db
+    .prepare('SELECT COUNT(*) AS c FROM story_views WHERE story_id = ? AND viewer_id != ?')
+    .get(storyId, story.user_id).c;
+  res.json({ viewsCount });
+});
+
+// Get story viewers list + emoji reactions (owner only)
+router.get('/stories/:storyId/views', authenticateToken, (req, res) => {
+  const storyId = Number(req.params.storyId);
+  const story = db.prepare('SELECT id, user_id FROM stories WHERE id = ?').get(storyId);
+  if (!story) return res.status(404).json({ error: 'Story not found' });
+  if (story.user_id !== req.user.id) return res.status(403).json({ error: 'Only story owner can view seen list' });
+
+  const viewers = db
+    .prepare(
+      `SELECT u.id, u.name, u.username, u.avatar_color, u.avatar_url, sv.viewed_at,
+              sr.emoji AS reaction_emoji
+       FROM story_views sv
+       JOIN users u ON u.id = sv.viewer_id
+       LEFT JOIN story_reactions sr ON sr.story_id = sv.story_id AND sr.user_id = sv.viewer_id
+       WHERE sv.story_id = ? AND sv.viewer_id != ?
+       ORDER BY sv.id DESC`
+    )
+    .all(storyId, req.user.id);
+
+  res.json({ viewsCount: viewers.length, viewers });
+});
+
+// Helper to push story reaction/reply into DM chat cleanly
+function dispatchStoryDm(req, senderId, receiverId, content) {
+  const result = db
+    .prepare('INSERT INTO direct_messages (sender_id, receiver_id, content) VALUES (?, ?, ?)')
+    .run(senderId, receiverId, content);
+
+  const savedMsg = db
+    .prepare(
+      `SELECT dm.*, u.name AS sender_name, u.avatar_color AS sender_color, u.avatar_url AS sender_avatar
+       FROM direct_messages dm
+       JOIN users u ON u.id = dm.sender_id
+       WHERE dm.id = ?`
+    )
+    .get(result.lastInsertRowid);
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(getDmRoomId(senderId, receiverId)).emit('receive_dm', savedMsg);
+  }
+  return savedMsg;
+}
+
+// React to a story with an emoji (records reaction + notifies owner in DM)
+router.post('/stories/:storyId/react', authenticateToken, (req, res) => {
+  const storyId = Number(req.params.storyId);
+  const emoji = (req.body?.emoji || '❤️').trim().slice(0, 12);
+  const story = db.prepare('SELECT id, user_id FROM stories WHERE id = ?').get(storyId);
+  if (!story) return res.status(404).json({ error: 'Story not found' });
+
+  db.prepare(
+    `INSERT INTO story_reactions (story_id, user_id, emoji)
+     VALUES (?, ?, ?)
+     ON CONFLICT(story_id, user_id) DO UPDATE SET emoji = excluded.emoji, created_at = datetime('now')`
+  ).run(storyId, req.user.id, emoji);
+
+  if (story.user_id !== req.user.id) {
+    dispatchStoryDm(req, req.user.id, story.user_id, `Reacted ${emoji} to your story`);
+  }
+
+  res.json({ emoji, message: 'Reaction sent!' });
+});
+
+// Reply to a story with text (sends directly to story owner's DM)
+router.post('/stories/:storyId/reply', authenticateToken, (req, res) => {
+  const storyId = Number(req.params.storyId);
+  const text = (req.body?.text || '').trim();
+  if (!text) return res.status(400).json({ error: 'Reply text is required' });
+
+  const story = db.prepare('SELECT id, user_id FROM stories WHERE id = ?').get(storyId);
+  if (!story) return res.status(404).json({ error: 'Story not found' });
+  if (story.user_id === req.user.id) {
+    return res.status(400).json({ error: 'You cannot reply to your own story' });
+  }
+
+  const savedMsg = dispatchStoryDm(req, req.user.id, story.user_id, `Replied to your story: ${text}`);
+  res.status(201).json({ message: 'Reply sent!', dm: savedMsg });
 });
 
 export default router;

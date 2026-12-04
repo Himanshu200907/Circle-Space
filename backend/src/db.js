@@ -194,6 +194,27 @@ db.exec(`
     FOREIGN KEY(story_id) REFERENCES stories(id) ON DELETE CASCADE,
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS story_views (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    story_id INTEGER NOT NULL,
+    viewer_id INTEGER NOT NULL,
+    viewed_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(story_id, viewer_id),
+    FOREIGN KEY(story_id) REFERENCES stories(id) ON DELETE CASCADE,
+    FOREIGN KEY(viewer_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS story_reactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    story_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    emoji TEXT NOT NULL DEFAULT '❤️',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(story_id, user_id),
+    FOREIGN KEY(story_id) REFERENCES stories(id) ON DELETE CASCADE,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
 
 // Safe incremental migrations for existing databases
