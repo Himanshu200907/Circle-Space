@@ -97,7 +97,8 @@ router.get('/me', authenticateToken, (req, res) => {
     .prepare(
       `SELECT s.*,
               (SELECT COUNT(*) FROM story_views sv WHERE sv.story_id = s.id AND sv.viewer_id != s.user_id) AS views_count,
-              (SELECT COUNT(*) FROM story_replies sr WHERE sr.story_id = s.id) AS replies_count
+              (SELECT COUNT(*) FROM story_replies sr WHERE sr.story_id = s.id) AS replies_count,
+              (SELECT COUNT(*) FROM story_comments sc WHERE sc.story_id = s.id) AS comments_count
        FROM stories s
        WHERE s.user_id = ? AND datetime(s.expires_at) > datetime('now')
        ORDER BY s.id ASC`
@@ -179,6 +180,7 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
       `SELECT s.*, u.name, u.username, u.avatar_color, u.avatar_url,
               (SELECT COUNT(*) FROM story_views sv WHERE sv.story_id = s.id AND sv.viewer_id != s.user_id) AS views_count,
               (SELECT COUNT(*) FROM story_replies sr WHERE sr.story_id = s.id) AS replies_count,
+              (SELECT COUNT(*) FROM story_comments sc WHERE sc.story_id = s.id) AS comments_count,
               (SELECT emoji FROM story_reactions sr WHERE sr.story_id = s.id AND sr.user_id = ?) AS my_reaction
        FROM stories s
        JOIN users u ON u.id = s.user_id
@@ -230,6 +232,7 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
       song_preview_url: row.song_preview_url,
       views_count: row.views_count || 0,
       replies_count: row.replies_count || 0,
+      comments_count: row.comments_count || 0,
       my_reaction: row.my_reaction || '',
       created_at: row.created_at,
       expires_at: row.expires_at,
@@ -396,6 +399,70 @@ router.post('/stories/:storyId/reply', authenticateToken, (req, res) => {
 
   const savedMsg = dispatchStoryDm(req, req.user.id, story.user_id, `Replied to your story: ${text}`);
   res.status(201).json({ message: 'Reply sent!', dm: savedMsg });
+});
+
+// Public story comments (visible to everyone who can view the story, like IG story comments)
+router.get('/stories/:storyId/comments', authenticateToken, (req, res) => {
+  const storyId = Number(req.params.storyId);
+  const story = db.prepare('SELECT id FROM stories WHERE id = ?').get(storyId);
+  if (!story) return res.status(404).json({ error: 'Story not found' });
+
+  const comments = db
+    .prepare(
+      `SELECT c.id, c.story_id, c.user_id, c.text, c.created_at,
+              u.name, u.username, u.avatar_color, u.avatar_url
+       FROM story_comments c
+       JOIN users u ON u.id = c.user_id
+       WHERE c.story_id = ?
+       ORDER BY c.id ASC`
+    )
+    .all(storyId);
+
+  res.json({ comments });
+});
+
+router.post('/stories/:storyId/comments', authenticateToken, (req, res) => {
+  const storyId = Number(req.params.storyId);
+  const text = (req.body?.text || '').trim().slice(0, 280);
+  if (!text) return res.status(400).json({ error: 'Comment text is required' });
+
+  const story = db.prepare('SELECT id FROM stories WHERE id = ?').get(storyId);
+  if (!story) return res.status(404).json({ error: 'Story not found' });
+
+  const result = db
+    .prepare('INSERT INTO story_comments (story_id, user_id, text) VALUES (?, ?, ?)')
+    .run(storyId, req.user.id, text);
+
+  const comment = db
+    .prepare(
+      `SELECT c.id, c.story_id, c.user_id, c.text, c.created_at,
+              u.name, u.username, u.avatar_color, u.avatar_url
+       FROM story_comments c
+       JOIN users u ON u.id = c.user_id
+       WHERE c.id = ?`
+    )
+    .get(result.lastInsertRowid);
+
+  res.status(201).json({ comment });
+});
+
+router.delete('/stories/:storyId/comments/:commentId', authenticateToken, (req, res) => {
+  const storyId = Number(req.params.storyId);
+  const commentId = Number(req.params.commentId);
+  const story = db.prepare('SELECT id, user_id FROM stories WHERE id = ?').get(storyId);
+  if (!story) return res.status(404).json({ error: 'Story not found' });
+
+  const comment = db
+    .prepare('SELECT id, user_id FROM story_comments WHERE id = ? AND story_id = ?')
+    .get(commentId, storyId);
+  if (!comment) return res.status(404).json({ error: 'Comment not found' });
+
+  if (comment.user_id !== req.user.id && story.user_id !== req.user.id) {
+    return res.status(403).json({ error: 'Not allowed to delete this comment' });
+  }
+
+  db.prepare('DELETE FROM story_comments WHERE id = ?').run(commentId);
+  res.json({ message: 'Comment deleted' });
 });
 
 export default router;

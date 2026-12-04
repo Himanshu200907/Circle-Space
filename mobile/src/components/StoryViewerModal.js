@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -6,7 +6,8 @@ import {
   TouchableOpacity,
   StyleSheet,
   Animated,
-  Pressable,
+  Dimensions,
+  PanResponder,
   Alert,
   ActivityIndicator,
   TextInput,
@@ -24,6 +25,7 @@ import Avatar from './Avatar';
 import FilteredPhoto from './FilteredPhoto';
 
 const PHOTO_DURATION_MS = 5000;
+const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const STORY_REACTIONS = ['❤️', '😂', '😮', '🔥', '👏'];
 
 function timeLeftLabel(expiresAt) {
@@ -40,13 +42,14 @@ function formatViewedTime(dateStr) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-function StoryVideoContent({ uri, paused, onProgress, onFinish }) {
+function StoryVideoContent({ uri, paused, muted, onProgress, onFinish }) {
   const [loading, setLoading] = useState(true);
   const finishCalledRef = useRef(false);
 
   const player = useVideoPlayer(uri, (p) => {
     p.loop = false;
     p.timeUpdateEventInterval = 0.08;
+    p.muted = muted;
     p.play();
   });
 
@@ -58,12 +61,13 @@ function StoryVideoContent({ uri, paused, onProgress, onFinish }) {
   useEffect(() => {
     if (!player) return;
     try {
+      player.muted = muted;
       if (paused) player.pause();
       else player.play();
     } catch {
-      // ignore if player already released
+      // ignore if player released
     }
-  }, [player, paused]);
+  }, [player, paused, muted]);
 
   useEffect(() => {
     if (!player) return undefined;
@@ -120,28 +124,39 @@ export default function StoryViewerModal({
   const insets = useSafeAreaInsets();
   const [index, setIndex] = useState(0);
   const [holdPaused, setHoldPaused] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deletedIds, setDeletedIds] = useState([]);
 
-  // Views, Reactions & Replies state
+  // Owner Insights (Seen + Private DM Replies)
   const [insightsOpen, setInsightsOpen] = useState(false);
   const [insightsTab, setInsightsTab] = useState('viewers'); // 'viewers' | 'replies'
   const [insightsLoading, setInsightsLoading] = useState(false);
   const [viewers, setViewers] = useState([]);
-  const [replies, setReplies] = useState([]);
+  const [dmReplies, setDmReplies] = useState([]);
   const [viewsCountOverride, setViewsCountOverride] = useState({});
   const [repliesCountOverride, setRepliesCountOverride] = useState({});
+
+  // Public Story Comments (visible to everyone)
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsByStory, setCommentsByStory] = useState({});
+  const [commentInput, setCommentInput] = useState('');
+  const [postingComment, setPostingComment] = useState(false);
+
+  // Viewer Quick Reactions + Private DM Reply
   const [reactionOverride, setReactionOverride] = useState({});
   const [replyText, setReplyText] = useState('');
   const [replyFocused, setReplyFocused] = useState(false);
   const [sendingReply, setSendingReply] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
 
+  const dragY = useRef(new Animated.Value(0)).current;
   const progressAnim = useRef(new Animated.Value(0)).current;
   const progressValueRef = useRef(0);
   const toastTimerRef = useRef(null);
-  const wasHeldRef = useRef(false);
   const recordedViewsRef = useRef(new Set());
   const playerRef = useRef(null);
 
@@ -150,7 +165,8 @@ export default function StoryViewerModal({
   const current = items[safeIndex];
   const isVideo = current?.media_type === 'video';
   const isOwner = Boolean(user?.id && storyUser?.userId === user.id);
-  const effectivePaused = holdPaused || insightsOpen || replyFocused || deleteConfirmOpen;
+  const effectivePaused =
+    holdPaused || menuOpen || insightsOpen || commentsOpen || replyFocused || deleteConfirmOpen;
 
   const showToast = useCallback((msg) => {
     setToastMsg(msg);
@@ -162,14 +178,43 @@ export default function StoryViewerModal({
     progressAnim.stopAnimation();
     progressAnim.setValue(0);
     progressValueRef.current = 0;
+    dragY.setValue(0);
     setHoldPaused(false);
+    setMenuOpen(false);
     setInsightsOpen(false);
+    setCommentsOpen(false);
     setDeleteConfirmOpen(false);
     setReplyFocused(false);
     setReplyText('');
+    setCommentInput('');
     setIndex(0);
     onClose();
-  }, [onClose, progressAnim]);
+  }, [onClose, progressAnim, dragY]);
+
+  const switchToNextUser = useCallback(() => {
+    if (Array.isArray(storyUsers) && onSelectUser && storyUser) {
+      const userPos = storyUsers.findIndex((su) => su.userId === storyUser.userId);
+      if (userPos >= 0 && userPos + 1 < storyUsers.length) {
+        setIndex(0);
+        onSelectUser(storyUsers[userPos + 1]);
+        return true;
+      }
+    }
+    return false;
+  }, [storyUsers, onSelectUser, storyUser]);
+
+  const switchToPrevUser = useCallback(() => {
+    if (Array.isArray(storyUsers) && onSelectUser && storyUser) {
+      const userPos = storyUsers.findIndex((su) => su.userId === storyUser.userId);
+      if (userPos > 0) {
+        const prevUser = storyUsers[userPos - 1];
+        setIndex(Math.max(0, (prevUser.items?.length || 1) - 1));
+        onSelectUser(prevUser);
+        return true;
+      }
+    }
+    return false;
+  }, [storyUsers, onSelectUser, storyUser]);
 
   const handleNext = useCallback(() => {
     progressAnim.stopAnimation();
@@ -181,16 +226,10 @@ export default function StoryViewerModal({
       setIndex(safeIndex + 1);
       return;
     }
-    if (Array.isArray(storyUsers) && onSelectUser && storyUser) {
-      const userPos = storyUsers.findIndex((su) => su.userId === storyUser.userId);
-      if (userPos >= 0 && userPos + 1 < storyUsers.length) {
-        setIndex(0);
-        onSelectUser(storyUsers[userPos + 1]);
-        return;
-      }
+    if (!switchToNextUser()) {
+      closeViewer();
     }
-    closeViewer();
-  }, [safeIndex, items.length, storyUsers, onSelectUser, storyUser, closeViewer, progressAnim]);
+  }, [safeIndex, items.length, switchToNextUser, closeViewer, progressAnim]);
 
   const handlePrev = useCallback(() => {
     progressAnim.stopAnimation();
@@ -202,29 +241,154 @@ export default function StoryViewerModal({
       setIndex(safeIndex - 1);
       return;
     }
-    if (Array.isArray(storyUsers) && onSelectUser && storyUser) {
-      const userPos = storyUsers.findIndex((su) => su.userId === storyUser.userId);
-      if (userPos > 0) {
-        const prevUser = storyUsers[userPos - 1];
-        setIndex(Math.max(0, (prevUser.items?.length || 1) - 1));
-        onSelectUser(prevUser);
-        return;
-      }
+    if (!switchToPrevUser()) {
+      progressAnim.setValue(0);
+      progressValueRef.current = 0;
     }
-    progressAnim.setValue(0);
-    progressValueRef.current = 0;
-  }, [safeIndex, storyUsers, onSelectUser, storyUser, progressAnim]);
+  }, [safeIndex, switchToPrevUser, progressAnim]);
 
+  // Keep fresh callback refs for PanResponder so gestures NEVER suffer from stale closures
+  const handleNextRef = useRef(handleNext);
+  const handlePrevRef = useRef(handlePrev);
+  const nextUserRef = useRef(() => {
+    if (!switchToNextUser()) closeViewer();
+  });
+  const prevUserRef = useRef(() => {
+    switchToPrevUser();
+  });
+  const closeViewerRef = useRef(closeViewer);
+  const replyFocusedRef = useRef(replyFocused);
+
+  handleNextRef.current = handleNext;
+  handlePrevRef.current = handlePrev;
+  nextUserRef.current = () => {
+    if (!switchToNextUser()) closeViewer();
+  };
+  prevUserRef.current = () => {
+    switchToPrevUser();
+  };
+  closeViewerRef.current = closeViewer;
+  replyFocusedRef.current = replyFocused;
+
+  const touchMetaRef = useRef({
+    startX: SCREEN_WIDTH * 0.5,
+    holdTimer: null,
+    isHolding: false,
+  });
+
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: (_evt, g) => Math.abs(g.dy) > 6 || Math.abs(g.dx) > 6,
+        onPanResponderGrant: (evt) => {
+          const locX = evt?.nativeEvent?.locationX;
+          touchMetaRef.current.startX = typeof locX === 'number' ? locX : SCREEN_WIDTH * 0.5;
+          touchMetaRef.current.isHolding = false;
+          if (touchMetaRef.current.holdTimer) clearTimeout(touchMetaRef.current.holdTimer);
+          touchMetaRef.current.holdTimer = setTimeout(() => {
+            touchMetaRef.current.isHolding = true;
+            setHoldPaused(true);
+          }, 240);
+        },
+        onPanResponderMove: (_evt, g) => {
+          if (Math.abs(g.dx) > 8 || Math.abs(g.dy) > 8) {
+            if (touchMetaRef.current.holdTimer) {
+              clearTimeout(touchMetaRef.current.holdTimer);
+              touchMetaRef.current.holdTimer = null;
+            }
+          }
+          if (g.dy > 12 && Math.abs(g.dy) > Math.abs(g.dx)) {
+            setHoldPaused(true);
+            dragY.setValue(g.dy);
+          }
+        },
+        onPanResponderRelease: (evt, g) => {
+          if (touchMetaRef.current.holdTimer) {
+            clearTimeout(touchMetaRef.current.holdTimer);
+            touchMetaRef.current.holdTimer = null;
+          }
+
+          // 1) Swipe Down -> Dismiss Story like Instagram
+          if (g.dy > 95 || (g.dy > 45 && g.vy > 0.65)) {
+            Animated.timing(dragY, {
+              toValue: SCREEN_HEIGHT,
+              duration: 180,
+              useNativeDriver: true,
+            }).start(() => {
+              dragY.setValue(0);
+              closeViewerRef.current();
+            });
+            return;
+          }
+
+          if (g.dy > 0) {
+            Animated.spring(dragY, {
+              toValue: 0,
+              useNativeDriver: true,
+            }).start();
+          }
+
+          // 2) Horizontal Swipe Left / Right -> Next / Prev User Story Ring
+          if (Math.abs(g.dx) > 55 && Math.abs(g.dx) > Math.abs(g.dy)) {
+            setHoldPaused(false);
+            if (g.dx < 0) nextUserRef.current();
+            else prevUserRef.current();
+            return;
+          }
+
+          // 3) Long Hold Release -> Resume without skipping
+          if (touchMetaRef.current.isHolding) {
+            touchMetaRef.current.isHolding = false;
+            setHoldPaused(false);
+            return;
+          }
+
+          setHoldPaused(false);
+
+          // 4) Quick Tap -> Left 33% Previous, Right 67% Next
+          if (Math.abs(g.dx) <= 12 && Math.abs(g.dy) <= 12) {
+            if (replyFocusedRef.current) {
+              Keyboard.dismiss();
+              return;
+            }
+            const rawX = evt?.nativeEvent?.locationX;
+            const tapX = typeof rawX === 'number' && rawX > 0 ? rawX : touchMetaRef.current.startX;
+            if (tapX < SCREEN_WIDTH * 0.33) {
+              handlePrevRef.current();
+            } else {
+              handleNextRef.current();
+            }
+          }
+        },
+        onPanResponderTerminate: () => {
+          if (touchMetaRef.current.holdTimer) {
+            clearTimeout(touchMetaRef.current.holdTimer);
+            touchMetaRef.current.holdTimer = null;
+          }
+          touchMetaRef.current.isHolding = false;
+          setHoldPaused(false);
+          Animated.spring(dragY, { toValue: 0, useNativeDriver: true }).start();
+        },
+      }),
+    [dragY]
+  );
+
+  // Reset state when modal opens/closes or story item changes
   useEffect(() => {
     if (!visible) {
       setIndex(0);
       setHoldPaused(false);
+      setMenuOpen(false);
       setInsightsOpen(false);
+      setCommentsOpen(false);
       setDeleteConfirmOpen(false);
       setDeletedIds([]);
       setReplyText('');
+      setCommentInput('');
       setReplyFocused(false);
       setToastMsg('');
+      dragY.setValue(0);
       recordedViewsRef.current.clear();
       progressAnim.setValue(0);
       progressValueRef.current = 0;
@@ -233,7 +397,27 @@ export default function StoryViewerModal({
     progressAnim.stopAnimation();
     progressAnim.setValue(0);
     progressValueRef.current = 0;
-  }, [visible, safeIndex, storyUser?.userId, progressAnim]);
+  }, [visible, safeIndex, storyUser?.userId, progressAnim, dragY]);
+
+  // Load public comments for active story so floating IG preview + count appear live
+  const loadStoryComments = useCallback(
+    async (storyId) => {
+      if (!storyId || !token) return;
+      try {
+        const data = await apiFetch(`/api/posts/stories/${storyId}/comments`, { token });
+        setCommentsByStory((prev) => ({ ...prev, [storyId]: data.comments || [] }));
+      } catch {
+        // ignore fetch fail
+      }
+    },
+    [token]
+  );
+
+  useEffect(() => {
+    if (visible && current?.id) {
+      loadStoryComments(current.id);
+    }
+  }, [visible, current?.id, loadStoryComments]);
 
   // Record view automatically when viewing a friend's story
   useEffect(() => {
@@ -252,7 +436,7 @@ export default function StoryViewerModal({
       .catch(() => {});
   }, [visible, current?.id, isOwner, token]);
 
-  // Photo story auto-advance timer (5s like Instagram, pauses cleanly on hold/drawer/reply)
+  // Photo story auto-advance timer (5s like Instagram)
   useEffect(() => {
     if (!visible || !current || isVideo) return undefined;
 
@@ -284,7 +468,7 @@ export default function StoryViewerModal({
     };
   }, [visible, current?.id, isVideo, effectivePaused, handleNext, progressAnim]);
 
-  // Optional background song audio playback (for photo stories with music)
+  // Optional background song playback (for photo stories with music)
   useEffect(() => {
     if (playerRef.current) {
       playerRef.current.remove();
@@ -297,6 +481,7 @@ export default function StoryViewerModal({
         await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
         const player = createAudioPlayer(current.song_preview_url);
         playerRef.current = player;
+        player.muted = muted;
         if (!effectivePaused) player.play();
       } catch {
         // ignore audio preview fail
@@ -314,12 +499,13 @@ export default function StoryViewerModal({
   useEffect(() => {
     if (!playerRef.current) return;
     try {
+      playerRef.current.muted = muted;
       if (effectivePaused) playerRef.current.pause();
       else playerRef.current.play();
     } catch {
       // ignore
     }
-  }, [effectivePaused]);
+  }, [effectivePaused, muted]);
 
   const handleVideoProgress = useCallback(
     (ratio) => {
@@ -329,39 +515,16 @@ export default function StoryViewerModal({
     [progressAnim]
   );
 
-  function startHoldPause() {
-    wasHeldRef.current = true;
-    setHoldPaused(true);
-  }
-
-  function endPressRelease() {
-    if (wasHeldRef.current) {
-      setHoldPaused(false);
-      setTimeout(() => {
-        wasHeldRef.current = false;
-      }, 60);
-    }
-  }
-
-  function handleZonePress(direction) {
-    if (wasHeldRef.current) return;
-    if (replyFocused) {
-      Keyboard.dismiss();
-      return;
-    }
-    if (direction === 'prev') handlePrev();
-    else handleNext();
-  }
-
   async function openInsightsSheet(initialTab = 'viewers') {
     if (!current || !isOwner) return;
+    setMenuOpen(false);
     setInsightsTab(initialTab);
     setInsightsOpen(true);
     setInsightsLoading(true);
     try {
       const data = await apiFetch(`/api/posts/stories/${current.id}/views`, { token });
       setViewers(data.viewers || []);
-      setReplies(data.replies || []);
+      setDmReplies(data.replies || []);
       if (typeof data.viewsCount === 'number') {
         setViewsCountOverride((prev) => ({ ...prev, [current.id]: data.viewsCount }));
       }
@@ -375,10 +538,59 @@ export default function StoryViewerModal({
     }
   }
 
+  async function openCommentsSheet() {
+    if (!current) return;
+    setMenuOpen(false);
+    setCommentsOpen(true);
+    setCommentsLoading(true);
+    await loadStoryComments(current.id);
+    setCommentsLoading(false);
+  }
+
+  async function submitPublicComment() {
+    const clean = commentInput.trim();
+    if (!clean || !current || postingComment) return;
+    try {
+      setPostingComment(true);
+      const res = await apiFetch(`/api/posts/stories/${current.id}/comments`, {
+        method: 'POST',
+        token,
+        body: { text: clean },
+      });
+      if (res.comment) {
+        setCommentsByStory((prev) => ({
+          ...prev,
+          [current.id]: [...(prev[current.id] || []), res.comment],
+        }));
+      }
+      setCommentInput('');
+    } catch (err) {
+      Alert.alert('Comment Error', err.message);
+    } finally {
+      setPostingComment(false);
+    }
+  }
+
+  async function deletePublicComment(commentId) {
+    if (!current) return;
+    try {
+      await apiFetch(`/api/posts/stories/${current.id}/comments/${commentId}`, {
+        method: 'DELETE',
+        token,
+      });
+      setCommentsByStory((prev) => ({
+        ...prev,
+        [current.id]: (prev[current.id] || []).filter((c) => c.id !== commentId),
+      }));
+    } catch (err) {
+      Alert.alert('Delete Error', err.message);
+    }
+  }
+
   async function sendReaction(emoji) {
     if (!current) return;
     setReactionOverride((prev) => ({ ...prev, [current.id]: emoji }));
-    showToast(`Reacted ${emoji}`);
+    showToast(`Reacted ${emoji} (sent to DM)`);
     try {
       await apiFetch(`/api/posts/stories/${current.id}/react`, {
         method: 'POST',
@@ -390,7 +602,7 @@ export default function StoryViewerModal({
     }
   }
 
-  async function sendReply() {
+  async function sendPrivateDmReply() {
     const clean = replyText.trim();
     if (!clean || !current || sendingReply) return;
     try {
@@ -403,7 +615,7 @@ export default function StoryViewerModal({
       setReplyText('');
       Keyboard.dismiss();
       setReplyFocused(false);
-      showToast('Reply sent!');
+      showToast('Private DM reply sent!');
     } catch (err) {
       Alert.alert('Reply Error', err.message);
     } finally {
@@ -413,6 +625,7 @@ export default function StoryViewerModal({
 
   function confirmDeleteStory() {
     if (!current || deleting) return;
+    setMenuOpen(false);
     setDeleteConfirmOpen(true);
     Alert.alert('Delete Story', 'Are you sure you want to delete this story?', [
       {
@@ -455,10 +668,13 @@ export default function StoryViewerModal({
     viewsCountOverride[current.id] !== undefined
       ? viewsCountOverride[current.id]
       : current.views_count || 0;
-  const displayedRepliesCount =
+  const displayedDmRepliesCount =
     repliesCountOverride[current.id] !== undefined
       ? repliesCountOverride[current.id]
       : current.replies_count || 0;
+  const currentComments = commentsByStory[current.id] || [];
+  const displayedCommentsCount =
+    commentsByStory[current.id] !== undefined ? currentComments.length : current.comments_count || 0;
   const activeReaction =
     reactionOverride[current.id] !== undefined
       ? reactionOverride[current.id]
@@ -466,286 +682,416 @@ export default function StoryViewerModal({
 
   return (
     <Modal visible={visible} transparent={false} animationType="fade" onRequestClose={closeViewer}>
-      <KeyboardAvoidingView
-        style={[
-          styles.container,
-          {
-            paddingTop: Math.max(insets.top, 14) + 6,
-            paddingBottom: Math.max(insets.bottom, 16),
-          },
-        ]}
-        behavior="padding"
-      >
-        {/* Animated Instagram-Style Progress Bars */}
-        <View style={styles.progressRow}>
-          {items.map((item, idx) => {
-            if (idx < safeIndex) {
+      <KeyboardAvoidingView style={styles.rootBg} behavior="padding">
+        <Animated.View
+          style={[
+            styles.container,
+            {
+              paddingTop: Math.max(insets.top, 14) + 6,
+              paddingBottom: Math.max(insets.bottom, 16),
+              transform: [{ translateY: dragY }],
+            },
+          ]}
+        >
+          {/* Animated Instagram-Style Progress Bars */}
+          <View style={styles.progressRow}>
+            {items.map((item, idx) => {
+              if (idx < safeIndex) {
+                return (
+                  <View key={item.id} style={styles.progressTrack}>
+                    <View style={[styles.progressFill, { width: '100%' }]} />
+                  </View>
+                );
+              }
+              if (idx > safeIndex) {
+                return <View key={item.id} style={styles.progressTrack} />;
+              }
+              const widthInterp = progressAnim.interpolate({
+                inputRange: [0, 1],
+                outputRange: ['0%', '100%'],
+              });
               return (
                 <View key={item.id} style={styles.progressTrack}>
-                  <View style={[styles.progressFill, { width: '100%' }]} />
+                  <Animated.View style={[styles.progressFill, { width: widthInterp }]} />
                 </View>
               );
-            }
-            if (idx > safeIndex) {
-              return <View key={item.id} style={styles.progressTrack} />;
-            }
-            const widthInterp = progressAnim.interpolate({
-              inputRange: [0, 1],
-              outputRange: ['0%', '100%'],
-            });
-            return (
-              <View key={item.id} style={styles.progressTrack}>
-                <Animated.View style={[styles.progressFill, { width: widthInterp }]} />
-              </View>
-            );
-          })}
-        </View>
+            })}
+          </View>
 
-        <View style={styles.topBar}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-            <Avatar
-              name={storyUser.name}
-              avatarUrl={storyUser.avatar_url}
-              color={storyUser.avatar_color}
-              size={36}
-            />
-            <View style={{ flex: 1 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Text style={styles.name} numberOfLines={1}>{storyUser.name}</Text>
-                {current.is_private === 1 && (
-                  <View style={styles.cfPill}>
-                    <Text style={styles.cfText}>CLOSE FRIENDS</Text>
-                  </View>
-                )}
+          {/* Clean Top Bar: User Info + Sound Toggle + 3-Dot Menu ONLY (Swipe Down to Close!) */}
+          <View style={styles.topBar}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+              <Avatar
+                name={storyUser.name}
+                avatarUrl={storyUser.avatar_url}
+                color={storyUser.avatar_color}
+                size={36}
+              />
+              <View style={{ flex: 1 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={styles.name} numberOfLines={1}>{storyUser.name}</Text>
+                  {current.is_private === 1 && (
+                    <View style={styles.cfPill}>
+                      <Text style={styles.cfText}>CLOSE FRIENDS</Text>
+                    </View>
+                  )}
+                </View>
+                <Text style={styles.time}>
+                  @{storyUser.username} • {timeLeftLabel(current.expires_at)}
+                  {effectivePaused ? ' • Paused' : ''}
+                </Text>
               </View>
-              <Text style={styles.time}>
-                @{storyUser.username} • {timeLeftLabel(current.expires_at)}
-                {effectivePaused ? ' • Paused' : ''}
+            </View>
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              {(isVideo || !!current.song_preview_url) && (
+                <TouchableOpacity onPress={() => setMuted((m) => !m)} style={styles.topIconBtn}>
+                  <Ionicons
+                    name={muted ? 'volume-mute' : 'volume-high'}
+                    size={20}
+                    color="#fff"
+                  />
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity onPress={() => setMenuOpen(true)} style={styles.topIconBtn}>
+                <Ionicons name="ellipsis-vertical" size={22} color="#fff" />
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {!!current.song && (
+            <View style={styles.songBar}>
+              <Ionicons name="musical-notes" size={14} color="#fff" />
+              <Text style={styles.songBarText} numberOfLines={1}>
+                {current.song}
               </Text>
             </View>
-          </View>
+          )}
 
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            {isOwner && (
+          {/* Media + PanResponder Overlay (Tap Left/Right, Hold Pause, Swipe Down Close, Swipe User) */}
+          <View style={styles.photoWrap}>
+            {isVideo ? (
+              <StoryVideoContent
+                uri={resolveMediaUrl(current.image_url)}
+                paused={effectivePaused}
+                muted={muted}
+                onProgress={handleVideoProgress}
+                onFinish={handleNext}
+              />
+            ) : (
+              <View style={styles.photo} pointerEvents="none">
+                <FilteredPhoto
+                  uri={resolveMediaUrl(current.image_url)}
+                  filter={current.filter || 'original'}
+                  style={styles.photo}
+                  resizeMode="contain"
+                />
+              </View>
+            )}
+
+            <View {...panResponder.panHandlers} style={styles.gestureLayer} />
+
+            {/* Floating Instagram-style Public Story Comments Preview */}
+            {currentComments.length > 0 && (
               <TouchableOpacity
-                onPress={confirmDeleteStory}
-                disabled={deleting}
-                style={styles.topIconBtn}
+                activeOpacity={0.85}
+                onPress={openCommentsSheet}
+                style={styles.floatingCommentsWrap}
               >
-                <Ionicons name="trash-outline" size={21} color="#F87171" />
+                {currentComments.slice(-2).map((c) => (
+                  <View key={c.id} style={styles.floatingCommentBubble}>
+                    <Avatar name={c.name} avatarUrl={c.avatar_url} color={c.avatar_color} size={20} />
+                    <Text style={styles.floatingCommentText} numberOfLines={1}>
+                      <Text style={{ fontWeight: '800' }}>{c.username} </Text>
+                      {c.text}
+                    </Text>
+                  </View>
+                ))}
               </TouchableOpacity>
             )}
-            <TouchableOpacity onPress={closeViewer} style={styles.topIconBtn}>
-              <Ionicons name="close" size={26} color="#fff" />
-            </TouchableOpacity>
-          </View>
-        </View>
 
-        {!!current.song && (
-          <View style={styles.songBar}>
-            <Ionicons name="musical-notes" size={14} color="#fff" />
-            <Text style={styles.songBarText} numberOfLines={1}>
-              {current.song}
-            </Text>
+            {!!toastMsg && (
+              <View style={styles.toastPill}>
+                <Text style={styles.toastText}>{toastMsg}</Text>
+              </View>
+            )}
           </View>
-        )}
 
-        {/* Media + Dedicated Left (33%) / Right (67%) Touch Zones for Reliable Tap & Hold-to-Pause */}
-        <View style={styles.photoWrap}>
-          {isVideo ? (
-            <StoryVideoContent
-              uri={resolveMediaUrl(current.image_url)}
-              paused={effectivePaused}
-              onProgress={handleVideoProgress}
-              onFinish={handleNext}
-            />
-          ) : (
-            <View style={styles.photo} pointerEvents="none">
-              <FilteredPhoto
-                uri={resolveMediaUrl(current.image_url)}
-                filter={current.filter || 'original'}
-                style={styles.photo}
-                resizeMode="contain"
-              />
+          {!!current.caption && (
+            <View style={styles.captionBox}>
+              <Text style={styles.captionText}>{current.caption}</Text>
             </View>
           )}
 
-          <View style={styles.tapZonesRow}>
-            <Pressable
-              style={styles.leftTapZone}
-              onPressIn={() => {
-                wasHeldRef.current = false;
-              }}
-              onPress={() => handleZonePress('prev')}
-              onLongPress={startHoldPause}
-              delayLongPress={150}
-              onPressOut={endPressRelease}
-            />
-            <Pressable
-              style={styles.rightTapZone}
-              onPressIn={() => {
-                wasHeldRef.current = false;
-              }}
-              onPress={() => handleZonePress('next')}
-              onLongPress={startHoldPause}
-              delayLongPress={150}
-              onPressOut={endPressRelease}
-            />
-          </View>
-
-          {!!toastMsg && (
-            <View style={styles.toastPill}>
-              <Text style={styles.toastText}>{toastMsg}</Text>
-            </View>
-          )}
-        </View>
-
-        {!!current.caption && (
-          <View style={styles.captionBox}>
-            <Text style={styles.captionText}>{current.caption}</Text>
-          </View>
-        )}
-
-        {/* Footer: Seen & Replies for Story Owner OR Emoji Reactions + Reply Box for Friends */}
-        {isOwner ? (
-          <View style={styles.ownerFooter}>
-            <TouchableOpacity style={styles.viewsBtn} onPress={() => openInsightsSheet('viewers')}>
-              <Ionicons name="eye-outline" size={18} color="#fff" />
-              <Text style={styles.viewsBtnText}>Seen by {displayedViewsCount}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.viewsBtn} onPress={() => openInsightsSheet('replies')}>
-              <Ionicons name="chatbubble-outline" size={16} color="#fff" />
-              <Text style={styles.viewsBtnText}>Replies ({displayedRepliesCount})</Text>
-            </TouchableOpacity>
-          </View>
-        ) : (
-          <View style={styles.viewerFooter}>
-            <View style={styles.reactionRow}>
-              {STORY_REACTIONS.map((emoji) => {
-                const chosen = activeReaction === emoji;
-                return (
-                  <TouchableOpacity
-                    key={emoji}
-                    onPress={() => sendReaction(emoji)}
-                    style={[styles.emojiChip, chosen && styles.emojiChipActive]}
-                  >
-                    <Text style={{ fontSize: 20 }}>{emoji}</Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-            <View style={styles.replyRow}>
-              <TextInput
-                style={styles.replyInput}
-                placeholder={`Reply to ${storyUser.name.split(' ')[0]}...`}
-                placeholderTextColor="rgba(255,255,255,0.65)"
-                value={replyText}
-                onChangeText={setReplyText}
-                onFocus={() => setReplyFocused(true)}
-                onBlur={() => setReplyFocused(false)}
-              />
-              <TouchableOpacity
-                style={[styles.replySendBtn, !replyText.trim() && { opacity: 0.45 }]}
-                onPress={sendReply}
-                disabled={!replyText.trim() || sendingReply}
-              >
-                <Ionicons name="paper-plane" size={17} color="#fff" />
+          {/* Footer: Owner Insights + Public Comments OR Viewer Reactions + Public Comment + Private DM Reply */}
+          {isOwner ? (
+            <View style={styles.ownerFooter}>
+              <TouchableOpacity style={styles.viewsBtn} onPress={() => openInsightsSheet('viewers')}>
+                <Ionicons name="eye-outline" size={17} color="#fff" />
+                <Text style={styles.viewsBtnText}>Seen ({displayedViewsCount})</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.viewsBtn} onPress={() => openInsightsSheet('replies')}>
+                <Ionicons name="mail-outline" size={16} color="#fff" />
+                <Text style={styles.viewsBtnText}>DM ({displayedDmRepliesCount})</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.viewsBtn} onPress={openCommentsSheet}>
+                <Ionicons name="chatbubble-ellipses-outline" size={16} color="#fff" />
+                <Text style={styles.viewsBtnText}>Comments ({displayedCommentsCount})</Text>
               </TouchableOpacity>
             </View>
-          </View>
-        )}
-
-        {/* Story Viewers & Replies Bottom Sheet Modal */}
-        <Modal
-          visible={insightsOpen}
-          transparent
-          animationType="slide"
-          onRequestClose={() => setInsightsOpen(false)}
-        >
-          <View style={styles.sheetBackdrop}>
-            <View style={[styles.sheetCard, { paddingBottom: Math.max(insets.bottom, 20) }]}>
-              <View style={styles.sheetHeader}>
-                <View style={styles.tabSwitchRow}>
-                  <TouchableOpacity
-                    style={[styles.tabPill, insightsTab === 'viewers' && styles.tabPillActive]}
-                    onPress={() => setInsightsTab('viewers')}
-                  >
-                    <Ionicons name="eye" size={15} color="#fff" />
-                    <Text style={styles.tabPillText}>Seen ({viewers.length})</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.tabPill, insightsTab === 'replies' && styles.tabPillActive]}
-                    onPress={() => setInsightsTab('replies')}
-                  >
-                    <Ionicons name="chatbubble" size={14} color="#fff" />
-                    <Text style={styles.tabPillText}>Replies ({replies.length})</Text>
-                  </TouchableOpacity>
-                </View>
-                <TouchableOpacity onPress={() => setInsightsOpen(false)} style={{ padding: 4 }}>
-                  <Ionicons name="close" size={22} color="#fff" />
+          ) : (
+            <View style={styles.viewerFooter}>
+              <View style={styles.reactionRow}>
+                {STORY_REACTIONS.map((emoji) => {
+                  const chosen = activeReaction === emoji;
+                  return (
+                    <TouchableOpacity
+                      key={emoji}
+                      onPress={() => sendReaction(emoji)}
+                      style={[styles.emojiChip, chosen && styles.emojiChipActive]}
+                    >
+                      <Text style={{ fontSize: 19 }}>{emoji}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+                <TouchableOpacity onPress={openCommentsSheet} style={styles.commentCountPill}>
+                  <Ionicons name="chatbubble-ellipses-outline" size={16} color="#fff" />
+                  <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>
+                    {displayedCommentsCount}
+                  </Text>
                 </TouchableOpacity>
               </View>
 
-              {insightsLoading ? (
-                <ActivityIndicator size="small" color="#fff" style={{ marginVertical: 24 }} />
-              ) : insightsTab === 'viewers' ? (
-                viewers.length === 0 ? (
-                  <Text style={styles.emptyViewers}>No one has viewed this story yet.</Text>
+              <View style={styles.replyRow}>
+                <TextInput
+                  style={styles.replyInput}
+                  placeholder={`Reply privately to ${storyUser.name.split(' ')[0]} (DM)...`}
+                  placeholderTextColor="rgba(255,255,255,0.65)"
+                  value={replyText}
+                  onChangeText={setReplyText}
+                  onFocus={() => setReplyFocused(true)}
+                  onBlur={() => setReplyFocused(false)}
+                />
+                <TouchableOpacity
+                  style={[styles.replySendBtn, !replyText.trim() && { opacity: 0.45 }]}
+                  onPress={sendPrivateDmReply}
+                  disabled={!replyText.trim() || sendingReply}
+                >
+                  <Ionicons name="paper-plane" size={17} color="#fff" />
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {/* Top-Right 3-Dot Action Sheet */}
+          <Modal
+            visible={menuOpen}
+            transparent
+            animationType="slide"
+            onRequestClose={() => setMenuOpen(false)}
+          >
+            <TouchableOpacity
+              activeOpacity={1}
+              style={styles.sheetBackdrop}
+              onPress={() => setMenuOpen(false)}
+            >
+              <View style={[styles.sheetCard, { paddingBottom: Math.max(insets.bottom, 20) }]}>
+                <Text style={[styles.sheetTitle, { marginBottom: 12 }]}>Story Options</Text>
+
+                {isOwner && (
+                  <>
+                    <TouchableOpacity style={styles.menuOptionRow} onPress={confirmDeleteStory}>
+                      <Ionicons name="trash-outline" size={20} color="#F87171" />
+                      <Text style={[styles.menuOptionText, { color: '#F87171' }]}>Delete Story</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.menuOptionRow}
+                      onPress={() => openInsightsSheet('viewers')}
+                    >
+                      <Ionicons name="eye-outline" size={20} color="#fff" />
+                      <Text style={styles.menuOptionText}>
+                        Seen & Private DM Replies ({displayedViewsCount})
+                      </Text>
+                    </TouchableOpacity>
+                  </>
+                )}
+
+                <TouchableOpacity style={styles.menuOptionRow} onPress={openCommentsSheet}>
+                  <Ionicons name="chatbubble-ellipses-outline" size={20} color="#fff" />
+                  <Text style={styles.menuOptionText}>
+                    Public Story Comments ({displayedCommentsCount})
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.menuOptionRow}
+                  onPress={() => {
+                    setMenuOpen(false);
+                    closeViewer();
+                  }}
+                >
+                  <Ionicons name="arrow-down-circle-outline" size={20} color="#94A3B8" />
+                  <Text style={[styles.menuOptionText, { color: '#94A3B8' }]}>Close Story</Text>
+                </TouchableOpacity>
+              </View>
+            </TouchableOpacity>
+          </Modal>
+
+          {/* Owner Insights Sheet: Seen Viewers + Private DM Replies */}
+          <Modal
+            visible={insightsOpen}
+            transparent
+            animationType="slide"
+            onRequestClose={() => setInsightsOpen(false)}
+          >
+            <View style={styles.sheetBackdrop}>
+              <View style={[styles.sheetCard, { paddingBottom: Math.max(insets.bottom, 20) }]}>
+                <View style={styles.sheetHeader}>
+                  <View style={styles.tabSwitchRow}>
+                    <TouchableOpacity
+                      style={[styles.tabPill, insightsTab === 'viewers' && styles.tabPillActive]}
+                      onPress={() => setInsightsTab('viewers')}
+                    >
+                      <Ionicons name="eye" size={15} color="#fff" />
+                      <Text style={styles.tabPillText}>Seen ({viewers.length})</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.tabPill, insightsTab === 'replies' && styles.tabPillActive]}
+                      onPress={() => setInsightsTab('replies')}
+                    >
+                      <Ionicons name="mail" size={14} color="#fff" />
+                      <Text style={styles.tabPillText}>DM Replies ({dmReplies.length})</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <TouchableOpacity onPress={() => setInsightsOpen(false)} style={{ padding: 4 }}>
+                    <Ionicons name="close" size={22} color="#fff" />
+                  </TouchableOpacity>
+                </View>
+
+                {insightsLoading ? (
+                  <ActivityIndicator size="small" color="#fff" style={{ marginVertical: 24 }} />
+                ) : insightsTab === 'viewers' ? (
+                  viewers.length === 0 ? (
+                    <Text style={styles.emptyViewers}>No one has viewed this story yet.</Text>
+                  ) : (
+                    <ScrollView style={{ maxHeight: 320 }}>
+                      {viewers.map((v) => (
+                        <View key={v.id} style={styles.viewerRow}>
+                          <Avatar name={v.name} avatarUrl={v.avatar_url} color={v.avatar_color} size={38} />
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.viewerName}>{v.name}</Text>
+                            <Text style={styles.viewerSub}>
+                              @{v.username} • {formatViewedTime(v.viewed_at)}
+                            </Text>
+                          </View>
+                          {!!v.reaction_emoji && <Text style={{ fontSize: 20 }}>{v.reaction_emoji}</Text>}
+                        </View>
+                      ))}
+                    </ScrollView>
+                  )
+                ) : dmReplies.length === 0 ? (
+                  <Text style={styles.emptyViewers}>No private DM replies yet.</Text>
                 ) : (
                   <ScrollView style={{ maxHeight: 320 }}>
-                    {viewers.map((v) => (
-                      <View key={v.id} style={styles.viewerRow}>
-                        <Avatar
-                          name={v.name}
-                          avatarUrl={v.avatar_url}
-                          color={v.avatar_color}
-                          size={38}
-                        />
+                    {dmReplies.map((r) => (
+                      <View key={r.id} style={styles.viewerRow}>
+                        <Avatar name={r.name} avatarUrl={r.avatar_url} color={r.avatar_color} size={38} />
                         <View style={{ flex: 1 }}>
-                          <Text style={styles.viewerName}>{v.name}</Text>
-                          <Text style={styles.viewerSub}>
-                            @{v.username} • {formatViewedTime(v.viewed_at)}
+                          <Text style={styles.viewerName}>
+                            {r.name} <Text style={styles.viewerSub}>• {formatViewedTime(r.created_at)}</Text>
                           </Text>
+                          <Text style={styles.replyBubbleText}>{r.text}</Text>
                         </View>
-                        {!!v.reaction_emoji && (
-                          <Text style={{ fontSize: 20 }}>{v.reaction_emoji}</Text>
-                        )}
                       </View>
                     ))}
                   </ScrollView>
-                )
-              ) : replies.length === 0 ? (
-                <Text style={styles.emptyViewers}>No replies on this story yet.</Text>
-              ) : (
-                <ScrollView style={{ maxHeight: 320 }}>
-                  {replies.map((r) => (
-                    <View key={r.id} style={styles.viewerRow}>
-                      <Avatar
-                        name={r.name}
-                        avatarUrl={r.avatar_url}
-                        color={r.avatar_color}
-                        size={38}
-                      />
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.viewerName}>
-                          {r.name}{' '}
-                          <Text style={styles.viewerSub}>• {formatViewedTime(r.created_at)}</Text>
-                        </Text>
-                        <Text style={styles.replyBubbleText}>{r.text}</Text>
-                      </View>
-                    </View>
-                  ))}
-                </ScrollView>
-              )}
+                )}
+              </View>
             </View>
-          </View>
-        </Modal>
+          </Modal>
+
+          {/* Public Story Comments Sheet (Visible to Everyone) */}
+          <Modal
+            visible={commentsOpen}
+            transparent
+            animationType="slide"
+            onRequestClose={() => setCommentsOpen(false)}
+          >
+            <KeyboardAvoidingView style={styles.sheetBackdrop} behavior="padding">
+              <View style={[styles.sheetCard, { paddingBottom: Math.max(insets.bottom, 18) }]}>
+                <View style={styles.sheetHeader}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Ionicons name="chatbubble-ellipses" size={18} color="#60A5FA" />
+                    <Text style={styles.sheetTitle}>
+                      Story Comments ({currentComments.length})
+                    </Text>
+                  </View>
+                  <TouchableOpacity onPress={() => setCommentsOpen(false)} style={{ padding: 4 }}>
+                    <Ionicons name="close" size={22} color="#fff" />
+                  </TouchableOpacity>
+                </View>
+
+                <Text style={styles.publicNotice}>
+                  Visible to everyone who can see this story
+                </Text>
+
+                {commentsLoading ? (
+                  <ActivityIndicator size="small" color="#fff" style={{ marginVertical: 20 }} />
+                ) : currentComments.length === 0 ? (
+                  <Text style={styles.emptyViewers}>No comments yet — be the first to comment!</Text>
+                ) : (
+                  <ScrollView style={{ maxHeight: 280 }}>
+                    {currentComments.map((c) => {
+                      const canDel = c.user_id === user?.id || isOwner;
+                      return (
+                        <View key={c.id} style={styles.viewerRow}>
+                          <Avatar name={c.name} avatarUrl={c.avatar_url} color={c.avatar_color} size={34} />
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.viewerName}>
+                              {c.name}{' '}
+                              <Text style={styles.viewerSub}>@{c.username} • {formatViewedTime(c.created_at)}</Text>
+                            </Text>
+                            <Text style={styles.replyBubbleText}>{c.text}</Text>
+                          </View>
+                          {canDel && (
+                            <TouchableOpacity onPress={() => deletePublicComment(c.id)} style={{ padding: 6 }}>
+                              <Ionicons name="trash-outline" size={16} color="#F87171" />
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      );
+                    })}
+                  </ScrollView>
+                )}
+
+                <View style={[styles.replyRow, { marginTop: 12 }]}>
+                  <TextInput
+                    style={styles.replyInput}
+                    placeholder="Add a public comment..."
+                    placeholderTextColor="rgba(255,255,255,0.55)"
+                    value={commentInput}
+                    onChangeText={setCommentInput}
+                  />
+                  <TouchableOpacity
+                    style={[styles.replySendBtn, !commentInput.trim() && { opacity: 0.45 }]}
+                    onPress={submitPublicComment}
+                    disabled={!commentInput.trim() || postingComment}
+                  >
+                    <Ionicons name="arrow-up" size={18} color="#fff" />
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </KeyboardAvoidingView>
+          </Modal>
+        </Animated.View>
       </KeyboardAvoidingView>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
+  rootBg: { flex: 1, backgroundColor: '#000' },
   container: { flex: 1, backgroundColor: '#000' },
   progressRow: { flexDirection: 'row', gap: 4, paddingHorizontal: 14, marginBottom: 10 },
   progressTrack: {
@@ -764,7 +1110,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     zIndex: 30,
   },
-  topIconBtn: { padding: 6 },
+  topIconBtn: { padding: 7 },
   name: { color: '#fff', fontSize: 14, fontWeight: '700' },
   cfPill: { backgroundColor: '#16A34A', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
   cfText: { color: '#fff', fontSize: 9, fontWeight: '800' },
@@ -784,13 +1130,31 @@ const styles = StyleSheet.create({
   songBarText: { color: '#fff', fontSize: 12, fontWeight: '600', maxWidth: 240 },
   photoWrap: { flex: 1, justifyContent: 'center', position: 'relative' },
   photo: { width: '100%', height: '100%' },
-  tapZonesRow: {
+  gestureLayer: {
     ...StyleSheet.absoluteFillObject,
-    flexDirection: 'row',
     zIndex: 20,
+    backgroundColor: 'rgba(0,0,0,0.01)',
   },
-  leftTapZone: { flex: 33, backgroundColor: 'rgba(0,0,0,0.01)' },
-  rightTapZone: { flex: 67, backgroundColor: 'rgba(0,0,0,0.01)' },
+  floatingCommentsWrap: {
+    position: 'absolute',
+    left: 14,
+    bottom: 14,
+    zIndex: 24,
+    gap: 6,
+    maxWidth: '78%',
+  },
+  floatingCommentBubble: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.15)',
+  },
+  floatingCommentText: { color: '#fff', fontSize: 12, flexShrink: 1 },
   videoLoader: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
@@ -822,31 +1186,40 @@ const styles = StyleSheet.create({
   ownerFooter: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 16,
+    gap: 8,
+    paddingHorizontal: 14,
     paddingTop: 10,
   },
   viewsBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
+    gap: 6,
     backgroundColor: 'rgba(255,255,255,0.16)',
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingVertical: 9,
     borderRadius: 20,
   },
-  viewsBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
+  viewsBtnText: { color: '#fff', fontSize: 12, fontWeight: '700' },
   viewerFooter: { paddingHorizontal: 14, paddingTop: 10, gap: 10, zIndex: 30 },
-  reactionRow: { flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center' },
+  reactionRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   emojiChip: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'rgba(255,255,255,0.12)',
   },
   emojiChipActive: { backgroundColor: 'rgba(59,130,246,0.45)', borderWidth: 1.5, borderColor: '#60A5FA' },
+  commentCountPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+  },
   replyRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   replyInput: {
     flex: 1,
@@ -880,8 +1253,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 14,
+    marginBottom: 8,
   },
+  sheetTitle: { color: '#fff', fontSize: 17, fontWeight: '800' },
+  publicNotice: { color: '#94A3B8', fontSize: 11, marginBottom: 10 },
+  menuOptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255,255,255,0.08)',
+  },
+  menuOptionText: { color: '#fff', fontSize: 15, fontWeight: '600' },
   tabSwitchRow: { flexDirection: 'row', gap: 8 },
   tabPill: {
     flexDirection: 'row',
