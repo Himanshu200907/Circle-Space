@@ -10,19 +10,23 @@ import {
   StyleSheet,
   ActivityIndicator,
   ScrollView,
+  Alert,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as DocumentPicker from 'expo-document-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
+import { apiFetch, resolveMediaUrl } from '../api';
+import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 
 const OFFLINE_FALLBACK = [
-  { id: 't1', title: 'Kesariya', artist: 'Arijit Singh', previewUrl: '', artwork: '' },
-  { id: 't2', title: 'Apna Bana Le', artist: 'Arijit Singh', previewUrl: '', artwork: '' },
-  { id: 't3', title: 'Husn', artist: 'Anuv Jain', previewUrl: '', artwork: '' },
-  { id: 't4', title: 'Night Changes', artist: 'One Direction', previewUrl: '', artwork: '' },
-  { id: 't5', title: 'Blinding Lights', artist: 'The Weeknd', previewUrl: '', artwork: '' },
-  { id: 't6', title: 'Yellow', artist: 'Coldplay', previewUrl: '', artwork: '' },
+  { id: 't1', title: 'Kesariya', artist: 'Arijit Singh', previewUrl: '', artwork: '', durationSec: 30 },
+  { id: 't2', title: 'Apna Bana Le', artist: 'Arijit Singh', previewUrl: '', artwork: '', durationSec: 30 },
+  { id: 't3', title: 'Husn', artist: 'Anuv Jain', previewUrl: '', artwork: '', durationSec: 30 },
+  { id: 't4', title: 'Night Changes', artist: 'One Direction', previewUrl: '', artwork: '', durationSec: 30 },
+  { id: 't5', title: 'Blinding Lights', artist: 'The Weeknd', previewUrl: '', artwork: '', durationSec: 30 },
+  { id: 't6', title: 'Yellow', artist: 'Coldplay', previewUrl: '', artwork: '', durationSec: 30 },
 ];
 
 const MOOD_CHIPS = [
@@ -33,41 +37,60 @@ const MOOD_CHIPS = [
   { label: 'Party', term: 'badshah bollywood dance' },
 ];
 
-const WAVE_HEIGHTS = [14, 22, 18, 30, 24, 34, 20, 28, 36, 26, 16, 32, 28, 22, 36, 30, 18, 26, 34, 24, 20, 32, 28, 16, 30, 26, 34, 22, 18, 24];
+const WAVE_HEIGHTS = [14, 22, 18, 30, 24, 34, 20, 28, 36, 26, 16, 32, 28, 22, 36, 30, 18, 26, 34, 24, 20, 32, 28, 16, 30, 26, 34, 22, 18, 24, 30, 20, 26, 32, 22, 18];
 
 function formatSec(sec) {
-  const s = Math.max(0, Math.round(sec));
-  return `0:${s < 10 ? '0' : ''}${s}`;
+  const total = Math.max(0, Math.round(sec));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
 }
 
 export default function SongPickerModal({ visible, onClose, onSelect, allowTrim = true }) {
+  const { token } = useAuth();
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
   const [query, setQuery] = useState('');
   const [activeMood, setActiveMood] = useState('Trending');
   const [results, setResults] = useState(OFFLINE_FALLBACK);
   const [loading, setLoading] = useState(false);
+  const [uploadingAudio, setUploadingAudio] = useState(false);
   const [playingId, setPlayingId] = useState(null);
 
-  // Step 2: Song Segment / Part Editor
+  // Step 2: By-hand Song Part & Duration Editor
   const [editingSong, setEditingSong] = useState(null);
+  const [trackTotalSec, setTrackTotalSec] = useState(30);
   const [startSec, setStartSec] = useState(0);
   const [clipSec, setClipSec] = useState(15);
   const [trimPlaying, setTrimPlaying] = useState(false);
   const [playheadSec, setPlayheadSec] = useState(0);
 
-  const playerRef = useRef(null);
+  const waveWidthRef = useRef(280);
+  const durWidthRef = useRef(260);
+  const activePlayersRef = useRef(new Set());
+  const sessionNonceRef = useRef(0);
   const loopTimerRef = useRef(null);
+  const scrubThrottleRef = useRef(0);
 
   function stopAudio() {
+    sessionNonceRef.current += 1;
     if (loopTimerRef.current) {
       clearInterval(loopTimerRef.current);
       loopTimerRef.current = null;
     }
-    if (playerRef.current) {
-      playerRef.current.remove();
-      playerRef.current = null;
+    for (const p of activePlayersRef.current) {
+      try {
+        p.pause();
+      } catch {
+        // ignore
+      }
+      try {
+        p.remove();
+      } catch {
+        // ignore
+      }
     }
+    activePlayersRef.current.clear();
     setPlayingId(null);
     setTrimPlaying(false);
   }
@@ -87,12 +110,10 @@ export default function SongPickerModal({ visible, onClose, onSelect, allowTrim 
           artist: r.artistName || 'Unknown Artist',
           previewUrl: r.previewUrl || '',
           artwork: r.artworkUrl100 || '',
+          durationSec: 30,
+          isPreviewOnly: true,
         }));
-      if (mapped.length > 0) {
-        setResults(mapped);
-      } else {
-        setResults(OFFLINE_FALLBACK);
-      }
+      setResults(mapped.length > 0 ? mapped : OFFLINE_FALLBACK);
     } catch {
       setResults(
         OFFLINE_FALLBACK.filter(
@@ -119,6 +140,10 @@ export default function SongPickerModal({ visible, onClose, onSelect, allowTrim 
     }
   }, [visible]);
 
+  useEffect(() => {
+    return () => stopAudio();
+  }, []);
+
   function handleSearchChange(text) {
     setQuery(text);
     if (!text.trim()) {
@@ -141,55 +166,143 @@ export default function SongPickerModal({ visible, onClose, onSelect, allowTrim 
       stopAudio();
       return;
     }
+
+    stopAudio();
+    const myNonce = sessionNonceRef.current;
+    setPlayingId(song.id);
+
     try {
-      stopAudio();
       await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
-      const player = createAudioPlayer(song.previewUrl);
-      playerRef.current = player;
-      setPlayingId(song.id);
+      if (sessionNonceRef.current !== myNonce) return;
+
+      const player = createAudioPlayer(resolveMediaUrl(song.previewUrl));
+      if (sessionNonceRef.current !== myNonce) {
+        try {
+          player.pause();
+          player.remove();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      activePlayersRef.current.add(player);
       player.addListener('playbackStatusUpdate', (st) => {
-        if (st.didJustFinish) setPlayingId(null);
+        if (st.didJustFinish && sessionNonceRef.current === myNonce) {
+          stopAudio();
+        }
       });
       player.play();
     } catch {
-      setPlayingId(null);
+      if (sessionNonceRef.current === myNonce) {
+        stopAudio();
+      }
     }
   }
 
   async function playTrimSegment(songObj, targetStart, targetClip) {
     if (!songObj?.previewUrl) return;
+    stopAudio();
+    const myNonce = sessionNonceRef.current;
+    setTrimPlaying(true);
+    setPlayheadSec(targetStart);
+
     try {
-      stopAudio();
       await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
-      const player = createAudioPlayer(songObj.previewUrl);
-      playerRef.current = player;
-      setTrimPlaying(true);
-      setPlayheadSec(targetStart);
+      if (sessionNonceRef.current !== myNonce) return;
+
+      const player = createAudioPlayer(resolveMediaUrl(songObj.previewUrl));
+      if (sessionNonceRef.current !== myNonce) {
+        try {
+          player.pause();
+          player.remove();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      activePlayersRef.current.add(player);
       if (targetStart > 0 && typeof player.seekTo === 'function') {
         player.seekTo(targetStart);
       }
       player.play();
 
-      const endAt = Math.min(30, targetStart + targetClip);
       loopTimerRef.current = setInterval(() => {
-        if (!playerRef.current) return;
-        const cur = Number(playerRef.current.currentTime || 0);
+        if (sessionNonceRef.current !== myNonce) return;
+        const realDur = Number(player.duration || 0);
+        const effectiveTotal = realDur > 2 ? Math.round(realDur) : trackTotalSec;
+        if (realDur > 2 && Math.abs(effectiveTotal - trackTotalSec) >= 2) {
+          setTrackTotalSec(effectiveTotal);
+        }
+        const endAt = Math.min(effectiveTotal, targetStart + targetClip);
+        const cur = Number(player.currentTime || 0);
         setPlayheadSec(cur);
-        if (cur >= endAt || cur >= 29.6) {
-          if (typeof playerRef.current.seekTo === 'function') {
-            playerRef.current.seekTo(targetStart);
+        if (cur >= endAt || (effectiveTotal > 1 && cur >= effectiveTotal - 0.35)) {
+          if (typeof player.seekTo === 'function') {
+            player.seekTo(targetStart);
           }
-          playerRef.current.play();
+          player.play();
           setPlayheadSec(targetStart);
         }
-      }, 200);
+      }, 180);
     } catch {
-      setTrimPlaying(false);
+      if (sessionNonceRef.current === myNonce) {
+        setTrimPlaying(false);
+      }
+    }
+  }
+
+  async function pickFullSongFromPhone() {
+    try {
+      stopAudio();
+      const res = await DocumentPicker.getDocumentAsync({
+        type: 'audio/*',
+        copyToCacheDirectory: true,
+      });
+      if (res.canceled || !res.assets?.[0]) return;
+      const asset = res.assets[0];
+      const uri =
+        asset.uri.startsWith('file://') || asset.uri.startsWith('content://')
+          ? asset.uri
+          : `file://${asset.uri}`;
+
+      setUploadingAudio(true);
+      const form = new FormData();
+      form.append('audio', {
+        uri,
+        name: asset.name || `song_${Date.now()}.mp3`,
+        type: asset.mimeType || 'audio/mpeg',
+      });
+
+      const uploaded = await apiFetch('/api/posts/audio', {
+        method: 'POST',
+        token,
+        body: form,
+        isFormData: true,
+      });
+
+      const cleanTitle = (asset.name || 'My Track').replace(/\.[^.]+$/, '');
+      const localSong = {
+        id: `local_${Date.now()}`,
+        title: cleanTitle,
+        artist: 'Full Device Track',
+        previewUrl: uploaded.audioUrl,
+        artwork: '',
+        durationSec: 180,
+        isPreviewOnly: false,
+      };
+      handleChooseSong(localSong);
+    } catch (err) {
+      Alert.alert('Audio Upload Error', err.message);
+    } finally {
+      setUploadingAudio(false);
     }
   }
 
   function handleChooseSong(song) {
     stopAudio();
+    const initialLen = song.durationSec || 30;
     if (!allowTrim) {
       onSelect({
         label: `${song.title} — ${song.artist}`,
@@ -201,22 +314,48 @@ export default function SongPickerModal({ visible, onClose, onSelect, allowTrim 
       return;
     }
     setEditingSong(song);
+    setTrackTotalSec(initialLen);
     setStartSec(0);
-    setClipSec(15);
+    setClipSec(Math.min(15, initialLen));
     setPlayheadSec(0);
     if (song.previewUrl) {
-      playTrimSegment(song, 0, 15);
+      playTrimSegment(song, 0, Math.min(15, initialLen));
     }
   }
 
-  function updateTrimWindow(nextStart, nextClip = clipSec) {
-    const maxStart = Math.max(0, 30 - nextClip);
-    const clampedStart = Math.max(0, Math.min(maxStart, nextStart));
+  function applyTrimWindow(nextStart, nextClip, shouldPlay = true) {
+    const maxClip = Math.min(60, Math.max(5, trackTotalSec));
+    const clampedClip = Math.max(5, Math.min(maxClip, Math.round(nextClip)));
+    const maxStart = Math.max(0, trackTotalSec - clampedClip);
+    const clampedStart = Math.max(0, Math.min(maxStart, Math.round(nextStart)));
+
+    setClipSec(clampedClip);
     setStartSec(clampedStart);
-    setClipSec(nextClip);
-    if (editingSong?.previewUrl) {
-      playTrimSegment(editingSong, clampedStart, nextClip);
+    if (shouldPlay && editingSong?.previewUrl) {
+      const now = Date.now();
+      if (now - scrubThrottleRef.current > 220) {
+        scrubThrottleRef.current = now;
+        playTrimSegment(editingSong, clampedStart, clampedClip);
+      }
     }
+  }
+
+  function handleWaveTouch(e, isFinal = false) {
+    const x = e?.nativeEvent?.locationX;
+    if (typeof x !== 'number' || waveWidthRef.current <= 0) return;
+    const ratio = Math.max(0, Math.min(1, x / waveWidthRef.current));
+    const maxStart = Math.max(0, trackTotalSec - clipSec);
+    const targetStart = Math.round(ratio * maxStart);
+    applyTrimWindow(targetStart, clipSec, isFinal);
+  }
+
+  function handleDurationTouch(e, isFinal = false) {
+    const x = e?.nativeEvent?.locationX;
+    if (typeof x !== 'number' || durWidthRef.current <= 0) return;
+    const ratio = Math.max(0, Math.min(1, x / durWidthRef.current));
+    const maxClip = Math.min(60, Math.max(5, trackTotalSec));
+    const targetClip = Math.round(5 + ratio * (maxClip - 5));
+    applyTrimWindow(startSec, targetClip, isFinal);
   }
 
   function confirmTrimmedSong() {
@@ -232,8 +371,21 @@ export default function SongPickerModal({ visible, onClose, onSelect, allowTrim 
     onClose();
   }
 
+  const maxStartWindow = Math.max(1, trackTotalSec - clipSec);
+  const startFraction = Math.min(1, startSec / maxStartWindow);
+  const maxAllowedClip = Math.min(60, Math.max(5, trackTotalSec));
+  const clipFraction = maxAllowedClip > 5 ? (clipSec - 5) / (maxAllowedClip - 5) : 1;
+
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      onRequestClose={() => {
+        stopAudio();
+        onClose();
+      }}
+    >
       <View style={styles.backdrop}>
         <View
           style={[
@@ -271,6 +423,19 @@ export default function SongPickerModal({ visible, onClose, onSelect, allowTrim 
                 )}
               </View>
 
+              {/* Upload Full MP3/Audio Song from Device */}
+              <TouchableOpacity
+                style={[styles.deviceSongBtn, { backgroundColor: theme.accentSoft, borderColor: theme.accent }]}
+                onPress={pickFullSongFromPhone}
+                disabled={uploadingAudio}
+              >
+                <Ionicons name="folder-open-outline" size={17} color={theme.accentText} />
+                <Text style={{ color: theme.accentText, fontSize: 13, fontWeight: '700', flex: 1 }}>
+                  {uploadingAudio ? 'Uploading full song...' : 'Pick Full Song from Phone (MP3 / Audio)'}
+                </Text>
+                <Ionicons name="chevron-forward" size={16} color={theme.accentText} />
+              </TouchableOpacity>
+
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
@@ -304,7 +469,7 @@ export default function SongPickerModal({ visible, onClose, onSelect, allowTrim 
                 <FlatList
                   data={results}
                   keyExtractor={(item) => item.id}
-                  style={{ maxHeight: 360 }}
+                  style={{ maxHeight: 330 }}
                   renderItem={({ item }) => (
                     <View style={[styles.songRow, { borderBottomColor: theme.border }]}>
                       {item.artwork ? (
@@ -328,7 +493,7 @@ export default function SongPickerModal({ visible, onClose, onSelect, allowTrim 
                         <TouchableOpacity onPress={() => toggleListPreview(item)} style={styles.playBtn}>
                           <Ionicons
                             name={playingId === item.id ? 'pause-circle' : 'play-circle-outline'}
-                            size={26}
+                            size={28}
                             color={theme.accent}
                           />
                         </TouchableOpacity>
@@ -348,7 +513,7 @@ export default function SongPickerModal({ visible, onClose, onSelect, allowTrim 
               )}
             </>
           ) : (
-            /* Step 2: Instagram-Style Song Part / Clip Trimmer */
+            /* Step 2: By-Hand Instagram-Style Scrubber + Custom Duration Slider */
             <View>
               <View style={styles.header}>
                 <TouchableOpacity
@@ -359,7 +524,7 @@ export default function SongPickerModal({ visible, onClose, onSelect, allowTrim 
                   style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
                 >
                   <Ionicons name="arrow-back" size={20} color={theme.ink} />
-                  <Text style={[styles.title, { color: theme.ink }]}>Select Song Part</Text>
+                  <Text style={[styles.title, { color: theme.ink }]}>Cut Song Part</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   onPress={() => {
@@ -385,10 +550,10 @@ export default function SongPickerModal({ visible, onClose, onSelect, allowTrim 
                     {editingSong.title}
                   </Text>
                   <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 2 }} numberOfLines={1}>
-                    {editingSong.artist}
+                    {editingSong.artist} • {editingSong.isPreviewOnly ? '30s online preview' : `Full ${formatSec(trackTotalSec)}`}
                   </Text>
                   <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700', marginTop: 4 }}>
-                    Selected part: {formatSec(startSec)} – {formatSec(Math.min(30, startSec + clipSec))} ({clipSec}s)
+                    {formatSec(startSec)} – {formatSec(Math.min(trackTotalSec, startSec + clipSec))} ({clipSec}s)
                   </Text>
                 </View>
                 {!!editingSong.previewUrl && (
@@ -406,78 +571,81 @@ export default function SongPickerModal({ visible, onClose, onSelect, allowTrim 
                 )}
               </View>
 
-              <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600', marginBottom: 8 }}>
-                Tap anywhere on the waveform to pick which part of the song plays:
-              </Text>
-
-              {/* Interactive 30-second Waveform Scrubber */}
-              <View style={[styles.waveWrap, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}>
-                {WAVE_HEIGHTS.map((h, secIdx) => {
-                  const inWindow = secIdx >= startSec && secIdx < startSec + clipSec;
-                  const isPlayhead = trimPlaying && Math.floor(playheadSec) === secIdx;
-                  return (
-                    <TouchableOpacity
-                      key={secIdx}
-                      onPress={() => updateTrimWindow(secIdx, clipSec)}
-                      style={styles.waveTapCol}
-                    >
-                      <View
-                        style={[
-                          styles.waveBar,
-                          {
-                            height: h,
-                            backgroundColor: isPlayhead
-                              ? '#F59E0B'
-                              : inWindow
-                              ? theme.accent
-                              : theme.border,
-                          },
-                        ]}
-                      />
-                    </TouchableOpacity>
-                  );
-                })}
+              <View style={styles.sliderLabelRow}>
+                <Text style={{ color: theme.inkSoft, fontSize: 12, fontWeight: '700' }}>
+                  Drag waveform to choose start part
+                </Text>
+                <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                  {formatSec(startSec)} / {formatSec(trackTotalSec)}
+                </Text>
               </View>
 
-              {/* Fine Nudge & Clip Length Controls */}
-              <View style={styles.trimControlsRow}>
-                <View style={{ flexDirection: 'row', gap: 6 }}>
-                  <TouchableOpacity
-                    style={[styles.nudgeBtn, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
-                    onPress={() => updateTrimWindow(startSec - 3, clipSec)}
-                  >
-                    <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>-3s</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.nudgeBtn, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
-                    onPress={() => updateTrimWindow(startSec + 3, clipSec)}
-                  >
-                    <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>+3s</Text>
-                  </TouchableOpacity>
-                </View>
+              {/* Draggable Waveform Timeline (By-Hand Scrubbing across entire track) */}
+              <View
+                style={[styles.waveWrap, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
+                onLayout={(ev) => {
+                  waveWidthRef.current = ev.nativeEvent.layout.width;
+                }}
+                onTouchStart={(e) => handleWaveTouch(e, false)}
+                onTouchMove={(e) => handleWaveTouch(e, false)}
+                onTouchEnd={(e) => handleWaveTouch(e, true)}
+              >
+                {WAVE_HEIGHTS.map((h, barIdx) => {
+                  const barSec = (barIdx / WAVE_HEIGHTS.length) * trackTotalSec;
+                  const inWindow = barSec >= startSec && barSec <= startSec + clipSec;
+                  const isHead =
+                    trimPlaying &&
+                    Math.abs(barSec - playheadSec) < trackTotalSec / WAVE_HEIGHTS.length;
+                  return (
+                    <View
+                      key={barIdx}
+                      pointerEvents="none"
+                      style={[
+                        styles.waveBar,
+                        {
+                          height: h,
+                          backgroundColor: isHead
+                            ? '#F59E0B'
+                            : inWindow
+                            ? theme.accent
+                            : theme.border,
+                        },
+                      ]}
+                    />
+                  );
+                })}
+                <View
+                  pointerEvents="none"
+                  style={[styles.waveThumb, { left: `${Math.round(startFraction * 92)}%`, backgroundColor: theme.ink }]}
+                />
+              </View>
 
-                <View style={{ flexDirection: 'row', gap: 6 }}>
-                  {[10, 15, 20, 30].map((len) => {
-                    const active = clipSec === len;
-                    return (
-                      <TouchableOpacity
-                        key={len}
-                        style={[
-                          styles.lenChip,
-                          {
-                            backgroundColor: active ? theme.accent : theme.surfaceMuted,
-                            borderColor: active ? theme.accent : theme.border,
-                          },
-                        ]}
-                        onPress={() => updateTrimWindow(startSec, len)}
-                      >
-                        <Text style={{ color: active ? '#fff' : theme.ink, fontSize: 12, fontWeight: '700' }}>
-                          {len}s
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
+              {/* Draggable Clip Duration Bar (By-Hand Duration Selection: 5s - 60s) */}
+              <View style={styles.sliderLabelRow}>
+                <Text style={{ color: theme.inkSoft, fontSize: 12, fontWeight: '700' }}>
+                  Drag to set clip duration
+                </Text>
+                <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '800' }}>
+                  {clipSec} sec
+                </Text>
+              </View>
+
+              <View
+                style={[styles.durSliderTrack, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
+                onLayout={(ev) => {
+                  durWidthRef.current = ev.nativeEvent.layout.width;
+                }}
+                onTouchStart={(e) => handleDurationTouch(e, false)}
+                onTouchMove={(e) => handleDurationTouch(e, false)}
+                onTouchEnd={(e) => handleDurationTouch(e, true)}
+              >
+                <View
+                  pointerEvents="none"
+                  style={[
+                    styles.durSliderFill,
+                    { width: `${Math.max(8, Math.round(clipFraction * 100))}%`, backgroundColor: theme.accent },
+                  ]}
+                />
               </View>
 
               <TouchableOpacity
@@ -486,7 +654,7 @@ export default function SongPickerModal({ visible, onClose, onSelect, allowTrim 
               >
                 <Ionicons name="checkmark-circle" size={19} color={theme.primaryText || '#fff'} />
                 <Text style={{ color: theme.primaryText || '#fff', fontSize: 15, fontWeight: '800' }}>
-                  Use This Song Part ({formatSec(startSec)} – {formatSec(Math.min(30, startSec + clipSec))})
+                  Use This Song Part ({formatSec(startSec)} – {formatSec(Math.min(trackTotalSec, startSec + clipSec))})
                 </Text>
               </TouchableOpacity>
             </View>
@@ -499,7 +667,7 @@ export default function SongPickerModal({ visible, onClose, onSelect, allowTrim 
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'flex-end' },
-  sheet: { borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 18, maxHeight: '85%' },
+  sheet: { borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 18, maxHeight: '88%' },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
   title: { fontSize: 18, fontWeight: '800' },
   searchBox: {
@@ -511,6 +679,16 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   searchInput: { flex: 1, paddingVertical: 10, paddingLeft: 8, fontSize: 14 },
+  deviceSongBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginBottom: 10,
+  },
   moodChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, borderWidth: 1 },
   songRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, borderBottomWidth: 1 },
   artwork: { width: 44, height: 44, borderRadius: 8 },
@@ -528,26 +706,40 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   trimArtwork: { width: 54, height: 54, borderRadius: 10 },
+  sliderLabelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
   waveWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    height: 62,
+    height: 64,
     paddingHorizontal: 10,
     borderRadius: 14,
     borderWidth: 1,
     marginBottom: 14,
+    position: 'relative',
   },
-  waveTapCol: { flex: 1, height: '100%', alignItems: 'center', justifyContent: 'center' },
   waveBar: { width: 4, borderRadius: 2 },
-  trimControlsRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 16,
+  waveThumb: {
+    position: 'absolute',
+    top: 6,
+    bottom: 6,
+    width: 3,
+    borderRadius: 2,
   },
-  nudgeBtn: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, borderWidth: 1 },
-  lenChip: { paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, borderWidth: 1 },
+  durSliderTrack: {
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 1,
+    overflow: 'hidden',
+    marginBottom: 18,
+    justifyContent: 'center',
+  },
+  durSliderFill: { height: '100%', borderRadius: 9 },
   usePartBtn: {
     flexDirection: 'row',
     alignItems: 'center',

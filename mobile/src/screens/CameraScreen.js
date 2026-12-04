@@ -9,6 +9,7 @@ import {
   Alert,
   Modal,
   Dimensions,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
@@ -22,6 +23,11 @@ import { useTheme } from '../context/ThemeContext';
 import FilteredPhoto, { FilterOverlay, PHOTO_FILTERS } from '../components/FilteredPhoto';
 import SongPickerModal from '../components/SongPickerModal';
 import Avatar from '../components/Avatar';
+import {
+  STORY_TEXT_COLORS,
+  STORY_TEXT_STYLES,
+  StoryTextBubble,
+} from '../components/StoryOverlayRenderer';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -39,6 +45,19 @@ function CapturedVideoPreview({ uri, style }) {
       nativeControls
     />
   );
+}
+
+function getPinchDistance(touches) {
+  const [a, b] = touches;
+  return Math.hypot((b.pageX || 0) - (a.pageX || 0), (b.pageY || 0) - (a.pageY || 0));
+}
+
+function getPinchMidpoint(touches) {
+  const [a, b] = touches;
+  return {
+    x: ((a.pageX || 0) + (b.pageX || 0)) / 2,
+    y: ((a.pageY || 0) + (b.pageY || 0)) / 2,
+  };
 }
 
 export default function CameraScreen({ navigation }) {
@@ -62,10 +81,29 @@ export default function CameraScreen({ navigation }) {
   const [selectedSong, setSelectedSong] = useState(null); // { label, previewUrl, startSec, durationSec }
   const [songModal, setSongModal] = useState(false);
 
-  // Story Resize & Position controls (make story media bigger/smaller + drag)
+  // Story by-hand Pinch-to-Zoom & Drag state (for photo/video)
   const [storyScale, setStoryScale] = useState(1);
   const [storyPos, setStoryPos] = useState({ x: 0, y: 0 });
-  const dragOriginRef = useRef({ touchX: 0, touchY: 0, baseX: 0, baseY: 0 });
+  const canvasGestureRef = useRef({
+    mode: 'none', // 'pan' | 'pinch'
+    startX: 0,
+    startY: 0,
+    baseX: 0,
+    baseY: 0,
+    startDist: 0,
+    baseScale: 1,
+    targetId: null,
+  });
+
+  // Instagram-style Story Text Overlays (draggable + pinch-resizable by hand!)
+  const [textOverlays, setTextOverlays] = useState([]);
+  const [selectedTextId, setSelectedTextId] = useState(null);
+  const [textModalOpen, setTextModalOpen] = useState(false);
+  const [editingTextId, setEditingTextId] = useState(null);
+  const [draftText, setDraftText] = useState('');
+  const [draftStyleId, setDraftStyleId] = useState('classic');
+  const [draftColor, setDraftColor] = useState('#FFFFFF');
+  const stickerTouchRef = useRef({ id: null, startX: 0, startY: 0, baseX: 0, baseY: 0, moved: false });
 
   // Story Audience Sheet (Public Story vs Close Friends / Private Story)
   const [storyAudienceModal, setStoryAudienceModal] = useState(false);
@@ -92,6 +130,8 @@ export default function CameraScreen({ navigation }) {
     setSelectedSong(null);
     setStoryScale(1);
     setStoryPos({ x: 0, y: 0 });
+    setTextOverlays([]);
+    setSelectedTextId(null);
   }
 
   async function handleShutterPress() {
@@ -105,6 +145,8 @@ export default function CameraScreen({ navigation }) {
         if (photo) {
           setStoryScale(1);
           setStoryPos({ x: 0, y: 0 });
+          setTextOverlays([]);
+          setSelectedTextId(null);
           setMediaAssets([{ ...photo, type: 'image' }]);
         }
       } catch (err) {
@@ -136,6 +178,8 @@ export default function CameraScreen({ navigation }) {
       if (video?.uri) {
         setStoryScale(1);
         setStoryPos({ x: 0, y: 0 });
+        setTextOverlays([]);
+        setSelectedTextId(null);
         setMediaAssets([{ uri: video.uri, type: 'video', mimeType: 'video/mp4' }]);
       }
     } catch (err) {
@@ -170,6 +214,8 @@ export default function CameraScreen({ navigation }) {
       } else {
         setStoryScale(1);
         setStoryPos({ x: 0, y: 0 });
+        setTextOverlays([]);
+        setSelectedTextId(null);
         setMediaAssets(allowMulti ? normalized : [normalized[0]]);
       }
     }
@@ -193,13 +239,22 @@ export default function CameraScreen({ navigation }) {
     }
     try {
       setPosting(true);
-      const isVid = primaryAsset.type === 'video';
       const transformJson = JSON.stringify({
         scale: Number(storyScale.toFixed(2)),
         x: Math.round(storyPos.x),
         y: Math.round(storyPos.y),
+        textOverlays: textOverlays.map((t) => ({
+          id: t.id,
+          text: t.text,
+          styleId: t.styleId,
+          color: t.color,
+          x: Math.round(t.x),
+          y: Math.round(t.y),
+          scale: Number((t.scale || 1).toFixed(2)),
+        })),
       });
 
+      const isVid = primaryAsset.type === 'video';
       let body;
       let isFormData = false;
       if (!isVid && primaryAsset.base64) {
@@ -298,24 +353,230 @@ export default function CameraScreen({ navigation }) {
     }
   }
 
+  // By-hand 1-finger drag + 2-finger pinch-to-zoom on Story Canvas (media or selected text sticker)
   function handleCanvasTouchStart(e) {
-    const t = e.nativeEvent.touches?.[0] || e.nativeEvent;
-    dragOriginRef.current = {
-      touchX: t.pageX ?? 0,
-      touchY: t.pageY ?? 0,
-      baseX: storyPos.x,
-      baseY: storyPos.y,
-    };
+    const touches = e.nativeEvent.touches || [];
+    if (touches.length >= 2) {
+      const dist = getPinchDistance(touches);
+      const mid = getPinchMidpoint(touches);
+      if (selectedTextId) {
+        const activeOverlay = textOverlays.find((o) => o.id === selectedTextId);
+        if (activeOverlay) {
+          canvasGestureRef.current = {
+            mode: 'pinch',
+            targetId: selectedTextId,
+            startDist: Math.max(10, dist),
+            baseScale: activeOverlay.scale || 1,
+            startX: mid.x,
+            startY: mid.y,
+            baseX: activeOverlay.x,
+            baseY: activeOverlay.y,
+          };
+          return;
+        }
+      }
+      canvasGestureRef.current = {
+        mode: 'pinch',
+        targetId: null,
+        startDist: Math.max(10, dist),
+        baseScale: storyScale,
+        startX: mid.x,
+        startY: mid.y,
+        baseX: storyPos.x,
+        baseY: storyPos.y,
+      };
+      return;
+    }
+
+    if (touches.length === 1) {
+      setSelectedTextId(null);
+      canvasGestureRef.current = {
+        mode: 'pan',
+        targetId: null,
+        startX: touches[0].pageX ?? 0,
+        startY: touches[0].pageY ?? 0,
+        baseX: storyPos.x,
+        baseY: storyPos.y,
+        startDist: 0,
+        baseScale: storyScale,
+      };
+    }
   }
 
   function handleCanvasTouchMove(e) {
-    const t = e.nativeEvent.touches?.[0] || e.nativeEvent;
-    const dx = (t.pageX ?? dragOriginRef.current.touchX) - dragOriginRef.current.touchX;
-    const dy = (t.pageY ?? dragOriginRef.current.touchY) - dragOriginRef.current.touchY;
-    setStoryPos({
-      x: Math.max(-120, Math.min(120, dragOriginRef.current.baseX + dx)),
-      y: Math.max(-140, Math.min(140, dragOriginRef.current.baseY + dy)),
-    });
+    const touches = e.nativeEvent.touches || [];
+    const g = canvasGestureRef.current;
+
+    if (touches.length >= 2) {
+      const dist = getPinchDistance(touches);
+      const mid = getPinchMidpoint(touches);
+      if (g.mode !== 'pinch') {
+        const activeOverlay = selectedTextId
+          ? textOverlays.find((o) => o.id === selectedTextId)
+          : null;
+        canvasGestureRef.current = {
+          mode: 'pinch',
+          targetId: activeOverlay ? activeOverlay.id : null,
+          startDist: Math.max(10, dist),
+          baseScale: activeOverlay ? activeOverlay.scale || 1 : storyScale,
+          startX: mid.x,
+          startY: mid.y,
+          baseX: activeOverlay ? activeOverlay.x : storyPos.x,
+          baseY: activeOverlay ? activeOverlay.y : storyPos.y,
+        };
+        return;
+      }
+
+      const nextScale = Math.max(0.4, Math.min(3.2, g.baseScale * (dist / g.startDist)));
+      const dx = mid.x - g.startX;
+      const dy = mid.y - g.startY;
+      if (g.targetId) {
+        setTextOverlays((prev) =>
+          prev.map((o) =>
+            o.id === g.targetId
+              ? {
+                  ...o,
+                  scale: nextScale,
+                  x: Math.max(-135, Math.min(135, g.baseX + dx)),
+                  y: Math.max(-175, Math.min(175, g.baseY + dy)),
+                }
+              : o
+          )
+        );
+      } else {
+        setStoryScale(nextScale);
+        setStoryPos({
+          x: Math.max(-140, Math.min(140, g.baseX + dx)),
+          y: Math.max(-165, Math.min(165, g.baseY + dy)),
+        });
+      }
+      return;
+    }
+
+    if (touches.length === 1 && g.mode === 'pan') {
+      const dx = (touches[0].pageX ?? g.startX) - g.startX;
+      const dy = (touches[0].pageY ?? g.startY) - g.startY;
+      setStoryPos({
+        x: Math.max(-140, Math.min(140, g.baseX + dx)),
+        y: Math.max(-165, Math.min(165, g.baseY + dy)),
+      });
+    }
+  }
+
+  function handleCanvasTouchEnd() {
+    canvasGestureRef.current.mode = 'none';
+  }
+
+  // Per-sticker 1-finger drag + tap-to-select/edit
+  function onStickerTouchStart(e, overlay) {
+    e.stopPropagation();
+    const touches = e.nativeEvent.touches || [];
+    setSelectedTextId(overlay.id);
+    if (touches.length >= 2) {
+      handleCanvasTouchStart(e);
+      return;
+    }
+    stickerTouchRef.current = {
+      id: overlay.id,
+      startX: touches[0]?.pageX ?? 0,
+      startY: touches[0]?.pageY ?? 0,
+      baseX: overlay.x,
+      baseY: overlay.y,
+      moved: false,
+    };
+  }
+
+  function onStickerTouchMove(e) {
+    e.stopPropagation();
+    const touches = e.nativeEvent.touches || [];
+    if (touches.length >= 2) {
+      handleCanvasTouchMove(e);
+      return;
+    }
+    const st = stickerTouchRef.current;
+    if (!st.id || touches.length !== 1) return;
+    const dx = (touches[0].pageX ?? st.startX) - st.startX;
+    const dy = (touches[0].pageY ?? st.startY) - st.startY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+      st.moved = true;
+    }
+    setTextOverlays((prev) =>
+      prev.map((o) =>
+        o.id === st.id
+          ? {
+              ...o,
+              x: Math.max(-135, Math.min(135, st.baseX + dx)),
+              y: Math.max(-175, Math.min(175, st.baseY + dy)),
+            }
+          : o
+      )
+    );
+  }
+
+  function onStickerTouchEnd(e, overlay) {
+    e.stopPropagation();
+    if (!stickerTouchRef.current.moved && canvasGestureRef.current.mode !== 'pinch') {
+      // Quick tap selects sticker; tapping already-selected sticker opens edit modal
+      if (selectedTextId === overlay.id) {
+        openTextEditor(overlay);
+      } else {
+        setSelectedTextId(overlay.id);
+      }
+    }
+    canvasGestureRef.current.mode = 'none';
+  }
+
+  function openTextEditor(existing = null) {
+    if (existing) {
+      setEditingTextId(existing.id);
+      setDraftText(existing.text);
+      setDraftStyleId(existing.styleId || 'classic');
+      setDraftColor(existing.color || '#FFFFFF');
+    } else {
+      setEditingTextId(null);
+      setDraftText('');
+      setDraftStyleId('classic');
+      setDraftColor('#FFFFFF');
+    }
+    setTextModalOpen(true);
+  }
+
+  function saveTextOverlay() {
+    const clean = draftText.trim();
+    if (!clean) {
+      if (editingTextId) {
+        setTextOverlays((prev) => prev.filter((o) => o.id !== editingTextId));
+      }
+      setTextModalOpen(false);
+      return;
+    }
+
+    if (editingTextId) {
+      setTextOverlays((prev) =>
+        prev.map((o) =>
+          o.id === editingTextId
+            ? { ...o, text: clean, styleId: draftStyleId, color: draftColor }
+            : o
+        )
+      );
+      setSelectedTextId(editingTextId);
+    } else {
+      const newId = `txt_${Date.now()}`;
+      setTextOverlays((prev) => [
+        ...prev,
+        {
+          id: newId,
+          text: clean,
+          styleId: draftStyleId,
+          color: draftColor,
+          x: 0,
+          y: 0,
+          scale: 1,
+        },
+      ]);
+      setSelectedTextId(newId);
+    }
+    setTextModalOpen(false);
   }
 
   if (hasMedia) {
@@ -349,95 +610,112 @@ export default function CameraScreen({ navigation }) {
             })}
           </View>
 
-          <View style={{ width: 34 }} />
+          {isStory ? (
+            <TouchableOpacity
+              onPress={() => openTextEditor(null)}
+              style={[styles.aaBtn, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
+            >
+              <Text style={{ color: theme.ink, fontWeight: '900', fontSize: 14 }}>Aa</Text>
+            </TouchableOpacity>
+          ) : (
+            <View style={{ width: 38 }} />
+          )}
         </View>
 
         <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 34 }}>
           {isStory ? (
-            /* Story Studio Editor: Resize (Smaller/Larger) + Drag Position + Filters */
-            <>
+            /* Instagram Story Studio: 2-Finger Pinch & Drag Media + Draggable/Pinchable Text Stickers */
+            <View
+              style={styles.storyCanvas}
+              onTouchStart={handleCanvasTouchStart}
+              onTouchMove={handleCanvasTouchMove}
+              onTouchEnd={handleCanvasTouchEnd}
+            >
               <View
-                style={styles.storyCanvas}
-                onTouchStart={handleCanvasTouchStart}
-                onTouchMove={handleCanvasTouchMove}
+                pointerEvents="none"
+                style={[
+                  styles.storyMediaTransformWrap,
+                  {
+                    transform: [
+                      { translateX: storyPos.x },
+                      { translateY: storyPos.y },
+                      { scale: storyScale },
+                    ],
+                  },
+                ]}
               >
-                <View
-                  pointerEvents="none"
-                  style={[
-                    styles.storyMediaTransformWrap,
-                    {
-                      transform: [
-                        { translateX: storyPos.x },
-                        { translateY: storyPos.y },
-                        { scale: storyScale },
-                      ],
-                    },
-                  ]}
-                >
-                  {isVid ? (
-                    <CapturedVideoPreview uri={primaryAsset.uri} style={{ width: '100%', height: '100%' }} />
-                  ) : (
-                    <FilteredPhoto
-                      uri={primaryAsset.uri}
-                      filter={filter}
-                      style={{ width: '100%', height: '100%' }}
-                      resizeMode="contain"
-                    />
-                  )}
-                </View>
-
-                <View style={styles.storyHintPill} pointerEvents="none">
-                  <Ionicons name="move-outline" size={13} color="#fff" />
-                  <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>
-                    Drag to move • {Math.round(storyScale * 100)}%
-                  </Text>
-                </View>
+                {isVid ? (
+                  <CapturedVideoPreview uri={primaryAsset.uri} style={{ width: '100%', height: '100%' }} />
+                ) : (
+                  <FilteredPhoto
+                    uri={primaryAsset.uri}
+                    filter={filter}
+                    style={{ width: '100%', height: '100%' }}
+                    resizeMode="contain"
+                  />
+                )}
               </View>
 
-              {/* Story Size / Scale Controls (Bada / Chota) */}
-              <View style={[styles.resizeRow, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-                <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>Size:</Text>
-                <TouchableOpacity
-                  style={[styles.resizeBtn, { backgroundColor: theme.surfaceMuted }]}
-                  onPress={() => setStoryScale((s) => Math.max(0.55, +(s - 0.15).toFixed(2)))}
-                >
-                  <Ionicons name="remove" size={16} color={theme.ink} />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.resizeBtn, { backgroundColor: theme.surfaceMuted }]}
-                  onPress={() => setStoryScale((s) => Math.min(2.4, +(s + 0.15).toFixed(2)))}
-                >
-                  <Ionicons name="add" size={16} color={theme.ink} />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.resizeLabelBtn, { backgroundColor: theme.surfaceMuted }]}
-                  onPress={() => {
-                    setStoryScale(0.8);
-                    setStoryPos({ x: 0, y: 0 });
-                  }}
-                >
-                  <Text style={{ color: theme.inkSoft, fontSize: 11, fontWeight: '700' }}>Small</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.resizeLabelBtn, { backgroundColor: theme.surfaceMuted }]}
-                  onPress={() => {
-                    setStoryScale(1);
-                    setStoryPos({ x: 0, y: 0 });
-                  }}
-                >
-                  <Text style={{ color: theme.inkSoft, fontSize: 11, fontWeight: '700' }}>Reset</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.resizeLabelBtn, { backgroundColor: theme.surfaceMuted }]}
-                  onPress={() => {
-                    setStoryScale(1.45);
-                    setStoryPos({ x: 0, y: 0 });
-                  }}
-                >
-                  <Text style={{ color: theme.inkSoft, fontSize: 11, fontWeight: '700' }}>Full</Text>
-                </TouchableOpacity>
+              {/* Draggable & 2-Finger Pinchable Text Stickers */}
+              {textOverlays.map((ov) => {
+                const isSel = selectedTextId === ov.id;
+                return (
+                  <View
+                    key={ov.id}
+                    onTouchStart={(e) => onStickerTouchStart(e, ov)}
+                    onTouchMove={onStickerTouchMove}
+                    onTouchEnd={(e) => onStickerTouchEnd(e, ov)}
+                    style={[
+                      styles.stickerSlot,
+                      isSel && styles.stickerSelectedRing,
+                      {
+                        transform: [
+                          { translateX: ov.x },
+                          { translateY: ov.y },
+                          { scale: ov.scale || 1 },
+                        ],
+                      },
+                    ]}
+                  >
+                    <StoryTextBubble overlay={ov} />
+                  </View>
+                );
+              })}
+
+              {/* Quick Edit / Delete pill for currently selected text sticker */}
+              {selectedTextId && (
+                <View style={styles.selectedTextBar}>
+                  <TouchableOpacity
+                    style={styles.selToolBtn}
+                    onPress={() => {
+                      const found = textOverlays.find((o) => o.id === selectedTextId);
+                      if (found) openTextEditor(found);
+                    }}
+                  >
+                    <Ionicons name="create-outline" size={14} color="#fff" />
+                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>Edit Text</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.selToolBtn, { backgroundColor: '#DC2626' }]}
+                    onPress={() => {
+                      setTextOverlays((prev) => prev.filter((o) => o.id !== selectedTextId));
+                      setSelectedTextId(null);
+                    }}
+                  >
+                    <Ionicons name="trash-outline" size={14} color="#fff" />
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              <View style={styles.storyHintPill} pointerEvents="none">
+                <Ionicons name="hand-left-outline" size={13} color="#fff" />
+                <Text style={{ color: '#fff', fontSize: 11, fontWeight: '600' }}>
+                  {selectedTextId
+                    ? 'Pinch with 2 fingers to resize text • Drag to move'
+                    : 'Pinch 2 fingers to zoom • Drag to move • Aa for text'}
+                </Text>
               </View>
-            </>
+            </View>
           ) : (
             /* Multi-Media Post Carousel Preview */
             <View style={{ marginBottom: 12 }}>
@@ -502,13 +780,13 @@ export default function CameraScreen({ navigation }) {
 
           <TextInput
             style={[styles.input, { backgroundColor: theme.surface, color: theme.ink, borderColor: theme.border }]}
-            placeholder={isStory ? 'Add story text / caption...' : 'Write a caption for your post...'}
+            placeholder={isStory ? 'Optional story caption...' : 'Write a caption for your post...'}
             placeholderTextColor={theme.placeholder}
             value={caption}
             onChangeText={setCaption}
           />
 
-          {/* Music Selector + Segment Trimmer */}
+          {/* Music Selector + By-Hand Part Scrubber */}
           <TouchableOpacity
             style={[styles.songBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
             onPress={() => setSongModal(true)}
@@ -527,7 +805,7 @@ export default function CameraScreen({ navigation }) {
               </Text>
               {selectedSong && (
                 <Text style={{ color: theme.accentText, fontSize: 11, fontWeight: '600', marginTop: 2 }}>
-                  Clip: {selectedSong.startSec || 0}s – {(selectedSong.startSec || 0) + (selectedSong.durationSec || 15)}s (tap to edit part)
+                  Clip: {selectedSong.startSec || 0}s – {(selectedSong.startSec || 0) + (selectedSong.durationSec || 15)}s (tap to change)
                 </Text>
               )}
             </View>
@@ -573,6 +851,90 @@ export default function CameraScreen({ navigation }) {
           onClose={() => setSongModal(false)}
           onSelect={setSelectedSong}
         />
+
+        {/* Instagram-Style Text Overlay Editor Modal */}
+        <Modal
+          visible={textModalOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setTextModalOpen(false)}
+        >
+          <KeyboardAvoidingView style={styles.textEditorBackdrop} behavior="padding">
+            <SafeAreaView style={{ flex: 1, justifyContent: 'space-between', padding: 16 }}>
+              <View style={styles.textEditorTopRow}>
+                <TouchableOpacity onPress={() => setTextModalOpen(false)} style={{ padding: 8 }}>
+                  <Text style={{ color: '#fff', fontSize: 15, fontWeight: '600' }}>Cancel</Text>
+                </TouchableOpacity>
+
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                  {STORY_TEXT_STYLES.map((st) => {
+                    const active = draftStyleId === st.id;
+                    return (
+                      <TouchableOpacity
+                        key={st.id}
+                        onPress={() => setDraftStyleId(st.id)}
+                        style={[
+                          styles.textStyleChip,
+                          active && { backgroundColor: '#fff' },
+                        ]}
+                      >
+                        <Text style={{ color: active ? '#111' : '#fff', fontSize: 12, fontWeight: '800' }}>
+                          {st.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+
+                <TouchableOpacity onPress={saveTextOverlay} style={styles.textDoneBtn}>
+                  <Text style={{ color: '#111', fontWeight: '800', fontSize: 14 }}>Done</Text>
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.textEditorCenter}>
+                <TextInput
+                  autoFocus
+                  multiline
+                  style={[
+                    styles.textEditorInput,
+                    {
+                      color: draftColor,
+                      fontWeight:
+                        STORY_TEXT_STYLES.find((s) => s.id === draftStyleId)?.fontWeight || '700',
+                      fontFamily:
+                        STORY_TEXT_STYLES.find((s) => s.id === draftStyleId)?.fontFamily,
+                    },
+                  ]}
+                  placeholder="Type something..."
+                  placeholderTextColor="rgba(255,255,255,0.45)"
+                  value={draftText}
+                  onChangeText={setDraftText}
+                />
+              </View>
+
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.colorSwatchesRow}
+              >
+                {STORY_TEXT_COLORS.map((c) => {
+                  const selected = draftColor === c;
+                  return (
+                    <TouchableOpacity
+                      key={c}
+                      onPress={() => setDraftColor(c)}
+                      style={[
+                        styles.colorDot,
+                        { backgroundColor: c },
+                        selected && styles.colorDotActive,
+                      ]}
+                    />
+                  );
+                })}
+              </ScrollView>
+            </SafeAreaView>
+          </KeyboardAvoidingView>
+        </Modal>
 
         {/* Public Story vs Close Friends / Private Story Modal */}
         <Modal visible={storyAudienceModal} transparent animationType="slide">
@@ -815,7 +1177,6 @@ export default function CameraScreen({ navigation }) {
           <View style={{ width: 48 }} />
         </View>
 
-        {/* Instagram-Style Upfront STORY vs POST Switcher */}
         <View style={styles.targetSwitchRow}>
           {[
             { id: 'post', label: 'POST' },
@@ -876,9 +1237,10 @@ const styles = StyleSheet.create({
   iconCircle: { padding: 6 },
   modeSwitchTop: { flexDirection: 'row', padding: 3, borderRadius: 18, borderWidth: 1 },
   modeSwitchChip: { paddingHorizontal: 14, paddingVertical: 5, borderRadius: 15 },
+  aaBtn: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 14, borderWidth: 1 },
   storyCanvas: {
     width: '100%',
-    height: 360,
+    height: 390,
     backgroundColor: '#09090B',
     borderRadius: 18,
     overflow: 'hidden',
@@ -887,6 +1249,34 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   storyMediaTransformWrap: { width: '100%', height: '100%' },
+  stickerSlot: {
+    position: 'absolute',
+    zIndex: 15,
+    padding: 4,
+  },
+  stickerSelectedRing: {
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: '#60A5FA',
+    borderRadius: 10,
+  },
+  selectedTextBar: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    zIndex: 25,
+    flexDirection: 'row',
+    gap: 6,
+  },
+  selToolBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(15,23,42,0.85)',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 14,
+  },
   storyHintPill: {
     position: 'absolute',
     bottom: 10,
@@ -894,25 +1284,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: 'rgba(0,0,0,0.58)',
-    paddingHorizontal: 10,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    paddingHorizontal: 12,
     paddingVertical: 5,
     borderRadius: 14,
   },
-  resizeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 6,
-    marginTop: 10,
-    marginBottom: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  resizeBtn: { width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  resizeLabelBtn: { paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8 },
   carouselSlide: { width: SCREEN_WIDTH - 28, position: 'relative' },
   capturedPreview: { width: '100%', height: 320, borderRadius: 16 },
   slideCountBadge: {
@@ -949,6 +1325,15 @@ const styles = StyleSheet.create({
   input: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, borderWidth: 1, marginBottom: 10, fontSize: 14 },
   songBtn: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, borderWidth: 1, marginBottom: 14 },
   primaryFullBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 15, borderRadius: 12 },
+  textEditorBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.85)' },
+  textEditorTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  textStyleChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.4)' },
+  textDoneBtn: { backgroundColor: '#fff', paddingHorizontal: 14, paddingVertical: 7, borderRadius: 16 },
+  textEditorCenter: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  textEditorInput: { fontSize: 28, textAlign: 'center', minWidth: 220, maxWidth: '90%' },
+  colorSwatchesRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },
+  colorDot: { width: 28, height: 28, borderRadius: 14, borderWidth: 2, borderColor: 'rgba(255,255,255,0.4)' },
+  colorDotActive: { borderColor: '#fff', transform: [{ scale: 1.2 }] },
   sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
   sheetCard: { borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 20 },
   sheetTitle: { fontSize: 18, fontWeight: '800', marginBottom: 14 },

@@ -10,7 +10,9 @@ import { ensureGroupMember } from './groups.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const postsDir = path.join(__dirname, '..', '..', 'uploads', 'personal');
+const audioDir = path.join(__dirname, '..', '..', 'uploads', 'audio');
 fs.mkdirSync(postsDir, { recursive: true });
+fs.mkdirSync(audioDir, { recursive: true });
 
 const uploadPersonal = multer({
   storage: multer.diskStorage({
@@ -21,6 +23,17 @@ const uploadPersonal = multer({
     },
   }),
   limits: { fileSize: 60 * 1024 * 1024 },
+});
+
+const uploadAudio = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, audioDir),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '') || '.mp3';
+      cb(null, `song_${Date.now()}_${Math.round(Math.random() * 1e6)}${ext}`);
+    },
+  }),
+  limits: { fileSize: 30 * 1024 * 1024 },
 });
 
 const router = express.Router();
@@ -179,8 +192,8 @@ router.post(
     const postType = req.body.postType === 'blog' ? 'blog' : 'photo';
     const song = (req.body.song || '').trim().slice(0, 80);
     const songPreviewUrl = (req.body.songPreviewUrl || '').trim().slice(0, 400);
-    const songStartSec = Math.max(0, Math.min(28, Number(req.body.songStartSec) || 0));
-    const songDurationSec = Math.max(5, Math.min(30, Number(req.body.songDurationSec) || 15));
+    const songStartSec = Math.max(0, Math.min(900, Number(req.body.songStartSec) || 0));
+    const songDurationSec = Math.max(5, Math.min(60, Number(req.body.songDurationSec) || 15));
 
     if (!imageUrl && !caption) {
       return res.status(400).json({ error: 'Please add a photo/video or write a caption' });
@@ -352,13 +365,13 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
   }
   const song = (req.body.song || '').trim().slice(0, 80);
   const songPreviewUrl = (req.body.songPreviewUrl || '').trim().slice(0, 400);
-  const songStartSec = Math.max(0, Math.min(28, Number(req.body.songStartSec) || 0));
-  const songDurationSec = Math.max(5, Math.min(30, Number(req.body.songDurationSec) || 15));
+  const songStartSec = Math.max(0, Math.min(900, Number(req.body.songStartSec) || 0));
+  const songDurationSec = Math.max(5, Math.min(60, Number(req.body.songDurationSec) || 15));
   const mediaTransform =
     typeof req.body.mediaTransform === 'string'
-      ? req.body.mediaTransform.slice(0, 300)
+      ? req.body.mediaTransform.slice(0, 2000)
       : req.body.mediaTransform
-      ? JSON.stringify(req.body.mediaTransform).slice(0, 300)
+      ? JSON.stringify(req.body.mediaTransform).slice(0, 2000)
       : '';
 
   const result = db
@@ -390,6 +403,15 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
 
   const story = db.prepare('SELECT * FROM stories WHERE id = ?').get(storyId);
   res.status(201).json({ story });
+});
+
+// Upload a full audio/song file from user's device for custom Story/Post music
+router.post('/audio', authenticateToken, uploadAudio.single('audio'), (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ error: 'Audio file is required' });
+  }
+  const audioUrl = `/uploads/audio/${req.file.filename}`;
+  res.status(201).json({ audioUrl, fileName: req.file.originalname || 'Track' });
 });
 
 // Record a story view (ignores self-views so owner view counts stay accurate)

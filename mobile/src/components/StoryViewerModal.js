@@ -22,6 +22,7 @@ import { apiFetch, resolveMediaUrl } from '../api';
 import { useAuth } from '../context/AuthContext';
 import Avatar from './Avatar';
 import FilteredPhoto from './FilteredPhoto';
+import { StoryTextBubble } from './StoryOverlayRenderer';
 
 const PHOTO_DURATION_MS = 5000;
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -383,26 +384,46 @@ export default function StoryViewerModal({
     return () => clearInterval(timer);
   }, [visible, current?.id, restartTick, isVideo, effectivePaused]);
 
-  // Background song playback seeking to user's selected startSec & durationSec
+  // Background song playback seeking to user's selected startSec & durationSec (pause before remove!)
   useEffect(() => {
     if (songLoopRef.current) {
       clearInterval(songLoopRef.current);
       songLoopRef.current = null;
     }
     if (playerRef.current) {
-      playerRef.current.remove();
+      try {
+        playerRef.current.pause();
+      } catch {
+        // ignore
+      }
+      try {
+        playerRef.current.remove();
+      } catch {
+        // ignore
+      }
       playerRef.current = null;
     }
     if (!visible || !current?.song_preview_url || isVideo) return undefined;
 
+    let cancelled = false;
     const startSec = Number(current.song_start_sec || 0);
     const clipSec = Number(current.song_duration_sec || 15);
-    const endAt = Math.min(30, startSec + clipSec);
+    const songUri = resolveMediaUrl(current.song_preview_url);
 
     (async () => {
       try {
         await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
-        const player = createAudioPlayer(current.song_preview_url);
+        if (cancelled) return;
+        const player = createAudioPlayer(songUri);
+        if (cancelled) {
+          try {
+            player.pause();
+            player.remove();
+          } catch {
+            // ignore
+          }
+          return;
+        }
         playerRef.current = player;
         player.muted = muted;
         if (startSec > 0 && typeof player.seekTo === 'function') {
@@ -411,9 +432,11 @@ export default function StoryViewerModal({
         if (!effectivePaused) player.play();
 
         songLoopRef.current = setInterval(() => {
-          if (!playerRef.current) return;
+          if (!playerRef.current || cancelled) return;
+          const totalDur = Number(playerRef.current.duration || 30);
+          const endAt = Math.min(totalDur > 1 ? totalDur : 30, startSec + clipSec);
           const cur = Number(playerRef.current.currentTime || 0);
-          if (cur >= endAt || cur >= 29.6) {
+          if (cur >= endAt || (totalDur > 1 && cur >= totalDur - 0.35)) {
             if (typeof playerRef.current.seekTo === 'function') {
               playerRef.current.seekTo(startSec);
             }
@@ -426,12 +449,22 @@ export default function StoryViewerModal({
     })();
 
     return () => {
+      cancelled = true;
       if (songLoopRef.current) {
         clearInterval(songLoopRef.current);
         songLoopRef.current = null;
       }
       if (playerRef.current) {
-        playerRef.current.remove();
+        try {
+          playerRef.current.pause();
+        } catch {
+          // ignore
+        }
+        try {
+          playerRef.current.remove();
+        } catch {
+          // ignore
+        }
         playerRef.current = null;
       }
     };
@@ -898,6 +931,26 @@ export default function StoryViewerModal({
                 />
               )}
             </View>
+
+            {/* Creator's Styled Text Overlays */}
+            {Array.isArray(tf?.textOverlays) &&
+              tf.textOverlays.map((ov, idx) => (
+                <View
+                  key={ov.id || idx}
+                  pointerEvents="none"
+                  style={{
+                    position: 'absolute',
+                    alignSelf: 'center',
+                    transform: [
+                      { translateX: Number(ov.x || 0) },
+                      { translateY: Number(ov.y || 0) },
+                      { scale: Number(ov.scale || 1) },
+                    ],
+                  }}
+                >
+                  <StoryTextBubble overlay={ov} />
+                </View>
+              ))}
 
             {/* Floating Public Story Comments Preview */}
             {currentComments.length > 0 && (

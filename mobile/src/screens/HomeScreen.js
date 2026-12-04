@@ -72,7 +72,16 @@ export default function HomeScreen({ navigation }) {
       loadFeed();
       return () => {
         if (playerRef.current) {
-          playerRef.current.remove();
+          try {
+            playerRef.current.pause();
+          } catch {
+            // ignore
+          }
+          try {
+            playerRef.current.remove();
+          } catch {
+            // ignore
+          }
           playerRef.current = null;
           setPlayingPostId(null);
         }
@@ -83,7 +92,16 @@ export default function HomeScreen({ navigation }) {
   useEffect(() => {
     return () => {
       if (playerRef.current) {
-        playerRef.current.remove();
+        try {
+          playerRef.current.pause();
+        } catch {
+          // ignore
+        }
+        try {
+          playerRef.current.remove();
+        } catch {
+          // ignore
+        }
         playerRef.current = null;
       }
     };
@@ -99,7 +117,16 @@ export default function HomeScreen({ navigation }) {
     if (!post.song_preview_url) return;
     if (playingPostId === post.id) {
       if (playerRef.current) {
-        playerRef.current.remove();
+        try {
+          playerRef.current.pause();
+        } catch {
+          // ignore
+        }
+        try {
+          playerRef.current.remove();
+        } catch {
+          // ignore
+        }
         playerRef.current = null;
       }
       setPlayingPostId(null);
@@ -107,11 +134,20 @@ export default function HomeScreen({ navigation }) {
     }
     try {
       if (playerRef.current) {
-        playerRef.current.remove();
+        try {
+          playerRef.current.pause();
+        } catch {
+          // ignore
+        }
+        try {
+          playerRef.current.remove();
+        } catch {
+          // ignore
+        }
         playerRef.current = null;
       }
       await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
-      const player = createAudioPlayer(post.song_preview_url);
+      const player = createAudioPlayer(resolveMediaUrl(post.song_preview_url));
       playerRef.current = player;
       setPlayingPostId(post.id);
       const startSec = Number(post.song_start_sec || 0);
