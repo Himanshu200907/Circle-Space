@@ -546,6 +546,11 @@ export default function DirectChatScreen({ route, navigation }) {
                     </TouchableOpacity>
                   ) : item.file_url ? (
                     <TouchableOpacity onPress={() => openUrl(resolveMediaUrl(item.file_url))} style={{ gap: 6 }}>
+                      {!!item.content && item.content !== item.file_name && (
+                        <Text style={{ color: isMe ? 'rgba(255,255,255,0.92)' : theme.accentText, fontSize: 12, fontWeight: '700' }}>
+                          {item.content}
+                        </Text>
+                      )}
                       {item.type === 'photo' || isImageFile(item.file_name || item.file_url) ? (
                         <Image
                           source={{ uri: resolveMediaUrl(item.file_url) }}

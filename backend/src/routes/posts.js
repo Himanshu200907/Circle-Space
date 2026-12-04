@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import db from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
-import { getDmRoomId } from './dm.js';
+import { getDmRoomId, areAcceptedFriends } from './dm.js';
+import { ensureGroupMember } from './groups.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const postsDir = path.join(__dirname, '..', '..', 'uploads', 'personal');
@@ -463,6 +464,87 @@ router.delete('/stories/:storyId/comments/:commentId', authenticateToken, (req, 
 
   db.prepare('DELETE FROM story_comments WHERE id = ?').run(commentId);
   res.json({ message: 'Comment deleted' });
+});
+
+// Forward / Share a story to a friend (DM) or group chat like Instagram
+router.post('/stories/:storyId/share', authenticateToken, (req, res) => {
+  const storyId = Number(req.params.storyId);
+  const { targetType, targetId, note = '' } = req.body;
+  const tid = Number(targetId);
+
+  if (!['dm', 'group'].includes(targetType) || !tid) {
+    return res.status(400).json({ error: 'Valid targetType (dm/group) and targetId are required' });
+  }
+
+  const story = db
+    .prepare(
+      `SELECT s.*, u.username AS owner_username, u.name AS owner_name
+       FROM stories s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.id = ?`
+    )
+    .get(storyId);
+  if (!story) return res.status(404).json({ error: 'Story not found' });
+
+  const cleanNote = String(note || '').trim().slice(0, 140);
+  const label = cleanNote
+    ? `Shared @${story.owner_username}'s story: ${cleanNote}`
+    : `Shared @${story.owner_username}'s story`;
+  const fileName = path.basename(story.image_url || '') || (story.media_type === 'video' ? 'story.mp4' : 'story.jpg');
+
+  if (targetType === 'dm') {
+    if (!areAcceptedFriends(req.user.id, tid) && tid !== req.user.id) {
+      return res.status(403).json({ error: 'You can only share stories with accepted friends' });
+    }
+    const msgType = story.media_type === 'video' ? 'file' : 'photo';
+    const result = db
+      .prepare(
+        'INSERT INTO direct_messages (sender_id, receiver_id, type, content, file_url, file_name) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+      .run(req.user.id, tid, msgType, label, story.image_url, fileName);
+
+    const savedMsg = db
+      .prepare(
+        `SELECT dm.*, u.name AS sender_name, u.avatar_color AS sender_color, u.avatar_url AS sender_avatar
+         FROM direct_messages dm
+         JOIN users u ON u.id = dm.sender_id
+         WHERE dm.id = ?`
+      )
+      .get(result.lastInsertRowid);
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(getDmRoomId(req.user.id, tid)).emit('receive_dm', savedMsg);
+    }
+    return res.status(201).json({ message: 'Story shared to DM!', dm: savedMsg });
+  }
+
+  if (!ensureGroupMember(tid, req.user.id)) {
+    return res.status(403).json({ error: 'Not a member of this group' });
+  }
+
+  const result = db
+    .prepare(
+      'INSERT INTO messages (group_id, sender_id, type, content, file_url, file_name) VALUES (?, ?, ?, ?, ?, ?)'
+    )
+    .run(tid, req.user.id, 'text', label, story.image_url, fileName);
+
+  const savedMsg = db
+    .prepare(
+      `SELECT m.*, u.name AS sender_name, u.username AS sender_username,
+              u.avatar_color AS sender_color, u.avatar_url AS sender_avatar,
+              u.subscription_tier AS sender_tier
+       FROM messages m
+       JOIN users u ON u.id = m.sender_id
+       WHERE m.id = ?`
+    )
+    .get(result.lastInsertRowid);
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(`group_${tid}`).emit('receive_message', savedMsg);
+  }
+  return res.status(201).json({ message: 'Story shared to group!', groupMessage: savedMsg });
 });
 
 export default router;
