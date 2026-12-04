@@ -16,6 +16,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import { VideoView, useVideoPlayer } from 'expo-video';
 import { apiFetch, resolveMediaUrl } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
@@ -29,6 +30,14 @@ import QRShareModal from '../components/QRShareModal';
 import SongPickerModal from '../components/SongPickerModal';
 
 const TILE_SIZE = (Dimensions.get('window').width - 40) / 3;
+
+function ProfileVideoPreview({ uri, style }) {
+  const player = useVideoPlayer(uri, (p) => {
+    p.loop = true;
+    p.play();
+  });
+  return <VideoView player={player} style={style} contentFit="contain" nativeControls />;
+}
 
 function formatJoined(dateStr) {
   if (!dateStr) return 'Recently';
@@ -215,14 +224,23 @@ export default function ProfileScreen() {
     }
   }
 
-  async function handleDeletePost(postId) {
-    try {
-      await apiFetch(`/api/posts/${postId}`, { method: 'DELETE', token });
-      setPreviewPost(null);
-      loadMyContent();
-    } catch (err) {
-      Alert.alert('Error', err.message);
-    }
+  function handleDeletePost(postId) {
+    Alert.alert('Delete Post', 'Delete this post permanently?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await apiFetch(`/api/posts/${postId}`, { method: 'DELETE', token });
+            setPreviewPost(null);
+            loadMyContent();
+          } catch (err) {
+            Alert.alert('Error', err.message);
+          }
+        },
+      },
+    ]);
   }
 
   async function handleChangePassword() {
@@ -411,13 +429,25 @@ export default function ProfileScreen() {
           ) : (
             <View style={styles.postsGrid}>
               {posts.map((p) => (
-                <TouchableOpacity key={p.id} onPress={() => setPreviewPost(p)} style={styles.postTile}>
+                <TouchableOpacity
+                  key={p.id}
+                  onPress={() => setPreviewPost(p)}
+                  onLongPress={() => handleDeletePost(p.id)}
+                  style={styles.postTile}
+                >
                   {p.image_url ? (
-                    <FilteredPhoto
-                      uri={resolveMediaUrl(p.image_url)}
-                      filter={p.filter || 'original'}
-                      style={styles.postImg}
-                    />
+                    <>
+                      <FilteredPhoto
+                        uri={resolveMediaUrl(p.image_url)}
+                        filter={p.filter || 'original'}
+                        style={styles.postImg}
+                      />
+                      {p.media_type === 'video' && (
+                        <View style={{ position: 'absolute', top: 6, right: 6, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 12, padding: 3 }}>
+                          <Ionicons name="videocam" size={14} color="#fff" />
+                        </View>
+                      )}
+                    </>
                   ) : (
                     <View style={[styles.blogMiniTile, { backgroundColor: theme.surfaceMuted }]}>
                       <Text style={{ color: theme.ink, fontSize: 11, fontWeight: '600' }} numberOfLines={4}>
@@ -833,12 +863,19 @@ export default function ProfileScreen() {
             {previewPost && (
               <>
                 {previewPost.image_url ? (
-                  <FilteredPhoto
-                    uri={resolveMediaUrl(previewPost.image_url)}
-                    filter={previewPost.filter || 'original'}
-                    style={{ width: '100%', height: '62%' }}
-                    resizeMode="contain"
-                  />
+                  previewPost.media_type === 'video' ? (
+                    <ProfileVideoPreview
+                      uri={resolveMediaUrl(previewPost.image_url)}
+                      style={{ width: '100%', height: '62%' }}
+                    />
+                  ) : (
+                    <FilteredPhoto
+                      uri={resolveMediaUrl(previewPost.image_url)}
+                      filter={previewPost.filter || 'original'}
+                      style={{ width: '100%', height: '62%' }}
+                      resizeMode="contain"
+                    />
+                  )
                 ) : null}
                 {!!previewPost.song && (
                   <Text style={{ color: '#FDE68A', fontSize: 13, marginTop: 10, fontWeight: '700' }}>
@@ -1062,6 +1099,7 @@ export default function ProfileScreen() {
           }
           visible={storyViewerOpen}
           onClose={() => setStoryViewerOpen(false)}
+          onDeleted={loadMyContent}
         />
 
         <QRShareModal

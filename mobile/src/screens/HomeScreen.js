@@ -7,11 +7,13 @@ import {
   FlatList,
   ScrollView,
   RefreshControl,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
+import { VideoView, useVideoPlayer } from 'expo-video';
 import { apiFetch, resolveMediaUrl } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
@@ -21,6 +23,13 @@ import Avatar from '../components/Avatar';
 import FilteredPhoto from '../components/FilteredPhoto';
 import StoryViewerModal from '../components/StoryViewerModal';
 import UserProfileModal from '../components/UserProfileModal';
+
+function FeedVideoCard({ uri, style }) {
+  const player = useVideoPlayer(uri, (p) => {
+    p.loop = true;
+  });
+  return <VideoView player={player} style={style} contentFit="cover" nativeControls />;
+}
 
 export default function HomeScreen({ navigation }) {
   const { user, token, pendingRequests } = useAuth();
@@ -120,6 +129,24 @@ export default function HomeScreen({ navigation }) {
     } catch {
       loadFeed();
     }
+  }
+
+  function confirmDeletePost(postId) {
+    Alert.alert('Delete Post', 'Are you sure you want to delete this post?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await apiFetch(`/api/posts/${postId}`, { method: 'DELETE', token });
+            setPosts((prev) => prev.filter((p) => p.id !== postId));
+          } catch (err) {
+            Alert.alert('Error', err.message);
+          }
+        },
+      },
+    ]);
   }
 
   const storiesHeader = (
@@ -234,7 +261,15 @@ export default function HomeScreen({ navigation }) {
                   <Text style={[styles.creatorName, { color: theme.ink }]}>{item.creator_name}</Text>
                   <Text style={{ color: theme.textMuted, fontSize: 11 }}>@{item.creator_username}</Text>
                 </View>
-                {item.user_id !== user?.id && (
+                {item.user_id === user?.id ? (
+                  <TouchableOpacity
+                    onPress={() => confirmDeletePost(item.id)}
+                    hitSlop={8}
+                    style={{ padding: 6 }}
+                  >
+                    <Ionicons name="trash-outline" size={18} color={theme.danger} />
+                  </TouchableOpacity>
+                ) : (
                   <View style={[styles.creatorBtn, { backgroundColor: theme.surfaceMuted }]}>
                     <Text style={{ color: theme.inkSoft, fontSize: 11, fontWeight: '700' }}>View</Text>
                   </View>
@@ -242,11 +277,15 @@ export default function HomeScreen({ navigation }) {
               </TouchableOpacity>
 
               {item.image_url ? (
-                <FilteredPhoto
-                  uri={resolveMediaUrl(item.image_url)}
-                  filter={item.filter || 'original'}
-                  style={styles.feedPhoto}
-                />
+                item.media_type === 'video' ? (
+                  <FeedVideoCard uri={resolveMediaUrl(item.image_url)} style={styles.feedPhoto} />
+                ) : (
+                  <FilteredPhoto
+                    uri={resolveMediaUrl(item.image_url)}
+                    filter={item.filter || 'original'}
+                    style={styles.feedPhoto}
+                  />
+                )
               ) : (
                 <View style={[styles.blogCardBody, { backgroundColor: theme.surfaceMuted }]}>
                   <Text style={[styles.blogText, { color: theme.ink }]}>{item.caption}</Text>
@@ -307,8 +346,11 @@ export default function HomeScreen({ navigation }) {
 
         <StoryViewerModal
           storyUser={activeStoryUser}
+          storyUsers={storyUsers}
+          onSelectUser={setActiveStoryUser}
           visible={Boolean(activeStoryUser)}
           onClose={() => setActiveStoryUser(null)}
+          onDeleted={loadFeed}
         />
 
         <UserProfileModal

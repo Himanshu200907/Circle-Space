@@ -182,6 +182,10 @@ export default function GroupDetailScreen({ route, navigation }) {
       }
     });
 
+    socket.on('delete_message', ({ messageId }) => {
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+    });
+
     return () => {
       socket.emit('leave_group', groupId);
       socket.disconnect();
@@ -507,14 +511,44 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
-  async function deletePhoto(photoId) {
-    try {
-      await apiFetch(`/api/groups/photos/${photoId}`, { method: 'DELETE', token });
-      setPreviewPhoto(null);
-      loadAll();
-    } catch (err) {
-      Alert.alert('Error', err.message);
-    }
+  function deletePhoto(photoId) {
+    Alert.alert('Delete Upload', 'Delete this photo from the group wall?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await apiFetch(`/api/groups/photos/${photoId}`, { method: 'DELETE', token });
+            setPreviewPhoto(null);
+            loadAll();
+          } catch (err) {
+            Alert.alert('Error', err.message);
+          }
+        },
+      },
+    ]);
+  }
+
+  function confirmDeleteMessage(messageId) {
+    Alert.alert('Delete Upload', 'Remove this uploaded file/message from chat?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await apiFetch(`/api/groups/${groupId}/messages/${messageId}`, {
+              method: 'DELETE',
+              token,
+            });
+            setMessages((prev) => prev.filter((m) => m.id !== messageId));
+          } catch (err) {
+            Alert.alert('Error', err.message);
+          }
+        },
+      },
+    ]);
   }
 
   function applyQuickTime(hoursFromNow, label) {
@@ -786,8 +820,12 @@ export default function GroupDetailScreen({ route, navigation }) {
             }
             renderItem={({ item }) => {
               const isMe = item.sender_id === user.id;
+              const canDelete = isMe || myRole === 'admin';
+              const isUpload = Boolean(item.file_url || item.type === 'voice');
               return (
-                <View
+                <TouchableOpacity
+                  activeOpacity={0.92}
+                  onLongPress={() => canDelete && confirmDeleteMessage(item.id)}
                   style={[
                     styles.msgBubble,
                     isMe
@@ -878,15 +916,26 @@ export default function GroupDetailScreen({ route, navigation }) {
                     </Text>
                   )}
 
-                  <Text
-                    style={[
-                      styles.msgTime,
-                      { color: isMe ? 'rgba(255,255,255,0.75)' : theme.textMuted },
-                    ]}
-                  >
-                    {formatTime(item.created_at)}
-                  </Text>
-                </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+                    {canDelete && isUpload && (
+                      <TouchableOpacity onPress={() => confirmDeleteMessage(item.id)} hitSlop={6}>
+                        <Ionicons
+                          name="trash-outline"
+                          size={13}
+                          color={isMe ? 'rgba(255,255,255,0.85)' : theme.danger}
+                        />
+                      </TouchableOpacity>
+                    )}
+                    <Text
+                      style={[
+                        styles.msgTime,
+                        { color: isMe ? 'rgba(255,255,255,0.75)' : theme.textMuted, marginTop: 0 },
+                      ]}
+                    >
+                      {formatTime(item.created_at)}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
               );
             }}
           />
@@ -1010,6 +1059,11 @@ export default function GroupDetailScreen({ route, navigation }) {
               <TouchableOpacity
                 style={[styles.photoTile, { backgroundColor: theme.surfaceMuted }]}
                 onPress={() => setPreviewPhoto(item)}
+                onLongPress={() => {
+                  if (item.uploaded_by === user.id || myRole === 'admin') {
+                    deletePhoto(item.id);
+                  }
+                }}
               >
                 <FilteredPhoto
                   uri={resolveMediaUrl(item.image_url)}
@@ -1342,10 +1396,11 @@ export default function GroupDetailScreen({ route, navigation }) {
                 })}
                 {(previewPhoto.uploaded_by === user.id || myRole === 'admin') && (
                   <TouchableOpacity
-                    style={[styles.reactChip, { backgroundColor: theme.danger }]}
+                    style={[styles.reactChip, { backgroundColor: theme.danger, flexDirection: 'row', alignItems: 'center', gap: 5 }]}
                     onPress={() => deletePhoto(previewPhoto.id)}
                   >
                     <Ionicons name="trash-outline" size={16} color="#fff" />
+                    <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>Delete</Text>
                   </TouchableOpacity>
                 )}
               </View>

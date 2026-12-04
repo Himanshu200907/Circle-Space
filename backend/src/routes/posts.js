@@ -18,10 +18,30 @@ const uploadPersonal = multer({
       cb(null, `post_${Date.now()}_${Math.round(Math.random() * 1e6)}${ext}`);
     },
   }),
-  limits: { fileSize: 15 * 1024 * 1024 },
+  limits: { fileSize: 60 * 1024 * 1024 },
 });
 
 const router = express.Router();
+
+function removeUploadedFile(mediaUrl) {
+  if (!mediaUrl || !mediaUrl.startsWith('/uploads/')) return;
+  const targetPath = path.join(__dirname, '..', '..', mediaUrl);
+  if (fs.existsSync(targetPath)) {
+    try {
+      fs.unlinkSync(targetPath);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+function detectMediaType(req) {
+  if (req.body?.mediaType === 'video') return 'video';
+  if (req.file?.mimetype?.startsWith('video/')) return 'video';
+  const name = req.file?.originalname || '';
+  if (/\.(mp4|mov|m4v|webm|3gp)$/i.test(name)) return 'video';
+  return 'image';
+}
 
 function saveImageFromReq(req, prefix) {
   if (req.file) {
@@ -83,9 +103,10 @@ router.get('/me', authenticateToken, (req, res) => {
   res.json({ posts, stories });
 });
 
-// Create a personal profile post (with optional song & audio preview URL)
+// Create a personal profile post (with optional video/photo, song & audio preview URL)
 router.post('/', authenticateToken, uploadPersonal.single('photo'), (req, res) => {
   const imageUrl = saveImageFromReq(req, 'post') || '';
+  const mediaType = imageUrl ? detectMediaType(req) : 'image';
   const caption = (req.body.caption || '').trim();
   const filter = (req.body.filter || 'original').trim();
   const postType = req.body.postType === 'blog' ? 'blog' : 'photo';
@@ -98,9 +119,9 @@ router.post('/', authenticateToken, uploadPersonal.single('photo'), (req, res) =
 
   const result = db
     .prepare(
-      'INSERT INTO personal_posts (user_id, image_url, caption, filter, post_type, song, song_preview_url) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO personal_posts (user_id, image_url, media_type, caption, filter, post_type, song, song_preview_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     )
-    .run(req.user.id, imageUrl, caption, filter, postType, song, songPreviewUrl);
+    .run(req.user.id, imageUrl, mediaType, caption, filter, postType, song, songPreviewUrl);
 
   const post = db.prepare('SELECT * FROM personal_posts WHERE id = ?').get(result.lastInsertRowid);
   res.status(201).json({ post });
@@ -130,7 +151,20 @@ router.delete('/:postId', authenticateToken, (req, res) => {
   if (post.user_id !== req.user.id) return res.status(403).json({ error: 'Not allowed' });
 
   db.prepare('DELETE FROM personal_posts WHERE id = ?').run(postId);
+  removeUploadedFile(post.image_url);
   res.json({ message: 'Post deleted' });
+});
+
+// Delete own story
+router.delete('/stories/:storyId', authenticateToken, (req, res) => {
+  const storyId = Number(req.params.storyId);
+  const story = db.prepare('SELECT * FROM stories WHERE id = ?').get(storyId);
+  if (!story) return res.status(404).json({ error: 'Story not found' });
+  if (story.user_id !== req.user.id) return res.status(403).json({ error: 'Not allowed' });
+
+  db.prepare('DELETE FROM stories WHERE id = ?').run(storyId);
+  removeUploadedFile(story.image_url);
+  res.json({ message: 'Story deleted' });
 });
 
 // List active stories (Public stories visible to friends, Close Friends stories visible ONLY to selected recipients!)
@@ -178,9 +212,10 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
     }
     const entry = byUser.get(row.user_id);
     if (row.is_private === 1) entry.hasPrivateStory = true;
-    entry.items.push({
+    entry.items.unshift({
       id: row.id,
       image_url: row.image_url,
+      media_type: row.media_type || 'image',
       caption: row.caption,
       filter: row.filter,
       is_private: row.is_private,
@@ -194,25 +229,37 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
   res.json({ storyUsers: Array.from(byUser.values()) });
 });
 
-// Post a story (Public or Close Friends / Private with selected friend IDs + optional song)
+// Post a story (Public or Close Friends / Private, supports Photo & Video + optional song)
 router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req, res) => {
   const imageUrl = saveImageFromReq(req, 'story');
   if (!imageUrl) {
-    return res.status(400).json({ error: 'Photo is required for story' });
+    return res.status(400).json({ error: 'Photo or video is required for story' });
   }
+  const mediaType = detectMediaType(req);
   const caption = (req.body.caption || '').trim();
   const filter = (req.body.filter || 'original').trim();
-  const isPrivate = req.body.isPrivate ? 1 : 0;
-  const recipientIds = Array.isArray(req.body.recipientIds) ? req.body.recipientIds.map(Number) : [];
+  const rawPriv = req.body.isPrivate;
+  const isPrivate = rawPriv === true || rawPriv === 'true' || rawPriv === '1' || rawPriv === 1 ? 1 : 0;
+  let recipientIds = [];
+  if (Array.isArray(req.body.recipientIds)) {
+    recipientIds = req.body.recipientIds.map(Number).filter(Boolean);
+  } else if (typeof req.body.recipientIds === 'string' && req.body.recipientIds.trim()) {
+    try {
+      const parsed = JSON.parse(req.body.recipientIds);
+      if (Array.isArray(parsed)) recipientIds = parsed.map(Number).filter(Boolean);
+    } catch {
+      recipientIds = req.body.recipientIds.split(',').map(Number).filter(Boolean);
+    }
+  }
   const song = (req.body.song || '').trim().slice(0, 80);
   const songPreviewUrl = (req.body.songPreviewUrl || '').trim().slice(0, 400);
 
   const result = db
     .prepare(
-      `INSERT INTO stories (user_id, image_url, caption, filter, is_private, song, song_preview_url, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', '+24 hours'))`
+      `INSERT INTO stories (user_id, image_url, media_type, caption, filter, is_private, song, song_preview_url, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+24 hours'))`
     )
-    .run(req.user.id, imageUrl, caption, filter, isPrivate, song, songPreviewUrl);
+    .run(req.user.id, imageUrl, mediaType, caption, filter, isPrivate, song, songPreviewUrl);
 
   const storyId = result.lastInsertRowid;
   if (isPrivate && recipientIds.length > 0) {

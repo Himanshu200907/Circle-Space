@@ -231,6 +231,8 @@ const migrations = [
   "ALTER TABLE direct_messages ADD COLUMN location_lat REAL",
   "ALTER TABLE direct_messages ADD COLUMN location_lng REAL",
   "ALTER TABLE direct_messages ADD COLUMN location_label TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE stories ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image'",
+  "ALTER TABLE personal_posts ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image'",
 ];
 
 for (const sql of migrations) {

@@ -11,8 +11,9 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
-import { CameraView, useCameraPermissions } from 'expo-camera';
+import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
+import { VideoView, useVideoPlayer } from 'expo-video';
 import { Ionicons } from '@expo/vector-icons';
 import { apiFetch } from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -21,15 +22,26 @@ import FilteredPhoto, { FilterOverlay, PHOTO_FILTERS } from '../components/Filte
 import SongPickerModal from '../components/SongPickerModal';
 import Avatar from '../components/Avatar';
 
+function CapturedVideoPreview({ uri, style }) {
+  const player = useVideoPlayer(uri, (p) => {
+    p.loop = true;
+    p.play();
+  });
+  return <VideoView player={player} style={style} contentFit="cover" nativeControls />;
+}
+
 export default function CameraScreen({ navigation }) {
   const { token } = useAuth();
   const { theme } = useTheme();
   const isFocused = useIsFocused();
   const [permission, requestPermission] = useCameraPermissions();
+  const [micPermission, requestMicPermission] = useMicrophonePermissions();
   const cameraRef = useRef(null);
 
   const [facing, setFacing] = useState('back');
   const [flash, setFlash] = useState('off');
+  const [captureMode, setCaptureMode] = useState('picture'); // 'picture' | 'video'
+  const [recording, setRecording] = useState(false);
   const [filter, setFilter] = useState('retro');
   const [captured, setCaptured] = useState(null);
   const [caption, setCaption] = useState('');
@@ -53,34 +65,70 @@ export default function CameraScreen({ navigation }) {
 
   const activeFilterObj = PHOTO_FILTERS.find((f) => f.id === filter) || PHOTO_FILTERS[0];
 
-  async function takePicture() {
+  async function handleShutterPress() {
     if (!cameraRef.current) return;
+    if (captureMode === 'picture') {
+      try {
+        const photo = await cameraRef.current.takePictureAsync({
+          quality: 0.72,
+          base64: true,
+        });
+        if (photo) {
+          setCaptured({ ...photo, type: 'image' });
+        }
+      } catch (err) {
+        Alert.alert('Camera Error', err.message);
+      }
+      return;
+    }
+
+    // Video mode toggle start/stop
+    if (recording) {
+      try {
+        cameraRef.current.stopRecording();
+      } catch {
+        setRecording(false);
+      }
+      return;
+    }
+
+    if (!micPermission?.granted) {
+      const micRes = await requestMicPermission();
+      if (!micRes.granted) {
+        Alert.alert('Microphone Needed', 'Allow microphone access to record video stories.');
+        return;
+      }
+    }
+
     try {
-      const photo = await cameraRef.current.takePictureAsync({
-        quality: 0.72,
-        base64: true,
-      });
-      if (photo) {
-        setCaptured(photo);
+      setRecording(true);
+      const video = await cameraRef.current.recordAsync({ maxDuration: 30 });
+      if (video?.uri) {
+        setCaptured({ uri: video.uri, type: 'video', mimeType: 'video/mp4' });
       }
     } catch (err) {
-      Alert.alert('Camera Error', err.message);
+      Alert.alert('Video Error', err.message);
+    } finally {
+      setRecording(false);
     }
   }
 
   async function pickFromGallery() {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert('Permission needed', 'Allow photo library access.');
+      Alert.alert('Permission needed', 'Allow photo & video library access.');
       return;
     }
     const res = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
+      mediaTypes: ['images', 'videos'],
       quality: 0.72,
+      videoMaxDuration: 60,
       base64: true,
     });
     if (!res.canceled && res.assets?.[0]) {
-      setCaptured(res.assets[0]);
+      const asset = res.assets[0];
+      const isVid = asset.type === 'video' || asset.mimeType?.startsWith('video/');
+      setCaptured({ ...asset, type: isVid ? 'video' : 'image' });
     }
   }
 
@@ -90,26 +138,62 @@ export default function CameraScreen({ navigation }) {
     );
   }
 
+  function buildMediaPayload(extraFields) {
+    const isVid = captured?.type === 'video';
+    if (!isVid && captured?.base64) {
+      return {
+        isFormData: false,
+        body: {
+          base64: captured.base64,
+          mediaType: 'image',
+          caption,
+          filter,
+          song: selectedSong?.label || '',
+          songPreviewUrl: selectedSong?.previewUrl || '',
+          ...extraFields,
+        },
+      };
+    }
+
+    let uri = captured?.uri || '';
+    if (uri && !uri.startsWith('file://') && !uri.startsWith('content://')) {
+      uri = `file://${uri}`;
+    }
+    const form = new FormData();
+    form.append('photo', {
+      uri,
+      name: isVid ? `story_${Date.now()}.mp4` : `photo_${Date.now()}.jpg`,
+      type: captured?.mimeType || (isVid ? 'video/mp4' : 'image/jpeg'),
+    });
+    form.append('mediaType', isVid ? 'video' : 'image');
+    form.append('caption', caption);
+    form.append('filter', filter);
+    form.append('song', selectedSong?.label || '');
+    form.append('songPreviewUrl', selectedSong?.previewUrl || '');
+    for (const [k, v] of Object.entries(extraFields)) {
+      if (v === undefined || v === null) continue;
+      form.append(k, Array.isArray(v) ? JSON.stringify(v) : String(v));
+    }
+    return { isFormData: true, body: form };
+  }
+
   async function submitStory(isPrivate) {
-    if (!captured?.base64) return;
+    if (!captured?.uri && !captured?.base64) return;
     if (isPrivate && selectedFriends.length === 0) {
       Alert.alert('Select Friends', 'Choose at least 1 friend for your Close Friends story.');
       return;
     }
     try {
       setPosting(true);
+      const { body, isFormData } = buildMediaPayload({
+        isPrivate,
+        recipientIds: isPrivate ? selectedFriends : [],
+      });
       await apiFetch('/api/posts/stories', {
         method: 'POST',
         token,
-        body: {
-          base64: captured.base64,
-          caption,
-          filter,
-          isPrivate,
-          recipientIds: isPrivate ? selectedFriends : [],
-          song: selectedSong?.label || '',
-          songPreviewUrl: selectedSong?.previewUrl || '',
-        },
+        body,
+        isFormData,
       });
       setStoryAudienceModal(false);
       setShowFriendPicker(false);
@@ -130,20 +214,15 @@ export default function CameraScreen({ navigation }) {
   }
 
   async function submitToPost() {
-    if (!captured?.base64) return;
+    if (!captured?.uri && !captured?.base64) return;
     try {
       setPosting(true);
+      const { body, isFormData } = buildMediaPayload({ postType: 'photo' });
       await apiFetch('/api/posts', {
         method: 'POST',
         token,
-        body: {
-          base64: captured.base64,
-          caption,
-          filter,
-          postType: 'photo',
-          song: selectedSong?.label || '',
-          songPreviewUrl: selectedSong?.previewUrl || '',
-        },
+        body,
+        isFormData,
       });
       setCaptured(null);
       setCaption('');
@@ -158,6 +237,7 @@ export default function CameraScreen({ navigation }) {
   }
 
   if (captured) {
+    const isVideo = captured.type === 'video';
     return (
       <SafeAreaView style={[styles.reviewContainer, { backgroundColor: theme.bg }]}>
         <View style={styles.reviewTopBar}>
@@ -169,27 +249,33 @@ export default function CameraScreen({ navigation }) {
         </View>
 
         <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 32 }}>
-          <FilteredPhoto uri={captured.uri} filter={filter} style={styles.capturedPreview} />
+          {isVideo ? (
+            <CapturedVideoPreview uri={captured.uri} style={styles.capturedPreview} />
+          ) : (
+            <FilteredPhoto uri={captured.uri} filter={filter} style={styles.capturedPreview} />
+          )}
 
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 12 }}>
-            {PHOTO_FILTERS.map((f) => {
-              const active = filter === f.id;
-              return (
-                <TouchableOpacity
-                  key={f.id}
-                  style={[
-                    styles.filterChip,
-                    { backgroundColor: active ? theme.accent : theme.surface, borderColor: theme.border },
-                  ]}
-                  onPress={() => setFilter(f.id)}
-                >
-                  <Text style={{ color: active ? '#fff' : theme.ink, fontSize: 12, fontWeight: '700' }}>
-                    {f.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
+          {!isVideo && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 12 }}>
+              {PHOTO_FILTERS.map((f) => {
+                const active = filter === f.id;
+                return (
+                  <TouchableOpacity
+                    key={f.id}
+                    style={[
+                      styles.filterChip,
+                      { backgroundColor: active ? theme.accent : theme.surface, borderColor: theme.border },
+                    ]}
+                    onPress={() => setFilter(f.id)}
+                  >
+                    <Text style={{ color: active ? '#fff' : theme.ink, fontSize: 12, fontWeight: '700' }}>
+                      {f.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          )}
 
           <TextInput
             style={[styles.input, { backgroundColor: theme.surface, color: theme.ink, borderColor: theme.border }]}
@@ -400,11 +486,17 @@ export default function CameraScreen({ navigation }) {
   return (
     <View style={styles.liveWrap}>
       {isFocused && (
-        <CameraView ref={cameraRef} style={StyleSheet.absoluteFill} facing={facing} flash={flash} />
+        <CameraView
+          ref={cameraRef}
+          style={StyleSheet.absoluteFill}
+          facing={facing}
+          flash={flash}
+          mode={captureMode}
+        />
       )}
 
       {/* Live Color + Cute/Funny Snapchat Overlay */}
-      <FilterOverlay filter={filter} />
+      {captureMode === 'picture' && <FilterOverlay filter={filter} />}
 
       <SafeAreaView edges={['top']} style={styles.camTopBar}>
         <TouchableOpacity
@@ -414,7 +506,9 @@ export default function CameraScreen({ navigation }) {
           <Ionicons name={flash === 'on' ? 'flash' : 'flash-off'} size={20} color="#fff" />
         </TouchableOpacity>
         <View style={styles.camTitleBadge}>
-          <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>{activeFilterObj.label}</Text>
+          <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>
+            {recording ? '● Recording...' : captureMode === 'video' ? 'Video Story' : activeFilterObj.label}
+          </Text>
         </View>
         <TouchableOpacity
           style={styles.camPillBtn}
@@ -425,34 +519,68 @@ export default function CameraScreen({ navigation }) {
       </SafeAreaView>
 
       <View style={styles.camBottom}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ paddingHorizontal: 16, gap: 8, marginBottom: 18 }}
-        >
-          {PHOTO_FILTERS.map((f) => {
-            const active = filter === f.id;
-            return (
-              <TouchableOpacity
-                key={f.id}
-                style={[styles.liveFilterChip, active && styles.liveFilterChipActive]}
-                onPress={() => setFilter(f.id)}
+        {captureMode === 'picture' && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ paddingHorizontal: 16, gap: 8, marginBottom: 14 }}
+          >
+            {PHOTO_FILTERS.map((f) => {
+              const active = filter === f.id;
+              return (
+                <TouchableOpacity
+                  key={f.id}
+                  style={[styles.liveFilterChip, active && styles.liveFilterChipActive]}
+                  onPress={() => setFilter(f.id)}
+                >
+                  <Text style={{ color: active ? '#000' : '#fff', fontSize: 12, fontWeight: '700' }}>
+                    {f.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        )}
+
+        <View style={styles.modeToggleRow}>
+          {[
+            { id: 'picture', label: 'Photo' },
+            { id: 'video', label: 'Video' },
+          ].map((m) => (
+            <TouchableOpacity
+              key={m.id}
+              onPress={() => !recording && setCaptureMode(m.id)}
+              style={[
+                styles.modePill,
+                captureMode === m.id && { backgroundColor: 'rgba(255,255,255,0.25)' },
+              ]}
+            >
+              <Text
+                style={{
+                  color: captureMode === m.id ? '#fff' : 'rgba(255,255,255,0.65)',
+                  fontSize: 12,
+                  fontWeight: '800',
+                }}
               >
-                <Text style={{ color: active ? '#000' : '#fff', fontSize: 12, fontWeight: '700' }}>
-                  {f.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+                {m.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
 
         <View style={styles.shutterRow}>
           <TouchableOpacity style={styles.sideActionBtn} onPress={pickFromGallery}>
             <Ionicons name="images-outline" size={24} color="#fff" />
           </TouchableOpacity>
 
-          <TouchableOpacity style={styles.shutterOuter} onPress={takePicture}>
-            <View style={styles.shutterInner} />
+          <TouchableOpacity style={styles.shutterOuter} onPress={handleShutterPress}>
+            <View
+              style={[
+                styles.shutterInner,
+                captureMode === 'video' && { backgroundColor: '#EF4444' },
+                recording && { width: 28, height: 28, borderRadius: 6 },
+              ]}
+            />
           </TouchableOpacity>
 
           <View style={{ width: 48 }} />
@@ -468,6 +596,8 @@ const styles = StyleSheet.create({
   camPillBtn: { width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' },
   camTitleBadge: { backgroundColor: 'rgba(0,0,0,0.5)', paddingHorizontal: 14, paddingVertical: 6, borderRadius: 16 },
   camBottom: { paddingBottom: 24 },
+  modeToggleRow: { flexDirection: 'row', justifyContent: 'center', gap: 10, marginBottom: 14 },
+  modePill: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 14 },
   liveFilterChip: { backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 13, paddingVertical: 7, borderRadius: 18, borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)' },
   liveFilterChipActive: { backgroundColor: '#fff', borderColor: '#fff' },
   shutterRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingHorizontal: 24 },

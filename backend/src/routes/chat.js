@@ -199,4 +199,46 @@ router.post('/:groupId/location', authenticateToken, (req, res) => {
   res.status(201).json({ message: savedMsg });
 });
 
+// Delete a group chat message or uploaded attachment/voice note (sender or group admin)
+router.delete('/:groupId/messages/:messageId', authenticateToken, (req, res) => {
+  const groupId = Number(req.params.groupId);
+  const messageId = Number(req.params.messageId);
+  const membership = ensureGroupMember(groupId, req.user.id);
+  if (!membership) {
+    return res.status(403).json({ error: 'Not a member of this group' });
+  }
+
+  const msg = db
+    .prepare('SELECT * FROM messages WHERE id = ? AND group_id = ?')
+    .get(messageId, groupId);
+  if (!msg) {
+    return res.status(404).json({ error: 'Message not found' });
+  }
+
+  if (msg.sender_id !== req.user.id && membership.role !== 'admin') {
+    return res.status(403).json({ error: 'Only the sender or group admin can delete this upload' });
+  }
+
+  db.prepare('DELETE FROM messages WHERE id = ?').run(messageId);
+
+  const uploadUrl = msg.file_url || (msg.type === 'voice' ? msg.content : '');
+  if (uploadUrl && uploadUrl.startsWith('/uploads/')) {
+    const filePath = path.join(__dirname, '..', '..', uploadUrl);
+    if (fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+  }
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(`group_${groupId}`).emit('delete_message', { messageId });
+  }
+
+  res.json({ message: 'Message deleted' });
+});
+
 export default router;
