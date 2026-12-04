@@ -37,12 +37,35 @@ function removeUploadedFile(mediaUrl) {
   }
 }
 
-function detectMediaType(req) {
-  if (req.body?.mediaType === 'video') return 'video';
-  if (req.file?.mimetype?.startsWith('video/')) return 'video';
-  const name = req.file?.originalname || '';
+function detectFileMediaType(file) {
+  if (file?.mimetype?.startsWith('video/')) return 'video';
+  const name = file?.originalname || '';
   if (/\.(mp4|mov|m4v|webm|3gp)$/i.test(name)) return 'video';
   return 'image';
+}
+
+function detectMediaType(req) {
+  if (req.body?.mediaType === 'video') return 'video';
+  return detectFileMediaType(req.file);
+}
+
+function parseMediaItems(row) {
+  if (row?.media_items_json) {
+    try {
+      const parsed = JSON.parse(row.media_items_json);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    } catch {
+      // fall through
+    }
+  }
+  if (row?.image_url) {
+    return [{ url: row.image_url, mediaType: row.media_type || 'image' }];
+  }
+  return [];
+}
+
+function formatPostRow(row) {
+  return { ...row, media_items: parseMediaItems(row) };
 }
 
 function saveImageFromReq(req, prefix) {
@@ -81,7 +104,7 @@ router.get('/feed', authenticateToken, (req, res) => {
     )
     .all(userId, userId, userId, userId, userId);
 
-  res.json({ posts: rows });
+  res.json({ posts: rows.map(formatPostRow) });
 });
 
 // Get current user's personal posts & active 24h stories
@@ -92,7 +115,8 @@ router.get('/me', authenticateToken, (req, res) => {
          (SELECT COUNT(*) FROM post_likes WHERE post_id = p.id) AS likes_count
        FROM personal_posts p WHERE p.user_id = ? ORDER BY p.id DESC`
     )
-    .all(req.user.id);
+    .all(req.user.id)
+    .map(formatPostRow);
 
   const stories = db
     .prepare(
@@ -109,29 +133,83 @@ router.get('/me', authenticateToken, (req, res) => {
   res.json({ posts, stories });
 });
 
-// Create a personal profile post (with optional video/photo, song & audio preview URL)
-router.post('/', authenticateToken, uploadPersonal.single('photo'), (req, res) => {
-  const imageUrl = saveImageFromReq(req, 'post') || '';
-  const mediaType = imageUrl ? detectMediaType(req) : 'image';
-  const caption = (req.body.caption || '').trim();
-  const filter = (req.body.filter || 'original').trim();
-  const postType = req.body.postType === 'blog' ? 'blog' : 'photo';
-  const song = (req.body.song || '').trim().slice(0, 80);
-  const songPreviewUrl = (req.body.songPreviewUrl || '').trim().slice(0, 400);
+// Create a personal profile post (supports multiple photos/videos + song segment)
+router.post(
+  '/',
+  authenticateToken,
+  uploadPersonal.fields([
+    { name: 'photo', maxCount: 1 },
+    { name: 'media', maxCount: 10 },
+  ]),
+  (req, res) => {
+    const mediaItems = [];
+    const uploadedFiles = [
+      ...(req.files?.photo || []),
+      ...(req.files?.media || []),
+    ];
 
-  if (!imageUrl && !caption) {
-    return res.status(400).json({ error: 'Please add a photo or write a caption' });
+    for (const f of uploadedFiles) {
+      mediaItems.push({
+        url: `/uploads/personal/${f.filename}`,
+        mediaType: detectFileMediaType(f),
+      });
+    }
+
+    if (Array.isArray(req.body?.mediaItems)) {
+      for (const item of req.body.mediaItems) {
+        if (item?.base64) {
+          const raw = item.base64.replace(/^data:image\/\w+;base64,/, '');
+          const filename = `post_${Date.now()}_${Math.round(Math.random() * 1e6)}.jpg`;
+          fs.writeFileSync(path.join(postsDir, filename), Buffer.from(raw, 'base64'));
+          mediaItems.push({ url: `/uploads/personal/${filename}`, mediaType: 'image' });
+        }
+      }
+    } else if (req.body?.base64 && mediaItems.length === 0) {
+      const raw = req.body.base64.replace(/^data:image\/\w+;base64,/, '');
+      const filename = `post_${Date.now()}_${Math.round(Math.random() * 1e6)}.jpg`;
+      fs.writeFileSync(path.join(postsDir, filename), Buffer.from(raw, 'base64'));
+      mediaItems.push({ url: `/uploads/personal/${filename}`, mediaType: 'image' });
+    }
+
+    const imageUrl = mediaItems[0]?.url || '';
+    const mediaType = mediaItems[0]?.mediaType || 'image';
+    const mediaItemsJson = mediaItems.length > 0 ? JSON.stringify(mediaItems) : '';
+    const caption = (req.body.caption || '').trim();
+    const filter = (req.body.filter || 'original').trim();
+    const postType = req.body.postType === 'blog' ? 'blog' : 'photo';
+    const song = (req.body.song || '').trim().slice(0, 80);
+    const songPreviewUrl = (req.body.songPreviewUrl || '').trim().slice(0, 400);
+    const songStartSec = Math.max(0, Math.min(28, Number(req.body.songStartSec) || 0));
+    const songDurationSec = Math.max(5, Math.min(30, Number(req.body.songDurationSec) || 15));
+
+    if (!imageUrl && !caption) {
+      return res.status(400).json({ error: 'Please add a photo/video or write a caption' });
+    }
+
+    const result = db
+      .prepare(
+        `INSERT INTO personal_posts
+         (user_id, image_url, media_type, media_items_json, caption, filter, post_type, song, song_preview_url, song_start_sec, song_duration_sec)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        req.user.id,
+        imageUrl,
+        mediaType,
+        mediaItemsJson,
+        caption,
+        filter,
+        postType,
+        song,
+        songPreviewUrl,
+        songStartSec,
+        songDurationSec
+      );
+
+    const post = db.prepare('SELECT * FROM personal_posts WHERE id = ?').get(result.lastInsertRowid);
+    res.status(201).json({ post: formatPostRow(post) });
   }
-
-  const result = db
-    .prepare(
-      'INSERT INTO personal_posts (user_id, image_url, media_type, caption, filter, post_type, song, song_preview_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    )
-    .run(req.user.id, imageUrl, mediaType, caption, filter, postType, song, songPreviewUrl);
-
-  const post = db.prepare('SELECT * FROM personal_posts WHERE id = ?').get(result.lastInsertRowid);
-  res.status(201).json({ post });
-});
+);
 
 // Toggle like on a personal post
 router.post('/:postId/like', authenticateToken, (req, res) => {
@@ -156,8 +234,12 @@ router.delete('/:postId', authenticateToken, (req, res) => {
   if (!post) return res.status(404).json({ error: 'Post not found' });
   if (post.user_id !== req.user.id) return res.status(403).json({ error: 'Not allowed' });
 
+  const items = parseMediaItems(post);
   db.prepare('DELETE FROM personal_posts WHERE id = ?').run(postId);
   removeUploadedFile(post.image_url);
+  for (const item of items) {
+    removeUploadedFile(item.url);
+  }
   res.json({ message: 'Post deleted' });
 });
 
@@ -231,6 +313,9 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
       is_private: row.is_private,
       song: row.song,
       song_preview_url: row.song_preview_url,
+      song_start_sec: row.song_start_sec || 0,
+      song_duration_sec: row.song_duration_sec || 15,
+      media_transform: row.media_transform || '',
       views_count: row.views_count || 0,
       replies_count: row.replies_count || 0,
       comments_count: row.comments_count || 0,
@@ -267,13 +352,33 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
   }
   const song = (req.body.song || '').trim().slice(0, 80);
   const songPreviewUrl = (req.body.songPreviewUrl || '').trim().slice(0, 400);
+  const songStartSec = Math.max(0, Math.min(28, Number(req.body.songStartSec) || 0));
+  const songDurationSec = Math.max(5, Math.min(30, Number(req.body.songDurationSec) || 15));
+  const mediaTransform =
+    typeof req.body.mediaTransform === 'string'
+      ? req.body.mediaTransform.slice(0, 300)
+      : req.body.mediaTransform
+      ? JSON.stringify(req.body.mediaTransform).slice(0, 300)
+      : '';
 
   const result = db
     .prepare(
-      `INSERT INTO stories (user_id, image_url, media_type, caption, filter, is_private, song, song_preview_url, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+24 hours'))`
+      `INSERT INTO stories (user_id, image_url, media_type, caption, filter, is_private, song, song_preview_url, song_start_sec, song_duration_sec, media_transform, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+24 hours'))`
     )
-    .run(req.user.id, imageUrl, mediaType, caption, filter, isPrivate, song, songPreviewUrl);
+    .run(
+      req.user.id,
+      imageUrl,
+      mediaType,
+      caption,
+      filter,
+      isPrivate,
+      song,
+      songPreviewUrl,
+      songStartSec,
+      songDurationSec,
+      mediaTransform
+    );
 
   const storyId = result.lastInsertRowid;
   if (isPrivate && recipientIds.length > 0) {

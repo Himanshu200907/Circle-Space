@@ -274,6 +274,12 @@ const migrations = [
   "ALTER TABLE direct_messages ADD COLUMN location_label TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE stories ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image'",
   "ALTER TABLE personal_posts ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image'",
+  "ALTER TABLE stories ADD COLUMN song_start_sec INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE stories ADD COLUMN song_duration_sec INTEGER NOT NULL DEFAULT 15",
+  "ALTER TABLE stories ADD COLUMN media_transform TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE personal_posts ADD COLUMN song_start_sec INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE personal_posts ADD COLUMN song_duration_sec INTEGER NOT NULL DEFAULT 15",
+  "ALTER TABLE personal_posts ADD COLUMN media_items_json TEXT NOT NULL DEFAULT ''",
 ];
 
 for (const sql of migrations) {

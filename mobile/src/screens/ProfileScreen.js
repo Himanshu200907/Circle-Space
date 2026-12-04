@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -71,7 +71,7 @@ export default function ProfileScreen() {
   // Settings Drawer + Sub-modals
   const [settingsModal, setSettingsModal] = useState(false);
   const [addPostModal, setAddPostModal] = useState(false);
-  const [newPostAsset, setNewPostAsset] = useState(null);
+  const [newPostAssets, setNewPostAssets] = useState([]);
   const [newPostFilter, setNewPostFilter] = useState('original');
   const [newPostCaption, setNewPostCaption] = useState('');
   const [newPostSong, setNewPostSong] = useState(null);
@@ -147,44 +147,68 @@ export default function ProfileScreen() {
     }
   }
 
-  async function handleAddPersonalPost() {
+  async function handleAddPersonalPost(append = false) {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
-      Alert.alert('Permission needed', 'Allow gallery access to post a photo.');
+      Alert.alert('Permission needed', 'Allow gallery access to select photos or videos.');
       return;
     }
     const res = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      quality: 0.72,
-      base64: true,
+      mediaTypes: ['images', 'videos'],
+      allowsMultipleSelection: true,
+      selectionLimit: 10,
+      quality: 0.75,
+      videoMaxDuration: 60,
     });
-    if (!res.canceled && res.assets?.[0]) {
-      setNewPostAsset(res.assets[0]);
-      setNewPostFilter('original');
-      setNewPostCaption('');
-      setNewPostSong(null);
-      setAddPostModal(true);
+    if (!res.canceled && res.assets?.length) {
+      const normalized = res.assets.map((asset) => {
+        const isVid = asset.type === 'video' || asset.mimeType?.startsWith('video/');
+        return { ...asset, type: isVid ? 'video' : 'image' };
+      });
+      if (append) {
+        setNewPostAssets((prev) => [...prev, ...normalized].slice(0, 10));
+      } else {
+        setNewPostAssets(normalized);
+        setNewPostFilter('original');
+        setNewPostCaption('');
+        setNewPostSong(null);
+        setAddPostModal(true);
+      }
     }
   }
 
   async function submitPersonalPost() {
-    if (!newPostAsset?.base64) return;
+    if (!newPostAssets.length) return;
     try {
       setBusy(true);
+      const form = new FormData();
+      newPostAssets.forEach((asset, idx) => {
+        const isVid = asset.type === 'video';
+        const uri = asset.uri.startsWith('file://') || asset.uri.startsWith('content://')
+          ? asset.uri
+          : `file://${asset.uri}`;
+        form.append('media', {
+          uri,
+          name: isVid ? `post_${Date.now()}_${idx}.mp4` : `post_${Date.now()}_${idx}.jpg`,
+          type: asset.mimeType || (isVid ? 'video/mp4' : 'image/jpeg'),
+        });
+      });
+      form.append('caption', newPostCaption);
+      form.append('filter', newPostFilter);
+      form.append('postType', 'photo');
+      form.append('song', newPostSong?.label || '');
+      form.append('songPreviewUrl', newPostSong?.previewUrl || '');
+      form.append('songStartSec', String(newPostSong?.startSec || 0));
+      form.append('songDurationSec', String(newPostSong?.durationSec || 15));
+
       await apiFetch('/api/posts', {
         method: 'POST',
         token,
-        body: {
-          base64: newPostAsset.base64,
-          caption: newPostCaption,
-          filter: newPostFilter,
-          postType: 'photo',
-          song: newPostSong?.label || '',
-          songPreviewUrl: newPostSong?.previewUrl || '',
-        },
+        body: form,
+        isFormData: true,
       });
       setAddPostModal(false);
-      setNewPostAsset(null);
+      setNewPostAssets([]);
       loadMyContent();
     } catch (err) {
       Alert.alert('Upload Error', err.message);
@@ -296,6 +320,18 @@ export default function ProfileScreen() {
     Alert.alert('Saved', `Connected to ${updated}`);
   }
 
+  const myStoryUserObj = useMemo(() => {
+    if (!stories.length || !user) return null;
+    return {
+      userId: user.id,
+      name: user.name,
+      username: user.username,
+      avatar_color: user.avatar_color,
+      avatar_url: user.avatar_url,
+      items: stories,
+    };
+  }, [stories, user]);
+
   function handleSignOut() {
     // Close settings sheet immediately & sign out in 1 tap
     setSettingsModal(false);
@@ -317,7 +353,7 @@ export default function ProfileScreen() {
           </View>
 
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-            <TouchableOpacity onPress={handleAddPersonalPost}>
+            <TouchableOpacity onPress={() => handleAddPersonalPost(false)}>
               <Ionicons name="add-circle-outline" size={25} color={theme.ink} />
             </TouchableOpacity>
             <TouchableOpacity onPress={() => setSettingsModal(true)}>
@@ -410,7 +446,7 @@ export default function ProfileScreen() {
                 Posts ({posts.length})
               </Text>
             </View>
-            <TouchableOpacity onPress={handleAddPersonalPost}>
+            <TouchableOpacity onPress={() => handleAddPersonalPost(false)}>
               <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>+ Add Post</Text>
             </TouchableOpacity>
           </View>
@@ -418,7 +454,7 @@ export default function ProfileScreen() {
           {posts.length === 0 ? (
             <TouchableOpacity
               style={[styles.emptyPosts, { backgroundColor: theme.surface, borderColor: theme.border }]}
-              onPress={handleAddPersonalPost}
+              onPress={() => handleAddPersonalPost(false)}
             >
               <Ionicons name="images-outline" size={30} color={theme.placeholder} />
               <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 14 }}>Share Your First Post</Text>
@@ -445,6 +481,11 @@ export default function ProfileScreen() {
                       {p.media_type === 'video' && (
                         <View style={{ position: 'absolute', top: 6, right: 6, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 12, padding: 3 }}>
                           <Ionicons name="videocam" size={14} color="#fff" />
+                        </View>
+                      )}
+                      {p.media_items?.length > 1 && (
+                        <View style={{ position: 'absolute', top: 6, left: 6, backgroundColor: 'rgba(0,0,0,0.6)', borderRadius: 12, paddingHorizontal: 6, paddingVertical: 2 }}>
+                          <Text style={{ color: '#fff', fontSize: 10, fontWeight: '800' }}>{p.media_items.length}</Text>
                         </View>
                       )}
                     </>
@@ -671,14 +712,49 @@ export default function ProfileScreen() {
         <Modal visible={addPostModal} transparent animationType="fade">
           <View style={styles.centerBackdrop}>
             <View style={[styles.centerCard, { backgroundColor: theme.surface }]}>
-              <Text style={[styles.modalTitle, { color: theme.ink }]}>New Account Post</Text>
-              {newPostAsset && (
-                <FilteredPhoto
-                  uri={newPostAsset.uri}
-                  filter={newPostFilter}
-                  style={{ width: '100%', height: 200, borderRadius: 12, marginBottom: 10 }}
-                />
+              <Text style={[styles.modalTitle, { color: theme.ink }]}>
+                New Post ({newPostAssets.length} selected)
+              </Text>
+              {newPostAssets.length > 0 && (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 8, marginBottom: 10 }}
+                >
+                  {newPostAssets.map((asset, idx) => (
+                    <View key={`${asset.uri}_${idx}`} style={{ width: 220, height: 185, position: 'relative' }}>
+                      {asset.type === 'video' ? (
+                        <ProfileVideoPreview
+                          uri={asset.uri}
+                          style={{ width: 220, height: 185, borderRadius: 12 }}
+                        />
+                      ) : (
+                        <FilteredPhoto
+                          uri={asset.uri}
+                          filter={newPostFilter}
+                          style={{ width: 220, height: 185, borderRadius: 12 }}
+                        />
+                      )}
+                      {newPostAssets.length > 1 && (
+                        <TouchableOpacity
+                          onPress={() => setNewPostAssets((prev) => prev.filter((_, i) => i !== idx))}
+                          style={{ position: 'absolute', top: 6, right: 6, backgroundColor: 'rgba(0,0,0,0.7)', borderRadius: 12, padding: 4 }}
+                        >
+                          <Ionicons name="close" size={14} color="#fff" />
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  ))}
+                </ScrollView>
               )}
+              <TouchableOpacity
+                onPress={() => handleAddPersonalPost(true)}
+                style={{ alignSelf: 'flex-start', marginBottom: 10 }}
+              >
+                <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>
+                  + Add more photos / videos ({newPostAssets.length}/10)
+                </Text>
+              </TouchableOpacity>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
                 {PHOTO_FILTERS.map((f) => (
                   <TouchableOpacity
@@ -862,7 +938,32 @@ export default function ProfileScreen() {
             </TouchableOpacity>
             {previewPost && (
               <>
-                {previewPost.image_url ? (
+                {previewPost.media_items?.length > 1 ? (
+                  <ScrollView
+                    horizontal
+                    pagingEnabled
+                    showsHorizontalScrollIndicator={false}
+                    style={{ width: '100%', maxHeight: '62%' }}
+                  >
+                    {previewPost.media_items.map((m, idx) => (
+                      <View key={`${m.url}_${idx}`} style={{ width: Dimensions.get('window').width, height: 380 }}>
+                        {m.mediaType === 'video' ? (
+                          <ProfileVideoPreview
+                            uri={resolveMediaUrl(m.url)}
+                            style={{ width: '100%', height: '100%' }}
+                          />
+                        ) : (
+                          <FilteredPhoto
+                            uri={resolveMediaUrl(m.url)}
+                            filter={previewPost.filter || 'original'}
+                            style={{ width: '100%', height: '100%' }}
+                            resizeMode="contain"
+                          />
+                        )}
+                      </View>
+                    ))}
+                  </ScrollView>
+                ) : previewPost.image_url ? (
                   previewPost.media_type === 'video' ? (
                     <ProfileVideoPreview
                       uri={resolveMediaUrl(previewPost.image_url)}
@@ -1085,18 +1186,7 @@ export default function ProfileScreen() {
         </Modal>
 
         <StoryViewerModal
-          storyUser={
-            stories.length > 0
-              ? {
-                  userId: user?.id,
-                  name: user?.name,
-                  username: user?.username,
-                  avatar_color: user?.avatar_color,
-                  avatar_url: user?.avatar_url,
-                  items: stories,
-                }
-              : null
-          }
+          storyUser={myStoryUserObj}
           visible={storyViewerOpen}
           onClose={() => setStoryViewerOpen(false)}
           onDeleted={loadMyContent}
@@ -1110,6 +1200,7 @@ export default function ProfileScreen() {
 
         <SongPickerModal
           visible={Boolean(songPickerTarget)}
+          allowTrim={songPickerTarget === 'post'}
           onClose={() => setSongPickerTarget(null)}
           onSelect={(song) => {
             if (songPickerTarget === 'profile') {

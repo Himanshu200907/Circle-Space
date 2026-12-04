@@ -8,6 +8,7 @@ import {
   ScrollView,
   RefreshControl,
   Alert,
+  Dimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
@@ -28,8 +29,18 @@ function FeedVideoCard({ uri, style }) {
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
   });
-  return <VideoView player={player} style={style} contentFit="cover" nativeControls />;
+  return (
+    <VideoView
+      player={player}
+      style={style}
+      contentFit="cover"
+      surfaceType="textureView"
+      nativeControls
+    />
+  );
 }
+
+const FEED_SLIDE_WIDTH = Dimensions.get('window').width - 26;
 
 export default function HomeScreen({ navigation }) {
   const { user, token, pendingRequests } = useAuth();
@@ -103,6 +114,10 @@ export default function HomeScreen({ navigation }) {
       const player = createAudioPlayer(post.song_preview_url);
       playerRef.current = player;
       setPlayingPostId(post.id);
+      const startSec = Number(post.song_start_sec || 0);
+      if (startSec > 0 && typeof player.seekTo === 'function') {
+        player.seekTo(startSec);
+      }
       player.addListener('playbackStatusUpdate', (st) => {
         if (st.didJustFinish) setPlayingPostId(null);
       });
@@ -276,7 +291,28 @@ export default function HomeScreen({ navigation }) {
                 )}
               </TouchableOpacity>
 
-              {item.image_url ? (
+              {item.media_items?.length > 1 ? (
+                <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}>
+                  {item.media_items.map((media, idx) => (
+                    <View key={`${media.url}_${idx}`} style={{ width: FEED_SLIDE_WIDTH, position: 'relative' }}>
+                      {media.mediaType === 'video' ? (
+                        <FeedVideoCard uri={resolveMediaUrl(media.url)} style={styles.feedPhoto} />
+                      ) : (
+                        <FilteredPhoto
+                          uri={resolveMediaUrl(media.url)}
+                          filter={item.filter || 'original'}
+                          style={styles.feedPhoto}
+                        />
+                      )}
+                      <View style={{ position: 'absolute', top: 10, right: 10, backgroundColor: 'rgba(0,0,0,0.62)', paddingHorizontal: 9, paddingVertical: 3, borderRadius: 12 }}>
+                        <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>
+                          {idx + 1} / {item.media_items.length}
+                        </Text>
+                      </View>
+                    </View>
+                  ))}
+                </ScrollView>
+              ) : item.image_url ? (
                 item.media_type === 'video' ? (
                   <FeedVideoCard uri={resolveMediaUrl(item.image_url)} style={styles.feedPhoto} />
                 ) : (

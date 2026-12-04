@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -7,8 +7,6 @@ import {
   StyleSheet,
   Animated,
   Dimensions,
-  PanResponder,
-  Pressable,
   Alert,
   ActivityIndicator,
   TextInput,
@@ -26,7 +24,7 @@ import Avatar from './Avatar';
 import FilteredPhoto from './FilteredPhoto';
 
 const PHOTO_DURATION_MS = 5000;
-const { height: SCREEN_HEIGHT } = Dimensions.get('window');
+const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const STORY_REACTIONS = ['❤️', '😂', '😮', '🔥', '👏'];
 
 function timeLeftLabel(expiresAt) {
@@ -41,6 +39,16 @@ function formatViewedTime(dateStr) {
   const d = new Date(dateStr.replace(' ', 'T') + (dateStr.includes('Z') ? '' : 'Z'));
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function parseMediaTransform(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object') return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
 }
 
 function StoryVideoContent({ uri, paused, muted, restartTick, onProgress, onFinish }) {
@@ -137,6 +145,7 @@ export default function StoryViewerModal({
   const insets = useSafeAreaInsets();
   const [index, setIndex] = useState(0);
   const [restartTick, setRestartTick] = useState(0);
+  const [progressRatio, setProgressRatio] = useState(0);
   const [holdPaused, setHoldPaused] = useState(false);
   const [muted, setMuted] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -146,21 +155,21 @@ export default function StoryViewerModal({
 
   // Owner Insights (Seen + Private DM Replies)
   const [insightsOpen, setInsightsOpen] = useState(false);
-  const [insightsTab, setInsightsTab] = useState('viewers'); // 'viewers' | 'replies'
+  const [insightsTab, setInsightsTab] = useState('viewers');
   const [insightsLoading, setInsightsLoading] = useState(false);
   const [viewers, setViewers] = useState([]);
   const [dmReplies, setDmReplies] = useState([]);
   const [viewsCountOverride, setViewsCountOverride] = useState({});
   const [repliesCountOverride, setRepliesCountOverride] = useState({});
 
-  // Public Story Comments (visible to everyone)
+  // Public Story Comments
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentsByStory, setCommentsByStory] = useState({});
   const [commentInput, setCommentInput] = useState('');
   const [postingComment, setPostingComment] = useState(false);
 
-  // Story Forward / Share to Friends & Groups
+  // Forward / Share Story
   const [shareOpen, setShareOpen] = useState(false);
   const [shareLoading, setShareLoading] = useState(false);
   const [shareFriends, setShareFriends] = useState([]);
@@ -169,7 +178,7 @@ export default function StoryViewerModal({
   const [shareNote, setShareNote] = useState('');
   const [sentTargets, setSentTargets] = useState({});
 
-  // Viewer Quick Reactions + Private DM Reply
+  // Reactions & Private DM Reply
   const [reactionOverride, setReactionOverride] = useState({});
   const [replyText, setReplyText] = useState('');
   const [replyFocused, setReplyFocused] = useState(false);
@@ -177,12 +186,18 @@ export default function StoryViewerModal({
   const [toastMsg, setToastMsg] = useState('');
 
   const dragY = useRef(new Animated.Value(0)).current;
-  const progressAnim = useRef(new Animated.Value(0)).current;
-  const progressValueRef = useRef(0);
-  const holdingRef = useRef(false);
+  const elapsedMsRef = useRef(0);
   const toastTimerRef = useRef(null);
+  const songLoopRef = useRef(null);
   const recordedViewsRef = useRef(new Set());
   const playerRef = useRef(null);
+
+  const touchRef = useRef({
+    startX: SCREEN_WIDTH * 0.5,
+    startY: 0,
+    gesture: null, // null | 'hold' | 'dragDown' | 'swipeX'
+    holdTimer: null,
+  });
 
   const items = (storyUser?.items || []).filter((item) => !deletedIds.includes(item.id));
   const safeIndex = Math.min(index, Math.max(0, items.length - 1));
@@ -205,11 +220,9 @@ export default function StoryViewerModal({
   }, []);
 
   const closeViewer = useCallback(() => {
-    progressAnim.stopAnimation();
-    progressAnim.setValue(0);
-    progressValueRef.current = 0;
+    elapsedMsRef.current = 0;
+    setProgressRatio(0);
     dragY.setValue(0);
-    holdingRef.current = false;
     setHoldPaused(false);
     setMenuOpen(false);
     setInsightsOpen(false);
@@ -221,7 +234,7 @@ export default function StoryViewerModal({
     setCommentInput('');
     setIndex(0);
     onClose();
-  }, [onClose, progressAnim, dragY]);
+  }, [onClose, dragY]);
 
   const switchToNextUser = useCallback(() => {
     if (Array.isArray(storyUsers) && onSelectUser && storyUser) {
@@ -249,9 +262,8 @@ export default function StoryViewerModal({
   }, [storyUsers, onSelectUser, storyUser]);
 
   const handleNext = useCallback(() => {
-    progressAnim.stopAnimation();
-    progressAnim.setValue(0);
-    progressValueRef.current = 0;
+    elapsedMsRef.current = 0;
+    setProgressRatio(0);
     setReplyText('');
     setReplyFocused(false);
     if (safeIndex + 1 < items.length) {
@@ -261,12 +273,11 @@ export default function StoryViewerModal({
     if (!switchToNextUser()) {
       closeViewer();
     }
-  }, [safeIndex, items.length, switchToNextUser, closeViewer, progressAnim]);
+  }, [safeIndex, items.length, switchToNextUser, closeViewer]);
 
   const handlePrev = useCallback(() => {
-    progressAnim.stopAnimation();
-    progressAnim.setValue(0);
-    progressValueRef.current = 0;
+    elapsedMsRef.current = 0;
+    setProgressRatio(0);
     setReplyText('');
     setReplyFocused(false);
     if (safeIndex > 0) {
@@ -276,81 +287,22 @@ export default function StoryViewerModal({
     if (!switchToPrevUser()) {
       setRestartTick((t) => t + 1);
     }
-  }, [safeIndex, switchToPrevUser, progressAnim]);
+  }, [safeIndex, switchToPrevUser]);
 
-  // Keep fresh refs for PanResponder drag/swipe gestures
-  const nextUserRef = useRef(() => {
-    if (!switchToNextUser()) closeViewer();
-  });
-  const prevUserRef = useRef(() => {
-    if (!switchToPrevUser()) setRestartTick((t) => t + 1);
-  });
+  const handleNextRef = useRef(handleNext);
+  const handlePrevRef = useRef(handlePrev);
   const closeViewerRef = useRef(closeViewer);
-
-  nextUserRef.current = () => {
-    if (!switchToNextUser()) closeViewer();
-  };
-  prevUserRef.current = () => {
-    if (!switchToPrevUser()) setRestartTick((t) => t + 1);
-  };
+  handleNextRef.current = handleNext;
+  handlePrevRef.current = handlePrev;
   closeViewerRef.current = closeViewer;
 
-  // PanResponder captures ONLY swipes (move > 12px) so taps & holds go directly to Pressable zones!
-  const swipePanResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => false,
-        onMoveShouldSetPanResponder: (_evt, g) =>
-          Math.abs(g.dy) > 12 || Math.abs(g.dx) > 18,
-        onPanResponderTerminationRequest: () => false,
-        onPanResponderMove: (_evt, g) => {
-          if (g.dy > 8 && Math.abs(g.dy) > Math.abs(g.dx)) {
-            setHoldPaused(true);
-            dragY.setValue(g.dy);
-          }
-        },
-        onPanResponderRelease: (_evt, g) => {
-          // Swipe Down -> Dismiss Story like Instagram
-          if (g.dy > 85 || (g.dy > 40 && g.vy > 0.55)) {
-            Animated.timing(dragY, {
-              toValue: SCREEN_HEIGHT,
-              duration: 180,
-              useNativeDriver: true,
-            }).start(() => {
-              dragY.setValue(0);
-              closeViewerRef.current();
-            });
-            return;
-          }
-
-          if (g.dy > 0) {
-            Animated.spring(dragY, { toValue: 0, useNativeDriver: true }).start();
-          }
-
-          setHoldPaused(false);
-          holdingRef.current = false;
-
-          // Swipe Left / Right -> Switch User Story Ring
-          if (Math.abs(g.dx) > 50 && Math.abs(g.dx) > Math.abs(g.dy)) {
-            if (g.dx < 0) nextUserRef.current();
-            else prevUserRef.current();
-          }
-        },
-        onPanResponderTerminate: () => {
-          setHoldPaused(false);
-          holdingRef.current = false;
-          Animated.spring(dragY, { toValue: 0, useNativeDriver: true }).start();
-        },
-      }),
-    [dragY]
-  );
-
-  // Reset state when modal opens/closes or active item changes
+  // Reset progress whenever modal opens or active story item changes
   useEffect(() => {
     if (!visible) {
       setIndex(0);
       setRestartTick(0);
-      holdingRef.current = false;
+      elapsedMsRef.current = 0;
+      setProgressRatio(0);
       setHoldPaused(false);
       setMenuOpen(false);
       setInsightsOpen(false);
@@ -367,16 +319,13 @@ export default function StoryViewerModal({
       setToastMsg('');
       dragY.setValue(0);
       recordedViewsRef.current.clear();
-      progressAnim.setValue(0);
-      progressValueRef.current = 0;
       return;
     }
-    progressAnim.stopAnimation();
-    progressAnim.setValue(0);
-    progressValueRef.current = 0;
-  }, [visible, safeIndex, storyUser?.userId, restartTick, progressAnim, dragY]);
+    elapsedMsRef.current = 0;
+    setProgressRatio(0);
+  }, [visible, safeIndex, storyUser?.userId, restartTick, dragY]);
 
-  // Load public comments for active story
+  // Load public story comments
   const loadStoryComments = useCallback(
     async (storyId) => {
       if (!storyId || !token) return;
@@ -384,7 +333,7 @@ export default function StoryViewerModal({
         const data = await apiFetch(`/api/posts/stories/${storyId}/comments`, { token });
         setCommentsByStory((prev) => ({ ...prev, [storyId]: data.comments || [] }));
       } catch {
-        // ignore fetch fail
+        // ignore
       }
     },
     [token]
@@ -413,45 +362,42 @@ export default function StoryViewerModal({
       .catch(() => {});
   }, [visible, current?.id, isOwner, token]);
 
-  // Photo story auto-advance timer (5s like Instagram)
+  // Rock-solid wall-clock 50ms interval for photo stories (never freezes in Android Modal)
   useEffect(() => {
-    if (!visible || !current || isVideo) return undefined;
+    if (!visible || !current || isVideo || effectivePaused) return undefined;
 
-    if (effectivePaused) {
-      progressAnim.stopAnimation((val) => {
-        progressValueRef.current = val;
-      });
-      return undefined;
-    }
-
-    const startVal = progressValueRef.current;
-    progressAnim.setValue(startVal);
-    const remainingMs = Math.max(120, Math.round((1 - startVal) * PHOTO_DURATION_MS));
-
-    const anim = Animated.timing(progressAnim, {
-      toValue: 1,
-      duration: remainingMs,
-      useNativeDriver: false,
-    });
-
-    anim.start(({ finished }) => {
-      if (finished) {
-        handleNext();
+    let lastTick = Date.now();
+    const timer = setInterval(() => {
+      const now = Date.now();
+      const delta = now - lastTick;
+      lastTick = now;
+      elapsedMsRef.current += delta;
+      const ratio = Math.min(1, elapsedMsRef.current / PHOTO_DURATION_MS);
+      setProgressRatio(ratio);
+      if (elapsedMsRef.current >= PHOTO_DURATION_MS) {
+        clearInterval(timer);
+        handleNextRef.current();
       }
-    });
+    }, 50);
 
-    return () => {
-      anim.stop();
-    };
-  }, [visible, current?.id, restartTick, isVideo, effectivePaused, handleNext, progressAnim]);
+    return () => clearInterval(timer);
+  }, [visible, current?.id, restartTick, isVideo, effectivePaused]);
 
-  // Optional background song playback (for photo stories with music)
+  // Background song playback seeking to user's selected startSec & durationSec
   useEffect(() => {
+    if (songLoopRef.current) {
+      clearInterval(songLoopRef.current);
+      songLoopRef.current = null;
+    }
     if (playerRef.current) {
       playerRef.current.remove();
       playerRef.current = null;
     }
     if (!visible || !current?.song_preview_url || isVideo) return undefined;
+
+    const startSec = Number(current.song_start_sec || 0);
+    const clipSec = Number(current.song_duration_sec || 15);
+    const endAt = Math.min(30, startSec + clipSec);
 
     (async () => {
       try {
@@ -459,19 +405,37 @@ export default function StoryViewerModal({
         const player = createAudioPlayer(current.song_preview_url);
         playerRef.current = player;
         player.muted = muted;
+        if (startSec > 0 && typeof player.seekTo === 'function') {
+          player.seekTo(startSec);
+        }
         if (!effectivePaused) player.play();
+
+        songLoopRef.current = setInterval(() => {
+          if (!playerRef.current) return;
+          const cur = Number(playerRef.current.currentTime || 0);
+          if (cur >= endAt || cur >= 29.6) {
+            if (typeof playerRef.current.seekTo === 'function') {
+              playerRef.current.seekTo(startSec);
+            }
+            if (!effectivePaused) playerRef.current.play();
+          }
+        }, 250);
       } catch {
         // ignore audio preview fail
       }
     })();
 
     return () => {
+      if (songLoopRef.current) {
+        clearInterval(songLoopRef.current);
+        songLoopRef.current = null;
+      }
       if (playerRef.current) {
         playerRef.current.remove();
         playerRef.current = null;
       }
     };
-  }, [visible, current?.id, current?.song_preview_url, isVideo]);
+  }, [visible, current?.id, current?.song_preview_url, current?.song_start_sec, current?.song_duration_sec, isVideo]);
 
   useEffect(() => {
     if (!playerRef.current) return;
@@ -484,36 +448,123 @@ export default function StoryViewerModal({
     }
   }, [effectivePaused, muted]);
 
-  const handleVideoProgress = useCallback(
-    (ratio) => {
-      progressValueRef.current = ratio;
-      progressAnim.setValue(ratio);
-    },
-    [progressAnim]
-  );
+  const handleVideoProgress = useCallback((ratio) => {
+    setProgressRatio(ratio);
+  }, []);
 
-  function handleZoneTap(direction) {
-    if (holdingRef.current) return;
+  // Native touch handlers directly on photoWrap (guaranteed Android touch delivery for tap, hold, drag down, swipe)
+  function onStageTouchStart(e) {
+    const t = e.nativeEvent.touches?.[0] || e.nativeEvent;
+    if (touchRef.current.holdTimer) clearTimeout(touchRef.current.holdTimer);
+    touchRef.current.startX = t.pageX ?? SCREEN_WIDTH * 0.5;
+    touchRef.current.startY = t.pageY ?? 0;
+    touchRef.current.gesture = null;
+    touchRef.current.holdTimer = setTimeout(() => {
+      if (!touchRef.current.gesture) {
+        touchRef.current.gesture = 'hold';
+        setHoldPaused(true);
+      }
+    }, 260);
+  }
+
+  function onStageTouchMove(e) {
+    const t = e.nativeEvent.touches?.[0] || e.nativeEvent;
+    const dx = (t.pageX ?? touchRef.current.startX) - touchRef.current.startX;
+    const dy = (t.pageY ?? touchRef.current.startY) - touchRef.current.startY;
+
+    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+      if (touchRef.current.holdTimer) {
+        clearTimeout(touchRef.current.holdTimer);
+        touchRef.current.holdTimer = null;
+      }
+    }
+
+    if (!touchRef.current.gesture) {
+      if (dy > 14 && dy > Math.abs(dx)) {
+        touchRef.current.gesture = 'dragDown';
+        setHoldPaused(true);
+      } else if (Math.abs(dx) > 22 && Math.abs(dx) > Math.abs(dy)) {
+        touchRef.current.gesture = 'swipeX';
+        setHoldPaused(true);
+      }
+    }
+
+    if (touchRef.current.gesture === 'dragDown') {
+      dragY.setValue(Math.max(0, dy));
+    }
+  }
+
+  function onStageTouchEnd(e) {
+    if (touchRef.current.holdTimer) {
+      clearTimeout(touchRef.current.holdTimer);
+      touchRef.current.holdTimer = null;
+    }
+
+    const t = e.nativeEvent.changedTouches?.[0] || e.nativeEvent;
+    const endX = t.pageX ?? touchRef.current.startX;
+    const endY = t.pageY ?? touchRef.current.startY;
+    const dx = endX - touchRef.current.startX;
+    const dy = endY - touchRef.current.startY;
+    const gesture = touchRef.current.gesture;
+    touchRef.current.gesture = null;
+
+    // 1) Drag Down -> Close Story
+    if (gesture === 'dragDown' || dy > 85) {
+      if (dy > 80) {
+        Animated.timing(dragY, {
+          toValue: SCREEN_HEIGHT,
+          duration: 160,
+          useNativeDriver: true,
+        }).start(() => {
+          dragY.setValue(0);
+          closeViewerRef.current();
+        });
+      } else {
+        Animated.spring(dragY, { toValue: 0, useNativeDriver: true }).start();
+        setHoldPaused(false);
+      }
+      return;
+    }
+
+    // 2) Horizontal Swipe -> Switch User Story Ring
+    if (gesture === 'swipeX' || Math.abs(dx) > 55) {
+      setHoldPaused(false);
+      if (dx < 0) {
+        if (!switchToNextUser()) closeViewerRef.current();
+      } else if (!switchToPrevUser()) {
+        setRestartTick((tk) => tk + 1);
+      }
+      return;
+    }
+
+    // 3) Hold Release -> Resume smoothly
+    if (gesture === 'hold') {
+      setHoldPaused(false);
+      return;
+    }
+
+    setHoldPaused(false);
+
+    // 4) Quick Tap -> Left 34% Previous, Right 66% Next
     if (replyFocused) {
       Keyboard.dismiss();
       return;
     }
-    if (direction === 'prev') handlePrev();
-    else handleNext();
-  }
-
-  function handleZoneLongPress() {
-    holdingRef.current = true;
-    setHoldPaused(true);
-  }
-
-  function handleZonePressOut() {
-    if (holdingRef.current) {
-      setHoldPaused(false);
-      setTimeout(() => {
-        holdingRef.current = false;
-      }, 80);
+    if (endX < SCREEN_WIDTH * 0.34) {
+      handlePrevRef.current();
+    } else {
+      handleNextRef.current();
     }
+  }
+
+  function onStageTouchCancel() {
+    if (touchRef.current.holdTimer) {
+      clearTimeout(touchRef.current.holdTimer);
+      touchRef.current.holdTimer = null;
+    }
+    touchRef.current.gesture = null;
+    setHoldPaused(false);
+    Animated.spring(dragY, { toValue: 0, useNativeDriver: true }).start();
   }
 
   async function openInsightsSheet(initialTab = 'viewers') {
@@ -726,6 +777,17 @@ export default function StoryViewerModal({
       ? reactionOverride[current.id]
       : current.my_reaction || '';
 
+  const tf = parseMediaTransform(current.media_transform);
+  const mediaTransformStyle = tf
+    ? {
+        transform: [
+          { translateX: Number(tf.x || 0) },
+          { translateY: Number(tf.y || 0) },
+          { scale: Number(tf.scale || 1) },
+        ],
+      }
+    : null;
+
   const q = shareSearch.trim().toLowerCase();
   const filteredShareFriends = shareFriends.filter(
     (f) => !q || f.name.toLowerCase().includes(q) || f.username.toLowerCase().includes(q)
@@ -738,7 +800,6 @@ export default function StoryViewerModal({
     <Modal visible={visible} transparent={false} animationType="fade" onRequestClose={closeViewer}>
       <KeyboardAvoidingView style={styles.rootBg} behavior="padding">
         <Animated.View
-          {...swipePanResponder.panHandlers}
           style={[
             styles.container,
             {
@@ -748,32 +809,19 @@ export default function StoryViewerModal({
             },
           ]}
         >
-          {/* Animated Instagram-Style Progress Bars */}
+          {/* Progress Bars */}
           <View style={styles.progressRow}>
             {items.map((item, idx) => {
-              if (idx < safeIndex) {
-                return (
-                  <View key={item.id} style={styles.progressTrack}>
-                    <View style={[styles.progressFill, { width: '100%' }]} />
-                  </View>
-                );
-              }
-              if (idx > safeIndex) {
-                return <View key={item.id} style={styles.progressTrack} />;
-              }
-              const widthInterp = progressAnim.interpolate({
-                inputRange: [0, 1],
-                outputRange: ['0%', '100%'],
-              });
+              const pct = idx < safeIndex ? 100 : idx > safeIndex ? 0 : Math.round(progressRatio * 100);
               return (
                 <View key={item.id} style={styles.progressTrack}>
-                  <Animated.View style={[styles.progressFill, { width: widthInterp }]} />
+                  <View style={[styles.progressFill, { width: `${pct}%` }]} />
                 </View>
               );
             })}
           </View>
 
-          {/* Clean Top Bar: User Info + Sound Toggle + 3-Dot Menu ONLY */}
+          {/* Top Bar: User Info + Sound Toggle + 3-Dot Menu ONLY (Swipe Down on screen to close) */}
           <View style={styles.topBar}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
               <Avatar
@@ -823,46 +871,35 @@ export default function StoryViewerModal({
             </View>
           )}
 
-          {/* Media + Explicit Left (33%) & Right (67%) Pressable Tap/Hold Zones */}
-          <View style={styles.photoWrap}>
-            {isVideo ? (
-              <StoryVideoContent
-                uri={resolveMediaUrl(current.image_url)}
-                paused={effectivePaused}
-                muted={muted}
-                restartTick={restartTick}
-                onProgress={handleVideoProgress}
-                onFinish={handleNext}
-              />
-            ) : (
-              <View style={styles.photo} pointerEvents="none">
+          {/* Media Stage with Direct Native Touch Events (Tap Left/Right, Hold Pause, Swipe Down Close) */}
+          <View
+            style={styles.photoWrap}
+            onTouchStart={onStageTouchStart}
+            onTouchMove={onStageTouchMove}
+            onTouchEnd={onStageTouchEnd}
+            onTouchCancel={onStageTouchCancel}
+          >
+            <View style={[styles.photo, mediaTransformStyle]} pointerEvents="none">
+              {isVideo ? (
+                <StoryVideoContent
+                  uri={resolveMediaUrl(current.image_url)}
+                  paused={effectivePaused}
+                  muted={muted}
+                  restartTick={restartTick}
+                  onProgress={handleVideoProgress}
+                  onFinish={handleNext}
+                />
+              ) : (
                 <FilteredPhoto
                   uri={resolveMediaUrl(current.image_url)}
                   filter={current.filter || 'original'}
                   style={styles.photo}
                   resizeMode="contain"
                 />
-              </View>
-            )}
-
-            <View style={styles.tapZonesRow}>
-              <Pressable
-                style={styles.leftTapZone}
-                onPress={() => handleZoneTap('prev')}
-                onLongPress={handleZoneLongPress}
-                delayLongPress={320}
-                onPressOut={handleZonePressOut}
-              />
-              <Pressable
-                style={styles.rightTapZone}
-                onPress={() => handleZoneTap('next')}
-                onLongPress={handleZoneLongPress}
-                delayLongPress={320}
-                onPressOut={handleZonePressOut}
-              />
+              )}
             </View>
 
-            {/* Floating Instagram-style Public Story Comments Preview */}
+            {/* Floating Public Story Comments Preview */}
             {currentComments.length > 0 && (
               <TouchableOpacity
                 activeOpacity={0.85}
@@ -1021,7 +1058,7 @@ export default function StoryViewerModal({
             </TouchableOpacity>
           </Modal>
 
-          {/* Owner Insights Sheet: Seen Viewers + Private DM Replies */}
+          {/* Owner Insights Sheet */}
           <Modal
             visible={insightsOpen}
             transparent
@@ -1094,7 +1131,7 @@ export default function StoryViewerModal({
             </View>
           </Modal>
 
-          {/* Public Story Comments Sheet (Visible to Everyone) */}
+          {/* Public Story Comments Sheet */}
           <Modal
             visible={commentsOpen}
             transparent
@@ -1168,7 +1205,7 @@ export default function StoryViewerModal({
             </KeyboardAvoidingView>
           </Modal>
 
-          {/* Instagram-Style Share / Forward Story Modal */}
+          {/* Forward / Share Story Modal */}
           <Modal
             visible={shareOpen}
             transparent
@@ -1313,15 +1350,8 @@ const styles = StyleSheet.create({
     borderRadius: 14,
   },
   songBarText: { color: '#fff', fontSize: 12, fontWeight: '600', maxWidth: 240 },
-  photoWrap: { flex: 1, justifyContent: 'center', position: 'relative' },
+  photoWrap: { flex: 1, justifyContent: 'center', position: 'relative', overflow: 'hidden', backgroundColor: '#000' },
   photo: { width: '100%', height: '100%' },
-  tapZonesRow: {
-    ...StyleSheet.absoluteFillObject,
-    flexDirection: 'row',
-    zIndex: 20,
-  },
-  leftTapZone: { width: '33%', height: '100%', backgroundColor: 'rgba(0,0,0,0.01)' },
-  rightTapZone: { width: '67%', height: '100%', backgroundColor: 'rgba(0,0,0,0.01)' },
   floatingCommentsWrap: {
     position: 'absolute',
     left: 14,
