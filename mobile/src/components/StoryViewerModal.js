@@ -6,7 +6,6 @@ import {
   TouchableOpacity,
   StyleSheet,
   Animated,
-  Dimensions,
   Pressable,
   Alert,
   ActivityIndicator,
@@ -15,6 +14,7 @@ import {
   ScrollView,
   Keyboard,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import { VideoView, useVideoPlayer } from 'expo-video';
@@ -24,7 +24,6 @@ import Avatar from './Avatar';
 import FilteredPhoto from './FilteredPhoto';
 
 const PHOTO_DURATION_MS = 5000;
-const SCREEN_WIDTH = Dimensions.get('window').width;
 const STORY_REACTIONS = ['❤️', '😂', '😮', '🔥', '👏'];
 
 function timeLeftLabel(expiresAt) {
@@ -93,7 +92,7 @@ function StoryVideoContent({ uri, paused, onProgress, onFinish }) {
   }, [player, onProgress, onFinish]);
 
   return (
-    <View style={styles.photo}>
+    <View style={styles.photo} pointerEvents="none">
       <VideoView
         player={player}
         style={styles.photo}
@@ -118,17 +117,21 @@ export default function StoryViewerModal({
   onDeleted,
 }) {
   const { user, token } = useAuth();
+  const insets = useSafeAreaInsets();
   const [index, setIndex] = useState(0);
   const [holdPaused, setHoldPaused] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deletedIds, setDeletedIds] = useState([]);
 
-  // Views & Reactions & Replies state
-  const [viewersOpen, setViewersOpen] = useState(false);
-  const [viewersLoading, setViewersLoading] = useState(false);
+  // Views, Reactions & Replies state
+  const [insightsOpen, setInsightsOpen] = useState(false);
+  const [insightsTab, setInsightsTab] = useState('viewers'); // 'viewers' | 'replies'
+  const [insightsLoading, setInsightsLoading] = useState(false);
   const [viewers, setViewers] = useState([]);
+  const [replies, setReplies] = useState([]);
   const [viewsCountOverride, setViewsCountOverride] = useState({});
+  const [repliesCountOverride, setRepliesCountOverride] = useState({});
   const [reactionOverride, setReactionOverride] = useState({});
   const [replyText, setReplyText] = useState('');
   const [replyFocused, setReplyFocused] = useState(false);
@@ -137,7 +140,6 @@ export default function StoryViewerModal({
 
   const progressAnim = useRef(new Animated.Value(0)).current;
   const progressValueRef = useRef(0);
-  const holdTimerRef = useRef(null);
   const toastTimerRef = useRef(null);
   const wasHeldRef = useRef(false);
   const recordedViewsRef = useRef(new Set());
@@ -148,7 +150,7 @@ export default function StoryViewerModal({
   const current = items[safeIndex];
   const isVideo = current?.media_type === 'video';
   const isOwner = Boolean(user?.id && storyUser?.userId === user.id);
-  const effectivePaused = holdPaused || viewersOpen || replyFocused || deleteConfirmOpen;
+  const effectivePaused = holdPaused || insightsOpen || replyFocused || deleteConfirmOpen;
 
   const showToast = useCallback((msg) => {
     setToastMsg(msg);
@@ -161,7 +163,7 @@ export default function StoryViewerModal({
     progressAnim.setValue(0);
     progressValueRef.current = 0;
     setHoldPaused(false);
-    setViewersOpen(false);
+    setInsightsOpen(false);
     setDeleteConfirmOpen(false);
     setReplyFocused(false);
     setReplyText('');
@@ -213,12 +215,11 @@ export default function StoryViewerModal({
     progressValueRef.current = 0;
   }, [safeIndex, storyUsers, onSelectUser, storyUser, progressAnim]);
 
-  // Reset progress when modal opens/closes or active item changes
   useEffect(() => {
     if (!visible) {
       setIndex(0);
       setHoldPaused(false);
-      setViewersOpen(false);
+      setInsightsOpen(false);
       setDeleteConfirmOpen(false);
       setDeletedIds([]);
       setReplyText('');
@@ -328,51 +329,49 @@ export default function StoryViewerModal({
     [progressAnim]
   );
 
-  function handleTouchStart() {
-    wasHeldRef.current = false;
-    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-    holdTimerRef.current = setTimeout(() => {
-      wasHeldRef.current = true;
-      setHoldPaused(true);
-    }, 150);
+  function startHoldPause() {
+    wasHeldRef.current = true;
+    setHoldPaused(true);
   }
 
-  function handleTouchEnd(e) {
-    if (holdTimerRef.current) {
-      clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
+  function endPressRelease() {
     if (wasHeldRef.current) {
       setHoldPaused(false);
-      wasHeldRef.current = false;
-      return;
+      setTimeout(() => {
+        wasHeldRef.current = false;
+      }, 60);
     }
+  }
+
+  function handleZonePress(direction) {
+    if (wasHeldRef.current) return;
     if (replyFocused) {
       Keyboard.dismiss();
       return;
     }
-    const x = e?.nativeEvent?.locationX ?? SCREEN_WIDTH;
-    if (x < SCREEN_WIDTH * 0.3) {
-      handlePrev();
-    } else {
-      handleNext();
-    }
+    if (direction === 'prev') handlePrev();
+    else handleNext();
   }
 
-  async function openViewersSheet() {
+  async function openInsightsSheet(initialTab = 'viewers') {
     if (!current || !isOwner) return;
-    setViewersOpen(true);
-    setViewersLoading(true);
+    setInsightsTab(initialTab);
+    setInsightsOpen(true);
+    setInsightsLoading(true);
     try {
       const data = await apiFetch(`/api/posts/stories/${current.id}/views`, { token });
       setViewers(data.viewers || []);
+      setReplies(data.replies || []);
       if (typeof data.viewsCount === 'number') {
         setViewsCountOverride((prev) => ({ ...prev, [current.id]: data.viewsCount }));
       }
+      if (typeof data.repliesCount === 'number') {
+        setRepliesCountOverride((prev) => ({ ...prev, [current.id]: data.repliesCount }));
+      }
     } catch (err) {
-      Alert.alert('Views Error', err.message);
+      Alert.alert('Story Insights Error', err.message);
     } finally {
-      setViewersLoading(false);
+      setInsightsLoading(false);
     }
   }
 
@@ -456,6 +455,10 @@ export default function StoryViewerModal({
     viewsCountOverride[current.id] !== undefined
       ? viewsCountOverride[current.id]
       : current.views_count || 0;
+  const displayedRepliesCount =
+    repliesCountOverride[current.id] !== undefined
+      ? repliesCountOverride[current.id]
+      : current.replies_count || 0;
   const activeReaction =
     reactionOverride[current.id] !== undefined
       ? reactionOverride[current.id]
@@ -463,7 +466,16 @@ export default function StoryViewerModal({
 
   return (
     <Modal visible={visible} transparent={false} animationType="fade" onRequestClose={closeViewer}>
-      <KeyboardAvoidingView style={styles.container} behavior="padding">
+      <KeyboardAvoidingView
+        style={[
+          styles.container,
+          {
+            paddingTop: Math.max(insets.top, 14) + 6,
+            paddingBottom: Math.max(insets.bottom, 16),
+          },
+        ]}
+        behavior="padding"
+      >
         {/* Animated Instagram-Style Progress Bars */}
         <View style={styles.progressRow}>
           {items.map((item, idx) => {
@@ -538,7 +550,7 @@ export default function StoryViewerModal({
           </View>
         )}
 
-        {/* Media + Transparent Touch Overlay ABOVE VideoView so Android hold-to-pause ALWAYS catches touches */}
+        {/* Media + Dedicated Left (33%) / Right (67%) Touch Zones for Reliable Tap & Hold-to-Pause */}
         <View style={styles.photoWrap}>
           {isVideo ? (
             <StoryVideoContent
@@ -548,19 +560,38 @@ export default function StoryViewerModal({
               onFinish={handleNext}
             />
           ) : (
-            <FilteredPhoto
-              uri={resolveMediaUrl(current.image_url)}
-              filter={current.filter || 'original'}
-              style={styles.photo}
-              resizeMode="contain"
-            />
+            <View style={styles.photo} pointerEvents="none">
+              <FilteredPhoto
+                uri={resolveMediaUrl(current.image_url)}
+                filter={current.filter || 'original'}
+                style={styles.photo}
+                resizeMode="contain"
+              />
+            </View>
           )}
 
-          <Pressable
-            style={styles.touchOverlay}
-            onPressIn={handleTouchStart}
-            onPressOut={handleTouchEnd}
-          />
+          <View style={styles.tapZonesRow}>
+            <Pressable
+              style={styles.leftTapZone}
+              onPressIn={() => {
+                wasHeldRef.current = false;
+              }}
+              onPress={() => handleZonePress('prev')}
+              onLongPress={startHoldPause}
+              delayLongPress={150}
+              onPressOut={endPressRelease}
+            />
+            <Pressable
+              style={styles.rightTapZone}
+              onPressIn={() => {
+                wasHeldRef.current = false;
+              }}
+              onPress={() => handleZonePress('next')}
+              onLongPress={startHoldPause}
+              delayLongPress={150}
+              onPressOut={endPressRelease}
+            />
+          </View>
 
           {!!toastMsg && (
             <View style={styles.toastPill}>
@@ -575,15 +606,16 @@ export default function StoryViewerModal({
           </View>
         )}
 
-        {/* Footer: Views Count for Story Owner OR Emoji Reactions + Reply for Friends */}
+        {/* Footer: Seen & Replies for Story Owner OR Emoji Reactions + Reply Box for Friends */}
         {isOwner ? (
           <View style={styles.ownerFooter}>
-            <TouchableOpacity style={styles.viewsBtn} onPress={openViewersSheet}>
+            <TouchableOpacity style={styles.viewsBtn} onPress={() => openInsightsSheet('viewers')}>
               <Ionicons name="eye-outline" size={18} color="#fff" />
-              <Text style={styles.viewsBtnText}>
-                Seen by {displayedViewsCount}
-              </Text>
-              <Ionicons name="chevron-up" size={16} color="rgba(255,255,255,0.75)" />
+              <Text style={styles.viewsBtnText}>Seen by {displayedViewsCount}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.viewsBtn} onPress={() => openInsightsSheet('replies')}>
+              <Ionicons name="chatbubble-outline" size={16} color="#fff" />
+              <Text style={styles.viewsBtnText}>Replies ({displayedRepliesCount})</Text>
             </TouchableOpacity>
           </View>
         ) : (
@@ -606,7 +638,7 @@ export default function StoryViewerModal({
               <TextInput
                 style={styles.replyInput}
                 placeholder={`Reply to ${storyUser.name.split(' ')[0]}...`}
-                placeholderTextColor="rgba(255,255,255,0.6)"
+                placeholderTextColor="rgba(255,255,255,0.65)"
                 value={replyText}
                 onChangeText={setReplyText}
                 onFocus={() => setReplyFocused(true)}
@@ -623,48 +655,84 @@ export default function StoryViewerModal({
           </View>
         )}
 
-        {/* Story Viewers Bottom Sheet Modal */}
+        {/* Story Viewers & Replies Bottom Sheet Modal */}
         <Modal
-          visible={viewersOpen}
+          visible={insightsOpen}
           transparent
           animationType="slide"
-          onRequestClose={() => setViewersOpen(false)}
+          onRequestClose={() => setInsightsOpen(false)}
         >
           <View style={styles.sheetBackdrop}>
-            <View style={styles.sheetCard}>
+            <View style={[styles.sheetCard, { paddingBottom: Math.max(insets.bottom, 20) }]}>
               <View style={styles.sheetHeader}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <Ionicons name="eye" size={19} color="#fff" />
-                  <Text style={styles.sheetTitle}>Story Viewers ({viewers.length})</Text>
+                <View style={styles.tabSwitchRow}>
+                  <TouchableOpacity
+                    style={[styles.tabPill, insightsTab === 'viewers' && styles.tabPillActive]}
+                    onPress={() => setInsightsTab('viewers')}
+                  >
+                    <Ionicons name="eye" size={15} color="#fff" />
+                    <Text style={styles.tabPillText}>Seen ({viewers.length})</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.tabPill, insightsTab === 'replies' && styles.tabPillActive]}
+                    onPress={() => setInsightsTab('replies')}
+                  >
+                    <Ionicons name="chatbubble" size={14} color="#fff" />
+                    <Text style={styles.tabPillText}>Replies ({replies.length})</Text>
+                  </TouchableOpacity>
                 </View>
-                <TouchableOpacity onPress={() => setViewersOpen(false)} style={{ padding: 4 }}>
+                <TouchableOpacity onPress={() => setInsightsOpen(false)} style={{ padding: 4 }}>
                   <Ionicons name="close" size={22} color="#fff" />
                 </TouchableOpacity>
               </View>
 
-              {viewersLoading ? (
+              {insightsLoading ? (
                 <ActivityIndicator size="small" color="#fff" style={{ marginVertical: 24 }} />
-              ) : viewers.length === 0 ? (
-                <Text style={styles.emptyViewers}>No one has viewed this story yet.</Text>
+              ) : insightsTab === 'viewers' ? (
+                viewers.length === 0 ? (
+                  <Text style={styles.emptyViewers}>No one has viewed this story yet.</Text>
+                ) : (
+                  <ScrollView style={{ maxHeight: 320 }}>
+                    {viewers.map((v) => (
+                      <View key={v.id} style={styles.viewerRow}>
+                        <Avatar
+                          name={v.name}
+                          avatarUrl={v.avatar_url}
+                          color={v.avatar_color}
+                          size={38}
+                        />
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.viewerName}>{v.name}</Text>
+                          <Text style={styles.viewerSub}>
+                            @{v.username} • {formatViewedTime(v.viewed_at)}
+                          </Text>
+                        </View>
+                        {!!v.reaction_emoji && (
+                          <Text style={{ fontSize: 20 }}>{v.reaction_emoji}</Text>
+                        )}
+                      </View>
+                    ))}
+                  </ScrollView>
+                )
+              ) : replies.length === 0 ? (
+                <Text style={styles.emptyViewers}>No replies on this story yet.</Text>
               ) : (
                 <ScrollView style={{ maxHeight: 320 }}>
-                  {viewers.map((v) => (
-                    <View key={v.id} style={styles.viewerRow}>
+                  {replies.map((r) => (
+                    <View key={r.id} style={styles.viewerRow}>
                       <Avatar
-                        name={v.name}
-                        avatarUrl={v.avatar_url}
-                        color={v.avatar_color}
+                        name={r.name}
+                        avatarUrl={r.avatar_url}
+                        color={r.avatar_color}
                         size={38}
                       />
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.viewerName}>{v.name}</Text>
-                        <Text style={styles.viewerSub}>
-                          @{v.username} • {formatViewedTime(v.viewed_at)}
+                        <Text style={styles.viewerName}>
+                          {r.name}{' '}
+                          <Text style={styles.viewerSub}>• {formatViewedTime(r.created_at)}</Text>
                         </Text>
+                        <Text style={styles.replyBubbleText}>{r.text}</Text>
                       </View>
-                      {!!v.reaction_emoji && (
-                        <Text style={{ fontSize: 20 }}>{v.reaction_emoji}</Text>
-                      )}
                     </View>
                   ))}
                 </ScrollView>
@@ -678,8 +746,8 @@ export default function StoryViewerModal({
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#000', paddingTop: 44, paddingBottom: 18 },
-  progressRow: { flexDirection: 'row', gap: 4, paddingHorizontal: 14, marginBottom: 12 },
+  container: { flex: 1, backgroundColor: '#000' },
+  progressRow: { flexDirection: 'row', gap: 4, paddingHorizontal: 14, marginBottom: 10 },
   progressTrack: {
     flex: 1,
     height: 3,
@@ -694,7 +762,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 14,
     marginBottom: 8,
-    zIndex: 10,
+    zIndex: 30,
   },
   topIconBtn: { padding: 6 },
   name: { color: '#fff', fontSize: 14, fontWeight: '700' },
@@ -716,7 +784,13 @@ const styles = StyleSheet.create({
   songBarText: { color: '#fff', fontSize: 12, fontWeight: '600', maxWidth: 240 },
   photoWrap: { flex: 1, justifyContent: 'center', position: 'relative' },
   photo: { width: '100%', height: '100%' },
-  touchOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 5, backgroundColor: 'transparent' },
+  tapZonesRow: {
+    ...StyleSheet.absoluteFillObject,
+    flexDirection: 'row',
+    zIndex: 20,
+  },
+  leftTapZone: { flex: 33, backgroundColor: 'rgba(0,0,0,0.01)' },
+  rightTapZone: { flex: 67, backgroundColor: 'rgba(0,0,0,0.01)' },
   videoLoader: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
@@ -727,8 +801,8 @@ const styles = StyleSheet.create({
     position: 'absolute',
     alignSelf: 'center',
     bottom: 18,
-    zIndex: 8,
-    backgroundColor: 'rgba(17,24,39,0.88)',
+    zIndex: 25,
+    backgroundColor: 'rgba(17,24,39,0.9)',
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 20,
@@ -745,18 +819,24 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   captionText: { color: '#fff', fontSize: 14, textAlign: 'center' },
-  ownerFooter: { paddingHorizontal: 16, paddingTop: 10, alignItems: 'flex-start' },
+  ownerFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+  },
   viewsBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
     backgroundColor: 'rgba(255,255,255,0.16)',
     paddingHorizontal: 14,
     paddingVertical: 9,
     borderRadius: 20,
   },
   viewsBtnText: { color: '#fff', fontSize: 13, fontWeight: '700' },
-  viewerFooter: { paddingHorizontal: 14, paddingTop: 10, gap: 10 },
+  viewerFooter: { paddingHorizontal: 14, paddingTop: 10, gap: 10, zIndex: 30 },
   reactionRow: { flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center' },
   emojiChip: {
     width: 42,
@@ -774,7 +854,7 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.3)',
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: 'rgba(255,255,255,0.12)',
     color: '#fff',
     paddingHorizontal: 16,
     fontSize: 14,
@@ -802,7 +882,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 14,
   },
-  sheetTitle: { color: '#fff', fontSize: 17, fontWeight: '800' },
+  tabSwitchRow: { flexDirection: 'row', gap: 8 },
+  tabPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  tabPillActive: { backgroundColor: '#3B82F6' },
+  tabPillText: { color: '#fff', fontSize: 13, fontWeight: '700' },
   emptyViewers: { color: '#94A3B8', fontSize: 13, textAlign: 'center', paddingVertical: 22 },
   viewerRow: {
     flexDirection: 'row',
@@ -814,4 +905,5 @@ const styles = StyleSheet.create({
   },
   viewerName: { color: '#fff', fontSize: 14, fontWeight: '700' },
   viewerSub: { color: '#94A3B8', fontSize: 12, marginTop: 1 },
+  replyBubbleText: { color: '#E2E8F0', fontSize: 13, marginTop: 3, lineHeight: 18 },
 });

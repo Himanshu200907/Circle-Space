@@ -96,7 +96,8 @@ router.get('/me', authenticateToken, (req, res) => {
   const stories = db
     .prepare(
       `SELECT s.*,
-              (SELECT COUNT(*) FROM story_views sv WHERE sv.story_id = s.id AND sv.viewer_id != s.user_id) AS views_count
+              (SELECT COUNT(*) FROM story_views sv WHERE sv.story_id = s.id AND sv.viewer_id != s.user_id) AS views_count,
+              (SELECT COUNT(*) FROM story_replies sr WHERE sr.story_id = s.id) AS replies_count
        FROM stories s
        WHERE s.user_id = ? AND datetime(s.expires_at) > datetime('now')
        ORDER BY s.id ASC`
@@ -177,6 +178,7 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
     .prepare(
       `SELECT s.*, u.name, u.username, u.avatar_color, u.avatar_url,
               (SELECT COUNT(*) FROM story_views sv WHERE sv.story_id = s.id AND sv.viewer_id != s.user_id) AS views_count,
+              (SELECT COUNT(*) FROM story_replies sr WHERE sr.story_id = s.id) AS replies_count,
               (SELECT emoji FROM story_reactions sr WHERE sr.story_id = s.id AND sr.user_id = ?) AS my_reaction
        FROM stories s
        JOIN users u ON u.id = s.user_id
@@ -227,6 +229,7 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
       song: row.song,
       song_preview_url: row.song_preview_url,
       views_count: row.views_count || 0,
+      replies_count: row.replies_count || 0,
       my_reaction: row.my_reaction || '',
       created_at: row.created_at,
       expires_at: row.expires_at,
@@ -299,7 +302,7 @@ router.post('/stories/:storyId/view', authenticateToken, (req, res) => {
   res.json({ viewsCount });
 });
 
-// Get story viewers list + emoji reactions (owner only)
+// Get story viewers list, emoji reactions, and replies (owner only)
 router.get('/stories/:storyId/views', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
   const story = db.prepare('SELECT id, user_id FROM stories WHERE id = ?').get(storyId);
@@ -318,7 +321,17 @@ router.get('/stories/:storyId/views', authenticateToken, (req, res) => {
     )
     .all(storyId, req.user.id);
 
-  res.json({ viewsCount: viewers.length, viewers });
+  const replies = db
+    .prepare(
+      `SELECT r.id, r.text, r.created_at, u.id AS user_id, u.name, u.username, u.avatar_color, u.avatar_url
+       FROM story_replies r
+       JOIN users u ON u.id = r.user_id
+       WHERE r.story_id = ?
+       ORDER BY r.id DESC`
+    )
+    .all(storyId);
+
+  res.json({ viewsCount: viewers.length, viewers, repliesCount: replies.length, replies });
 });
 
 // Helper to push story reaction/reply into DM chat cleanly
@@ -363,7 +376,7 @@ router.post('/stories/:storyId/react', authenticateToken, (req, res) => {
   res.json({ emoji, message: 'Reaction sent!' });
 });
 
-// Reply to a story with text (sends directly to story owner's DM)
+// Reply to a story with text (saves to story_replies + sends directly to owner's DM)
 router.post('/stories/:storyId/reply', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
   const text = (req.body?.text || '').trim();
@@ -374,6 +387,12 @@ router.post('/stories/:storyId/reply', authenticateToken, (req, res) => {
   if (story.user_id === req.user.id) {
     return res.status(400).json({ error: 'You cannot reply to your own story' });
   }
+
+  db.prepare('INSERT INTO story_replies (story_id, user_id, text) VALUES (?, ?, ?)').run(
+    storyId,
+    req.user.id,
+    text
+  );
 
   const savedMsg = dispatchStoryDm(req, req.user.id, story.user_id, `Replied to your story: ${text}`);
   res.status(201).json({ message: 'Reply sent!', dm: savedMsg });
