@@ -192,8 +192,8 @@ router.post(
     const postType = req.body.postType === 'blog' ? 'blog' : 'photo';
     const song = (req.body.song || '').trim().slice(0, 80);
     const songPreviewUrl = (req.body.songPreviewUrl || '').trim().slice(0, 400);
-    const songStartSec = Math.max(0, Math.min(900, Number(req.body.songStartSec) || 0));
-    const songDurationSec = Math.max(5, Math.min(60, Number(req.body.songDurationSec) || 15));
+    const songStartSec = Math.max(0, Math.min(1800, Number(req.body.songStartSec) || 0));
+    const songDurationSec = Math.max(5, Math.min(90, Number(req.body.songDurationSec) || 15));
 
     if (!imageUrl && !caption) {
       return res.status(400).json({ error: 'Please add a photo/video or write a caption' });
@@ -365,8 +365,8 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
   }
   const song = (req.body.song || '').trim().slice(0, 80);
   const songPreviewUrl = (req.body.songPreviewUrl || '').trim().slice(0, 400);
-  const songStartSec = Math.max(0, Math.min(900, Number(req.body.songStartSec) || 0));
-  const songDurationSec = Math.max(5, Math.min(60, Number(req.body.songDurationSec) || 15));
+  const songStartSec = Math.max(0, Math.min(1800, Number(req.body.songStartSec) || 0));
+  const songDurationSec = Math.max(5, Math.min(90, Number(req.body.songDurationSec) || 15));
   const mediaTransform =
     typeof req.body.mediaTransform === 'string'
       ? req.body.mediaTransform.slice(0, 2000)

@@ -42,6 +42,22 @@ function CapturedVideoPreview({ uri, style }) {
       style={style}
       contentFit="contain"
       surfaceType="textureView"
+      nativeControls={false}
+    />
+  );
+}
+
+function PostVideoPreview({ uri, style }) {
+  const player = useVideoPlayer(uri, (p) => {
+    p.loop = true;
+    p.play();
+  });
+  return (
+    <VideoView
+      player={player}
+      style={style}
+      contentFit="contain"
+      surfaceType="textureView"
       nativeControls
     />
   );
@@ -73,7 +89,7 @@ export default function CameraScreen({ navigation }) {
   const [facing, setFacing] = useState('back');
   const [flash, setFlash] = useState('off');
   const [recording, setRecording] = useState(false);
-  const [filter, setFilter] = useState('retro');
+  const [filter, setFilter] = useState('original');
 
   // Captured media array (Story uses 1 item; Post supports multiple photos & videos)
   const [mediaAssets, setMediaAssets] = useState([]);
@@ -81,11 +97,15 @@ export default function CameraScreen({ navigation }) {
   const [selectedSong, setSelectedSong] = useState(null); // { label, previewUrl, startSec, durationSec }
   const [songModal, setSongModal] = useState(false);
 
+  // Fullscreen Story Studio tool toggles
+  const [showFiltersStrip, setShowFiltersStrip] = useState(false);
+  const [showCaptionInput, setShowCaptionInput] = useState(false);
+
   // Story by-hand Pinch-to-Zoom & Drag state (for photo/video)
   const [storyScale, setStoryScale] = useState(1);
   const [storyPos, setStoryPos] = useState({ x: 0, y: 0 });
   const canvasGestureRef = useRef({
-    mode: 'none', // 'pan' | 'pinch'
+    mode: 'none',
     startX: 0,
     startY: 0,
     baseX: 0,
@@ -95,7 +115,7 @@ export default function CameraScreen({ navigation }) {
     targetId: null,
   });
 
-  // Instagram-style Story Text Overlays (draggable + pinch-resizable by hand!)
+  // Instagram-style Story Text Overlays (10 styles, draggable + pinch-resizable!)
   const [textOverlays, setTextOverlays] = useState([]);
   const [selectedTextId, setSelectedTextId] = useState(null);
   const [textModalOpen, setTextModalOpen] = useState(false);
@@ -105,20 +125,19 @@ export default function CameraScreen({ navigation }) {
   const [draftColor, setDraftColor] = useState('#FFFFFF');
   const stickerTouchRef = useRef({ id: null, startX: 0, startY: 0, baseX: 0, baseY: 0, moved: false });
 
-  // Story Audience Sheet (Public Story vs Close Friends / Private Story)
-  const [storyAudienceModal, setStoryAudienceModal] = useState(false);
-  const [showFriendPicker, setShowFriendPicker] = useState(false);
+  // Close Friends Picker Modal
+  const [closeFriendsModal, setCloseFriendsModal] = useState(false);
   const [friends, setFriends] = useState([]);
   const [selectedFriends, setSelectedFriends] = useState([]);
   const [posting, setPosting] = useState(false);
 
   useEffect(() => {
-    if (storyAudienceModal && token) {
+    if (closeFriendsModal && token) {
       apiFetch('/api/friends', { token })
         .then((d) => setFriends(d.friends || []))
         .catch(() => {});
     }
-  }, [storyAudienceModal, token]);
+  }, [closeFriendsModal, token]);
 
   const activeFilterObj = PHOTO_FILTERS.find((f) => f.id === filter) || PHOTO_FILTERS[0];
   const hasMedia = mediaAssets.length > 0;
@@ -132,6 +151,8 @@ export default function CameraScreen({ navigation }) {
     setStoryPos({ x: 0, y: 0 });
     setTextOverlays([]);
     setSelectedTextId(null);
+    setShowFiltersStrip(false);
+    setShowCaptionInput(false);
   }
 
   async function handleShutterPress() {
@@ -299,13 +320,12 @@ export default function CameraScreen({ navigation }) {
         isFormData,
       });
 
-      setStoryAudienceModal(false);
-      setShowFriendPicker(false);
+      setCloseFriendsModal(false);
       setSelectedFriends([]);
       resetComposer();
       Alert.alert(
-        isPrivate ? 'Close Friends Story Posted' : 'Story Posted',
-        isPrivate ? 'Only selected friends can see this story!' : 'Visible to your friends!'
+        isPrivate ? 'Close Friends Story Shared' : 'Story Shared',
+        isPrivate ? 'Only selected close friends can see this story!' : 'Your story is live!'
       );
       navigation.navigate('Home');
     } catch (err) {
@@ -353,7 +373,7 @@ export default function CameraScreen({ navigation }) {
     }
   }
 
-  // By-hand 1-finger drag + 2-finger pinch-to-zoom on Story Canvas (media or selected text sticker)
+  // Fullscreen Story Studio by-hand 1-finger drag + 2-finger pinch-to-zoom (ZERO scroll!)
   function handleCanvasTouchStart(e) {
     const touches = e.nativeEvent.touches || [];
     if (touches.length >= 2) {
@@ -427,7 +447,7 @@ export default function CameraScreen({ navigation }) {
         return;
       }
 
-      const nextScale = Math.max(0.4, Math.min(3.2, g.baseScale * (dist / g.startDist)));
+      const nextScale = Math.max(0.35, Math.min(3.5, g.baseScale * (dist / g.startDist)));
       const dx = mid.x - g.startX;
       const dy = mid.y - g.startY;
       if (g.targetId) {
@@ -437,8 +457,8 @@ export default function CameraScreen({ navigation }) {
               ? {
                   ...o,
                   scale: nextScale,
-                  x: Math.max(-135, Math.min(135, g.baseX + dx)),
-                  y: Math.max(-175, Math.min(175, g.baseY + dy)),
+                  x: Math.max(-160, Math.min(160, g.baseX + dx)),
+                  y: Math.max(-260, Math.min(260, g.baseY + dy)),
                 }
               : o
           )
@@ -446,8 +466,8 @@ export default function CameraScreen({ navigation }) {
       } else {
         setStoryScale(nextScale);
         setStoryPos({
-          x: Math.max(-140, Math.min(140, g.baseX + dx)),
-          y: Math.max(-165, Math.min(165, g.baseY + dy)),
+          x: Math.max(-180, Math.min(180, g.baseX + dx)),
+          y: Math.max(-260, Math.min(260, g.baseY + dy)),
         });
       }
       return;
@@ -457,8 +477,8 @@ export default function CameraScreen({ navigation }) {
       const dx = (touches[0].pageX ?? g.startX) - g.startX;
       const dy = (touches[0].pageY ?? g.startY) - g.startY;
       setStoryPos({
-        x: Math.max(-140, Math.min(140, g.baseX + dx)),
-        y: Math.max(-165, Math.min(165, g.baseY + dy)),
+        x: Math.max(-180, Math.min(180, g.baseX + dx)),
+        y: Math.max(-260, Math.min(260, g.baseY + dy)),
       });
     }
   }
@@ -467,7 +487,6 @@ export default function CameraScreen({ navigation }) {
     canvasGestureRef.current.mode = 'none';
   }
 
-  // Per-sticker 1-finger drag + tap-to-select/edit
   function onStickerTouchStart(e, overlay) {
     e.stopPropagation();
     const touches = e.nativeEvent.touches || [];
@@ -505,8 +524,8 @@ export default function CameraScreen({ navigation }) {
         o.id === st.id
           ? {
               ...o,
-              x: Math.max(-135, Math.min(135, st.baseX + dx)),
-              y: Math.max(-175, Math.min(175, st.baseY + dy)),
+              x: Math.max(-160, Math.min(160, st.baseX + dx)),
+              y: Math.max(-260, Math.min(260, st.baseY + dy)),
             }
           : o
       )
@@ -516,7 +535,6 @@ export default function CameraScreen({ navigation }) {
   function onStickerTouchEnd(e, overlay) {
     e.stopPropagation();
     if (!stickerTouchRef.current.moved && canvasGestureRef.current.mode !== 'pinch') {
-      // Quick tap selects sticker; tapping already-selected sticker opens edit modal
       if (selectedTextId === overlay.id) {
         openTextEditor(overlay);
       } else {
@@ -583,13 +601,384 @@ export default function CameraScreen({ navigation }) {
     const isStory = targetMode === 'story';
     const isVid = primaryAsset?.type === 'video';
 
+    if (isStory) {
+      /* FULLSCREEN NON-SCROLLING INSTAGRAM STORY EDITOR */
+      return (
+        <View style={styles.fullStoryRoot}>
+          {/* Fullscreen Touch Canvas (Zero ScrollView interference!) */}
+          <View
+            style={styles.fullStoryCanvas}
+            onTouchStart={handleCanvasTouchStart}
+            onTouchMove={handleCanvasTouchMove}
+            onTouchEnd={handleCanvasTouchEnd}
+          >
+            <View
+              pointerEvents="none"
+              style={[
+                styles.storyMediaTransformWrap,
+                {
+                  transform: [
+                    { translateX: storyPos.x },
+                    { translateY: storyPos.y },
+                    { scale: storyScale },
+                  ],
+                },
+              ]}
+            >
+              {isVid ? (
+                <CapturedVideoPreview uri={primaryAsset.uri} style={{ width: '100%', height: '100%' }} />
+              ) : (
+                <FilteredPhoto
+                  uri={primaryAsset.uri}
+                  filter={filter}
+                  style={{ width: '100%', height: '100%' }}
+                  resizeMode="contain"
+                />
+              )}
+            </View>
+
+            {/* Draggable & 2-Finger Pinchable Text Stickers */}
+            {textOverlays.map((ov) => {
+              const isSel = selectedTextId === ov.id;
+              return (
+                <View
+                  key={ov.id}
+                  onTouchStart={(e) => onStickerTouchStart(e, ov)}
+                  onTouchMove={onStickerTouchMove}
+                  onTouchEnd={(e) => onStickerTouchEnd(e, ov)}
+                  style={[
+                    styles.stickerSlot,
+                    isSel && styles.stickerSelectedRing,
+                    {
+                      transform: [
+                        { translateX: ov.x },
+                        { translateY: ov.y },
+                        { scale: ov.scale || 1 },
+                      ],
+                    },
+                  ]}
+                >
+                  <StoryTextBubble overlay={ov} />
+                </View>
+              );
+            })}
+          </View>
+
+          {/* Instagram Floating Top Toolbar */}
+          <SafeAreaView edges={['top']} style={styles.igTopToolsOverlay} pointerEvents="box-none">
+            <View style={styles.igTopToolsRow}>
+              <TouchableOpacity onPress={resetComposer} style={styles.igToolCircle}>
+                <Ionicons name="close" size={23} color="#fff" />
+              </TouchableOpacity>
+
+              <View style={styles.igRightTools}>
+                <TouchableOpacity onPress={() => openTextEditor(null)} style={styles.igToolCircle}>
+                  <Text style={{ color: '#fff', fontWeight: '900', fontSize: 15 }}>Aa</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setSongModal(true)}
+                  style={[styles.igToolCircle, selectedSong && { backgroundColor: '#3B82F6' }]}
+                >
+                  <Ionicons name="musical-notes" size={20} color="#fff" />
+                </TouchableOpacity>
+                {!isVid && (
+                  <TouchableOpacity
+                    onPress={() => setShowFiltersStrip((v) => !v)}
+                    style={[styles.igToolCircle, showFiltersStrip && { backgroundColor: '#3B82F6' }]}
+                  >
+                    <Ionicons name="color-wand-outline" size={20} color="#fff" />
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  onPress={() => setShowCaptionInput((v) => !v)}
+                  style={[styles.igToolCircle, showCaptionInput && { backgroundColor: '#3B82F6' }]}
+                >
+                  <Ionicons name="chatbox-ellipses-outline" size={20} color="#fff" />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setTargetMode('post')}
+                  style={styles.igSwitchPostBtn}
+                >
+                  <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>Post</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* Floating Music Badge (Tap to re-cut Start/End) */}
+            {selectedSong && (
+              <View style={styles.igSongPill}>
+                <TouchableOpacity
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}
+                  onPress={() => setSongModal(true)}
+                >
+                  <Ionicons name="musical-notes" size={14} color="#60A5FA" />
+                  <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }} numberOfLines={1}>
+                    {selectedSong.label} ({selectedSong.startSec}s–{selectedSong.startSec + selectedSong.durationSec}s)
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setSelectedSong(null)} style={{ paddingLeft: 6 }}>
+                  <Ionicons name="close-circle" size={16} color="rgba(255,255,255,0.75)" />
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {/* Quick Edit / Delete pill for selected Text Sticker */}
+            {selectedTextId && (
+              <View style={styles.igSelectedTextBar}>
+                <TouchableOpacity
+                  style={styles.selToolBtn}
+                  onPress={() => {
+                    const found = textOverlays.find((o) => o.id === selectedTextId);
+                    if (found) openTextEditor(found);
+                  }}
+                >
+                  <Ionicons name="create-outline" size={14} color="#fff" />
+                  <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>Edit Text</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.selToolBtn, { backgroundColor: '#DC2626' }]}
+                  onPress={() => {
+                    setTextOverlays((prev) => prev.filter((o) => o.id !== selectedTextId));
+                    setSelectedTextId(null);
+                  }}
+                >
+                  <Ionicons name="trash-outline" size={14} color="#fff" />
+                </TouchableOpacity>
+              </View>
+            )}
+          </SafeAreaView>
+
+          {/* Instagram Floating Bottom Dock: Optional Filters + Caption + Your Story / Close Friends */}
+          <KeyboardAvoidingView behavior="padding" style={styles.igBottomDock}>
+            <SafeAreaView edges={['bottom']} style={{ gap: 10 }}>
+              {showFiltersStrip && !isVid && (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ paddingHorizontal: 14, gap: 8 }}
+                >
+                  {PHOTO_FILTERS.map((f) => {
+                    const active = filter === f.id;
+                    return (
+                      <TouchableOpacity
+                        key={f.id}
+                        style={[
+                          styles.liveFilterChip,
+                          active && styles.liveFilterChipActive,
+                        ]}
+                        onPress={() => setFilter(f.id)}
+                      >
+                        <Text style={{ color: active ? '#000' : '#fff', fontSize: 12, fontWeight: '700' }}>
+                          {f.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              )}
+
+              {showCaptionInput && (
+                <View style={styles.igCaptionFloat}>
+                  <TextInput
+                    style={styles.igCaptionInput}
+                    placeholder="Add a caption..."
+                    placeholderTextColor="rgba(255,255,255,0.6)"
+                    value={caption}
+                    onChangeText={setCaption}
+                  />
+                </View>
+              )}
+
+              <View style={styles.igShareBottomRow}>
+                <TouchableOpacity
+                  style={styles.igYourStoryBtn}
+                  onPress={() => submitStory(false)}
+                  disabled={posting}
+                >
+                  <Ionicons name="earth-outline" size={18} color="#111827" />
+                  <Text style={{ color: '#111827', fontWeight: '800', fontSize: 14 }}>
+                    {posting ? 'Sharing...' : 'Your Story'}
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.igCloseFriendsBtn}
+                  onPress={() => setCloseFriendsModal(true)}
+                  disabled={posting}
+                >
+                  <Ionicons name="star" size={16} color="#fff" />
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>
+                    Close Friends
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </SafeAreaView>
+          </KeyboardAvoidingView>
+
+          <SongPickerModal
+            visible={songModal}
+            onClose={() => setSongModal(false)}
+            onSelect={setSelectedSong}
+          />
+
+          {/* 10-Style Instagram Text Editor Modal */}
+          <Modal
+            visible={textModalOpen}
+            transparent
+            animationType="fade"
+            onRequestClose={() => setTextModalOpen(false)}
+          >
+            <KeyboardAvoidingView style={styles.textEditorBackdrop} behavior="padding">
+              <SafeAreaView style={{ flex: 1, justifyContent: 'space-between', padding: 16 }}>
+                <View style={styles.textEditorTopRow}>
+                  <TouchableOpacity onPress={() => setTextModalOpen(false)} style={{ padding: 8 }}>
+                    <Text style={{ color: '#fff', fontSize: 15, fontWeight: '600' }}>Cancel</Text>
+                  </TouchableOpacity>
+
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={{ gap: 8, paddingHorizontal: 6 }}
+                  >
+                    {STORY_TEXT_STYLES.map((st) => {
+                      const active = draftStyleId === st.id;
+                      return (
+                        <TouchableOpacity
+                          key={st.id}
+                          onPress={() => setDraftStyleId(st.id)}
+                          style={[
+                            styles.textStyleChip,
+                            active && { backgroundColor: '#fff' },
+                          ]}
+                        >
+                          <Text style={{ color: active ? '#111' : '#fff', fontSize: 12, fontWeight: '800' }}>
+                            {st.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+
+                  <TouchableOpacity onPress={saveTextOverlay} style={styles.textDoneBtn}>
+                    <Text style={{ color: '#111', fontWeight: '800', fontSize: 14 }}>Done</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.textEditorCenter}>
+                  <TextInput
+                    autoFocus
+                    multiline
+                    style={[
+                      styles.textEditorInput,
+                      {
+                        color: draftColor,
+                        fontWeight:
+                          STORY_TEXT_STYLES.find((s) => s.id === draftStyleId)?.fontWeight || '700',
+                        fontStyle:
+                          STORY_TEXT_STYLES.find((s) => s.id === draftStyleId)?.fontStyle || 'normal',
+                        fontFamily:
+                          STORY_TEXT_STYLES.find((s) => s.id === draftStyleId)?.fontFamily,
+                      },
+                    ]}
+                    placeholder="Type something..."
+                    placeholderTextColor="rgba(255,255,255,0.45)"
+                    value={draftText}
+                    onChangeText={setDraftText}
+                  />
+                </View>
+
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.colorSwatchesRow}
+                >
+                  {STORY_TEXT_COLORS.map((c) => {
+                    const selected = draftColor === c;
+                    return (
+                      <TouchableOpacity
+                        key={c}
+                        onPress={() => setDraftColor(c)}
+                        style={[
+                          styles.colorDot,
+                          { backgroundColor: c },
+                          selected && styles.colorDotActive,
+                        ]}
+                      />
+                    );
+                  })}
+                </ScrollView>
+              </SafeAreaView>
+            </KeyboardAvoidingView>
+          </Modal>
+
+          {/* Close Friends Picker Modal */}
+          <Modal visible={closeFriendsModal} transparent animationType="slide">
+            <View style={styles.sheetBackdrop}>
+              <View style={[styles.sheetCard, { backgroundColor: theme.surface }]}>
+                <Text style={[styles.sheetTitle, { color: theme.ink }]}>Choose Close Friends</Text>
+                <ScrollView style={{ maxHeight: 260, marginBottom: 12 }}>
+                  {friends.length === 0 ? (
+                    <Text style={{ color: theme.textMuted, fontSize: 13 }}>
+                      No friends added yet. Add friends first!
+                    </Text>
+                  ) : (
+                    friends.map((f) => {
+                      const checked = selectedFriends.includes(f.id);
+                      return (
+                        <TouchableOpacity
+                          key={f.id}
+                          style={[
+                            styles.friendPickRow,
+                            {
+                              backgroundColor: checked ? '#DCFCE7' : theme.surfaceMuted,
+                              borderColor: checked ? '#16A34A' : theme.border,
+                            },
+                          ]}
+                          onPress={() => toggleCloseFriend(f.id)}
+                        >
+                          <Avatar name={f.name} avatarUrl={f.avatar_url} color={f.avatar_color} size={36} />
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 14 }}>{f.name}</Text>
+                            <Text style={{ color: theme.textMuted, fontSize: 11 }}>@{f.username}</Text>
+                          </View>
+                          <Ionicons
+                            name={checked ? 'checkmark-circle' : 'ellipse-outline'}
+                            size={22}
+                            color={checked ? '#16A34A' : theme.placeholder}
+                          />
+                        </TouchableOpacity>
+                      );
+                    })
+                  )}
+                </ScrollView>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <TouchableOpacity onPress={() => setCloseFriendsModal(false)} style={{ padding: 10 }}>
+                    <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={{ backgroundColor: '#16A34A', paddingHorizontal: 20, paddingVertical: 12, borderRadius: 11 }}
+                    onPress={() => submitStory(true)}
+                    disabled={posting}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>
+                      {posting ? 'Posting...' : `Share (${selectedFriends.length})`}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          </Modal>
+        </View>
+      );
+    }
+
+    /* MULTI-MEDIA POST COMPOSER */
     return (
       <SafeAreaView style={[styles.reviewContainer, { backgroundColor: theme.bg }]}>
         <View style={styles.reviewTopBar}>
           <TouchableOpacity onPress={resetComposer} style={styles.iconCircle}>
             <Ionicons name="arrow-back" size={22} color={theme.ink} />
           </TouchableOpacity>
-
           <View style={[styles.modeSwitchTop, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}>
             {[
               { id: 'story', label: 'Story' },
@@ -609,152 +998,46 @@ export default function CameraScreen({ navigation }) {
               );
             })}
           </View>
-
-          {isStory ? (
-            <TouchableOpacity
-              onPress={() => openTextEditor(null)}
-              style={[styles.aaBtn, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
-            >
-              <Text style={{ color: theme.ink, fontWeight: '900', fontSize: 14 }}>Aa</Text>
-            </TouchableOpacity>
-          ) : (
-            <View style={{ width: 38 }} />
-          )}
+          <View style={{ width: 34 }} />
         </View>
 
         <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 34 }}>
-          {isStory ? (
-            /* Instagram Story Studio: 2-Finger Pinch & Drag Media + Draggable/Pinchable Text Stickers */
-            <View
-              style={styles.storyCanvas}
-              onTouchStart={handleCanvasTouchStart}
-              onTouchMove={handleCanvasTouchMove}
-              onTouchEnd={handleCanvasTouchEnd}
-            >
-              <View
-                pointerEvents="none"
-                style={[
-                  styles.storyMediaTransformWrap,
-                  {
-                    transform: [
-                      { translateX: storyPos.x },
-                      { translateY: storyPos.y },
-                      { scale: storyScale },
-                    ],
-                  },
-                ]}
-              >
-                {isVid ? (
-                  <CapturedVideoPreview uri={primaryAsset.uri} style={{ width: '100%', height: '100%' }} />
-                ) : (
-                  <FilteredPhoto
-                    uri={primaryAsset.uri}
-                    filter={filter}
-                    style={{ width: '100%', height: '100%' }}
-                    resizeMode="contain"
-                  />
-                )}
-              </View>
-
-              {/* Draggable & 2-Finger Pinchable Text Stickers */}
-              {textOverlays.map((ov) => {
-                const isSel = selectedTextId === ov.id;
-                return (
-                  <View
-                    key={ov.id}
-                    onTouchStart={(e) => onStickerTouchStart(e, ov)}
-                    onTouchMove={onStickerTouchMove}
-                    onTouchEnd={(e) => onStickerTouchEnd(e, ov)}
-                    style={[
-                      styles.stickerSlot,
-                      isSel && styles.stickerSelectedRing,
-                      {
-                        transform: [
-                          { translateX: ov.x },
-                          { translateY: ov.y },
-                          { scale: ov.scale || 1 },
-                        ],
-                      },
-                    ]}
-                  >
-                    <StoryTextBubble overlay={ov} />
+          <View style={{ marginBottom: 12 }}>
+            <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}>
+              {mediaAssets.map((asset, idx) => (
+                <View key={`${asset.uri}_${idx}`} style={styles.carouselSlide}>
+                  {asset.type === 'video' ? (
+                    <PostVideoPreview uri={asset.uri} style={styles.capturedPreview} />
+                  ) : (
+                    <FilteredPhoto uri={asset.uri} filter={filter} style={styles.capturedPreview} />
+                  )}
+                  <View style={styles.slideCountBadge}>
+                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>
+                      {idx + 1} / {mediaAssets.length}
+                    </Text>
                   </View>
-                );
-              })}
-
-              {/* Quick Edit / Delete pill for currently selected text sticker */}
-              {selectedTextId && (
-                <View style={styles.selectedTextBar}>
-                  <TouchableOpacity
-                    style={styles.selToolBtn}
-                    onPress={() => {
-                      const found = textOverlays.find((o) => o.id === selectedTextId);
-                      if (found) openTextEditor(found);
-                    }}
-                  >
-                    <Ionicons name="create-outline" size={14} color="#fff" />
-                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>Edit Text</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.selToolBtn, { backgroundColor: '#DC2626' }]}
-                    onPress={() => {
-                      setTextOverlays((prev) => prev.filter((o) => o.id !== selectedTextId));
-                      setSelectedTextId(null);
-                    }}
-                  >
-                    <Ionicons name="trash-outline" size={14} color="#fff" />
-                  </TouchableOpacity>
+                  {mediaAssets.length > 1 && (
+                    <TouchableOpacity
+                      style={styles.removeSlideBtn}
+                      onPress={() => setMediaAssets((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      <Ionicons name="close" size={16} color="#fff" />
+                    </TouchableOpacity>
+                  )}
                 </View>
-              )}
+              ))}
+            </ScrollView>
 
-              <View style={styles.storyHintPill} pointerEvents="none">
-                <Ionicons name="hand-left-outline" size={13} color="#fff" />
-                <Text style={{ color: '#fff', fontSize: 11, fontWeight: '600' }}>
-                  {selectedTextId
-                    ? 'Pinch with 2 fingers to resize text • Drag to move'
-                    : 'Pinch 2 fingers to zoom • Drag to move • Aa for text'}
-                </Text>
-              </View>
-            </View>
-          ) : (
-            /* Multi-Media Post Carousel Preview */
-            <View style={{ marginBottom: 12 }}>
-              <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}>
-                {mediaAssets.map((asset, idx) => (
-                  <View key={`${asset.uri}_${idx}`} style={styles.carouselSlide}>
-                    {asset.type === 'video' ? (
-                      <CapturedVideoPreview uri={asset.uri} style={styles.capturedPreview} />
-                    ) : (
-                      <FilteredPhoto uri={asset.uri} filter={filter} style={styles.capturedPreview} />
-                    )}
-                    <View style={styles.slideCountBadge}>
-                      <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>
-                        {idx + 1} / {mediaAssets.length}
-                      </Text>
-                    </View>
-                    {mediaAssets.length > 1 && (
-                      <TouchableOpacity
-                        style={styles.removeSlideBtn}
-                        onPress={() => setMediaAssets((prev) => prev.filter((_, i) => i !== idx))}
-                      >
-                        <Ionicons name="close" size={16} color="#fff" />
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                ))}
-              </ScrollView>
-
-              <TouchableOpacity
-                style={[styles.addMoreBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
-                onPress={() => pickFromGallery(true)}
-              >
-                <Ionicons name="images-outline" size={17} color={theme.accent} />
-                <Text style={{ color: theme.accentText, fontSize: 13, fontWeight: '700' }}>
-                  + Add More Photos / Videos ({mediaAssets.length}/10)
-                </Text>
-              </TouchableOpacity>
-            </View>
-          )}
+            <TouchableOpacity
+              style={[styles.addMoreBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
+              onPress={() => pickFromGallery(true)}
+            >
+              <Ionicons name="images-outline" size={17} color={theme.accent} />
+              <Text style={{ color: theme.accentText, fontSize: 13, fontWeight: '700' }}>
+                + Add More Photos / Videos ({mediaAssets.length}/10)
+              </Text>
+            </TouchableOpacity>
+          </View>
 
           {!isVid && (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 10 }}>
@@ -780,13 +1063,12 @@ export default function CameraScreen({ navigation }) {
 
           <TextInput
             style={[styles.input, { backgroundColor: theme.surface, color: theme.ink, borderColor: theme.border }]}
-            placeholder={isStory ? 'Optional story caption...' : 'Write a caption for your post...'}
+            placeholder="Write a caption for your post..."
             placeholderTextColor={theme.placeholder}
             value={caption}
             onChangeText={setCaption}
           />
 
-          {/* Music Selector + By-Hand Part Scrubber */}
           <TouchableOpacity
             style={[styles.songBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
             onPress={() => setSongModal(true)}
@@ -801,11 +1083,11 @@ export default function CameraScreen({ navigation }) {
                 }}
                 numberOfLines={1}
               >
-                {selectedSong ? selectedSong.label : 'Add & edit music / song part...'}
+                {selectedSong ? selectedSong.label : 'Add & cut song (Start & End)...'}
               </Text>
               {selectedSong && (
                 <Text style={{ color: theme.accentText, fontSize: 11, fontWeight: '600', marginTop: 2 }}>
-                  Clip: {selectedSong.startSec || 0}s – {(selectedSong.startSec || 0) + (selectedSong.durationSec || 15)}s (tap to change)
+                  Clip: {selectedSong.startSec || 0}s – {(selectedSong.startSec || 0) + (selectedSong.durationSec || 15)}s ({selectedSong.durationSec}s)
                 </Text>
               )}
             </View>
@@ -818,32 +1100,16 @@ export default function CameraScreen({ navigation }) {
             )}
           </TouchableOpacity>
 
-          {isStory ? (
-            <TouchableOpacity
-              style={[styles.primaryFullBtn, { backgroundColor: theme.primary }]}
-              onPress={() => {
-                setShowFriendPicker(false);
-                setStoryAudienceModal(true);
-              }}
-              disabled={posting}
-            >
-              <Ionicons name="add-circle-outline" size={20} color={theme.primaryText || '#fff'} />
-              <Text style={{ color: theme.primaryText || '#fff', fontWeight: '800', fontSize: 15 }}>
-                {posting ? 'Uploading...' : 'Share to Story'}
-              </Text>
-            </TouchableOpacity>
-          ) : (
-            <TouchableOpacity
-              style={[styles.primaryFullBtn, { backgroundColor: theme.primary }]}
-              onPress={submitToPost}
-              disabled={posting}
-            >
-              <Ionicons name="checkmark-circle" size={20} color={theme.primaryText || '#fff'} />
-              <Text style={{ color: theme.primaryText || '#fff', fontWeight: '800', fontSize: 15 }}>
-                {posting ? 'Posting...' : `Publish Post (${mediaAssets.length} item${mediaAssets.length > 1 ? 's' : ''})`}
-              </Text>
-            </TouchableOpacity>
-          )}
+          <TouchableOpacity
+            style={[styles.primaryFullBtn, { backgroundColor: theme.primary }]}
+            onPress={submitToPost}
+            disabled={posting}
+          >
+            <Ionicons name="checkmark-circle" size={20} color={theme.primaryText || '#fff'} />
+            <Text style={{ color: theme.primaryText || '#fff', fontWeight: '800', fontSize: 15 }}>
+              {posting ? 'Posting...' : `Publish Post (${mediaAssets.length} item${mediaAssets.length > 1 ? 's' : ''})`}
+            </Text>
+          </TouchableOpacity>
         </ScrollView>
 
         <SongPickerModal
@@ -851,199 +1117,6 @@ export default function CameraScreen({ navigation }) {
           onClose={() => setSongModal(false)}
           onSelect={setSelectedSong}
         />
-
-        {/* Instagram-Style Text Overlay Editor Modal */}
-        <Modal
-          visible={textModalOpen}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setTextModalOpen(false)}
-        >
-          <KeyboardAvoidingView style={styles.textEditorBackdrop} behavior="padding">
-            <SafeAreaView style={{ flex: 1, justifyContent: 'space-between', padding: 16 }}>
-              <View style={styles.textEditorTopRow}>
-                <TouchableOpacity onPress={() => setTextModalOpen(false)} style={{ padding: 8 }}>
-                  <Text style={{ color: '#fff', fontSize: 15, fontWeight: '600' }}>Cancel</Text>
-                </TouchableOpacity>
-
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-                  {STORY_TEXT_STYLES.map((st) => {
-                    const active = draftStyleId === st.id;
-                    return (
-                      <TouchableOpacity
-                        key={st.id}
-                        onPress={() => setDraftStyleId(st.id)}
-                        style={[
-                          styles.textStyleChip,
-                          active && { backgroundColor: '#fff' },
-                        ]}
-                      >
-                        <Text style={{ color: active ? '#111' : '#fff', fontSize: 12, fontWeight: '800' }}>
-                          {st.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
-
-                <TouchableOpacity onPress={saveTextOverlay} style={styles.textDoneBtn}>
-                  <Text style={{ color: '#111', fontWeight: '800', fontSize: 14 }}>Done</Text>
-                </TouchableOpacity>
-              </View>
-
-              <View style={styles.textEditorCenter}>
-                <TextInput
-                  autoFocus
-                  multiline
-                  style={[
-                    styles.textEditorInput,
-                    {
-                      color: draftColor,
-                      fontWeight:
-                        STORY_TEXT_STYLES.find((s) => s.id === draftStyleId)?.fontWeight || '700',
-                      fontFamily:
-                        STORY_TEXT_STYLES.find((s) => s.id === draftStyleId)?.fontFamily,
-                    },
-                  ]}
-                  placeholder="Type something..."
-                  placeholderTextColor="rgba(255,255,255,0.45)"
-                  value={draftText}
-                  onChangeText={setDraftText}
-                />
-              </View>
-
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.colorSwatchesRow}
-              >
-                {STORY_TEXT_COLORS.map((c) => {
-                  const selected = draftColor === c;
-                  return (
-                    <TouchableOpacity
-                      key={c}
-                      onPress={() => setDraftColor(c)}
-                      style={[
-                        styles.colorDot,
-                        { backgroundColor: c },
-                        selected && styles.colorDotActive,
-                      ]}
-                    />
-                  );
-                })}
-              </ScrollView>
-            </SafeAreaView>
-          </KeyboardAvoidingView>
-        </Modal>
-
-        {/* Public Story vs Close Friends / Private Story Modal */}
-        <Modal visible={storyAudienceModal} transparent animationType="slide">
-          <View style={styles.sheetBackdrop}>
-            <View style={[styles.sheetCard, { backgroundColor: theme.surface }]}>
-              <Text style={[styles.sheetTitle, { color: theme.ink }]}>
-                {showFriendPicker ? 'Choose Close Friends' : 'Share Story To'}
-              </Text>
-
-              {!showFriendPicker ? (
-                <View style={{ gap: 10 }}>
-                  <TouchableOpacity
-                    style={[styles.audCard, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
-                    onPress={() => submitStory(false)}
-                    disabled={posting}
-                  >
-                    <View style={[styles.audIcon, { backgroundColor: theme.accentSoft }]}>
-                      <Ionicons name="earth-outline" size={20} color={theme.accentText} />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 15 }}>Public Story</Text>
-                      <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-                        All your friends can view this story
-                      </Text>
-                    </View>
-                    <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[styles.audCard, { backgroundColor: theme.surfaceMuted, borderColor: '#16A34A' }]}
-                    onPress={() => setShowFriendPicker(true)}
-                  >
-                    <View style={[styles.audIcon, { backgroundColor: '#DCFCE7' }]}>
-                      <Ionicons name="star" size={19} color="#16A34A" />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 15 }}>
-                        Close Friends (Private Story)
-                      </Text>
-                      <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-                        Pick specific friends • green ring badge
-                      </Text>
-                    </View>
-                    <Ionicons name="chevron-forward" size={18} color="#16A34A" />
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    onPress={() => setStoryAudienceModal(false)}
-                    style={{ alignSelf: 'center', padding: 10 }}
-                  >
-                    <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
-                  </TouchableOpacity>
-                </View>
-              ) : (
-                <View>
-                  <ScrollView style={{ maxHeight: 260, marginBottom: 12 }}>
-                    {friends.length === 0 ? (
-                      <Text style={{ color: theme.textMuted, fontSize: 13 }}>
-                        No friends added yet. Add friends first!
-                      </Text>
-                    ) : (
-                      friends.map((f) => {
-                        const checked = selectedFriends.includes(f.id);
-                        return (
-                          <TouchableOpacity
-                            key={f.id}
-                            style={[
-                              styles.friendPickRow,
-                              {
-                                backgroundColor: checked ? '#DCFCE7' : theme.surfaceMuted,
-                                borderColor: checked ? '#16A34A' : theme.border,
-                              },
-                            ]}
-                            onPress={() => toggleCloseFriend(f.id)}
-                          >
-                            <Avatar name={f.name} avatarUrl={f.avatar_url} color={f.avatar_color} size={36} />
-                            <View style={{ flex: 1 }}>
-                              <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 14 }}>{f.name}</Text>
-                              <Text style={{ color: theme.textMuted, fontSize: 11 }}>@{f.username}</Text>
-                            </View>
-                            <Ionicons
-                              name={checked ? 'checkmark-circle' : 'ellipse-outline'}
-                              size={22}
-                              color={checked ? '#16A34A' : theme.placeholder}
-                            />
-                          </TouchableOpacity>
-                        );
-                      })
-                    )}
-                  </ScrollView>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <TouchableOpacity onPress={() => setShowFriendPicker(false)} style={{ padding: 10 }}>
-                      <Text style={{ color: theme.textMuted, fontWeight: '600' }}>← Back</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={{ backgroundColor: '#16A34A', paddingHorizontal: 20, paddingVertical: 12, borderRadius: 11 }}
-                      onPress={() => submitStory(true)}
-                      disabled={posting}
-                    >
-                      <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>
-                        {posting ? 'Posting...' : `Share (${selectedFriends.length})`}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
-            </View>
-          </View>
-        </Modal>
       </SafeAreaView>
     );
   }
@@ -1222,73 +1295,142 @@ const styles = StyleSheet.create({
   sideActionBtn: { width: 48, height: 48, borderRadius: 24, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center' },
   shutterOuter: { width: 76, height: 76, borderRadius: 38, borderWidth: 4, borderColor: '#fff', alignItems: 'center', justifyContent: 'center' },
   shutterInner: { width: 60, height: 60, borderRadius: 30, backgroundColor: '#fff' },
-  targetSwitchRow: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 18,
-    marginTop: 14,
-  },
+  targetSwitchRow: { flexDirection: 'row', justifyContent: 'center', gap: 18, marginTop: 14 },
   targetTab: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 16 },
   targetTabActive: { backgroundColor: 'rgba(255,255,255,0.2)' },
   permBox: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28 },
   permBtn: { marginTop: 18, paddingHorizontal: 24, paddingVertical: 13, borderRadius: 12 },
-  reviewContainer: { flex: 1 },
-  reviewTopBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 10 },
-  iconCircle: { padding: 6 },
-  modeSwitchTop: { flexDirection: 'row', padding: 3, borderRadius: 18, borderWidth: 1 },
-  modeSwitchChip: { paddingHorizontal: 14, paddingVertical: 5, borderRadius: 15 },
-  aaBtn: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 14, borderWidth: 1 },
-  storyCanvas: {
-    width: '100%',
-    height: 390,
-    backgroundColor: '#09090B',
-    borderRadius: 18,
-    overflow: 'hidden',
-    position: 'relative',
+
+  /* Fullscreen Instagram Story Editor */
+  fullStoryRoot: { flex: 1, backgroundColor: '#000' },
+  fullStoryCanvas: {
+    flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    overflow: 'hidden',
   },
   storyMediaTransformWrap: { width: '100%', height: '100%' },
-  stickerSlot: {
-    position: 'absolute',
-    zIndex: 15,
-    padding: 4,
-  },
+  stickerSlot: { position: 'absolute', zIndex: 15, padding: 4 },
   stickerSelectedRing: {
     borderWidth: 1.5,
     borderStyle: 'dashed',
     borderColor: '#60A5FA',
     borderRadius: 10,
   },
-  selectedTextBar: {
+  igTopToolsOverlay: {
     position: 'absolute',
-    top: 10,
-    right: 10,
-    zIndex: 25,
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 30,
+    paddingHorizontal: 14,
+    paddingTop: 8,
+    gap: 10,
+  },
+  igTopToolsRow: {
     flexDirection: 'row',
-    gap: 6,
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  igRightTools: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  igToolCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(0,0,0,0.52)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.2)',
+  },
+  igSwitchPostBtn: {
+    paddingHorizontal: 12,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(0,0,0,0.52)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.2)',
+  },
+  igSongPill: {
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(15,23,42,0.78)',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.2)',
+    maxWidth: '88%',
+  },
+  igSelectedTextBar: {
+    alignSelf: 'center',
+    flexDirection: 'row',
+    gap: 8,
   },
   selToolBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
     backgroundColor: 'rgba(15,23,42,0.85)',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
   },
-  storyHintPill: {
+  igBottomDock: {
     position: 'absolute',
-    bottom: 10,
-    alignSelf: 'center',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 30,
+    paddingBottom: 10,
+  },
+  igCaptionFloat: { paddingHorizontal: 14 },
+  igCaptionInput: {
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    color: '#fff',
+    borderRadius: 18,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.25)',
+    fontSize: 14,
+  },
+  igShareBottomRow: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingBottom: 4,
+  },
+  igYourStoryBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 14,
+    justifyContent: 'center',
+    gap: 7,
+    backgroundColor: '#FFFFFF',
+    paddingVertical: 14,
+    borderRadius: 24,
   },
+  igCloseFriendsBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    backgroundColor: '#16A34A',
+    paddingVertical: 14,
+    borderRadius: 24,
+  },
+
+  /* Post Composer */
+  reviewContainer: { flex: 1 },
+  reviewTopBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 10 },
+  iconCircle: { padding: 6 },
+  modeSwitchTop: { flexDirection: 'row', padding: 3, borderRadius: 18, borderWidth: 1 },
+  modeSwitchChip: { paddingHorizontal: 14, paddingVertical: 5, borderRadius: 15 },
   carouselSlide: { width: SCREEN_WIDTH - 28, position: 'relative' },
   capturedPreview: { width: '100%', height: 320, borderRadius: 16 },
   slideCountBadge: {
@@ -1325,8 +1467,9 @@ const styles = StyleSheet.create({
   input: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, borderWidth: 1, marginBottom: 10, fontSize: 14 },
   songBtn: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, borderWidth: 1, marginBottom: 14 },
   primaryFullBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 15, borderRadius: 12 },
-  textEditorBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.85)' },
-  textEditorTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+
+  textEditorBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.88)' },
+  textEditorTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   textStyleChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.4)' },
   textDoneBtn: { backgroundColor: '#fff', paddingHorizontal: 14, paddingVertical: 7, borderRadius: 16 },
   textEditorCenter: { flex: 1, justifyContent: 'center', alignItems: 'center' },
@@ -1337,7 +1480,5 @@ const styles = StyleSheet.create({
   sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
   sheetCard: { borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 20 },
   sheetTitle: { fontSize: 18, fontWeight: '800', marginBottom: 14 },
-  audCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 14, borderWidth: 1 },
-  audIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   friendPickRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 11, borderRadius: 12, borderWidth: 1, marginBottom: 8 },
 });

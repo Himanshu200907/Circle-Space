@@ -363,9 +363,13 @@ export default function StoryViewerModal({
       .catch(() => {});
   }, [visible, current?.id, isOwner, token]);
 
-  // Rock-solid wall-clock 50ms interval for photo stories (never freezes in Android Modal)
+  // Rock-solid wall-clock 50ms interval for photo stories (matches selected song clip duration like Instagram!)
   useEffect(() => {
     if (!visible || !current || isVideo || effectivePaused) return undefined;
+
+    const storyDurationMs = current?.song_preview_url
+      ? Math.max(5, Number(current.song_duration_sec || 15)) * 1000
+      : PHOTO_DURATION_MS;
 
     let lastTick = Date.now();
     const timer = setInterval(() => {
@@ -373,16 +377,16 @@ export default function StoryViewerModal({
       const delta = now - lastTick;
       lastTick = now;
       elapsedMsRef.current += delta;
-      const ratio = Math.min(1, elapsedMsRef.current / PHOTO_DURATION_MS);
+      const ratio = Math.min(1, elapsedMsRef.current / storyDurationMs);
       setProgressRatio(ratio);
-      if (elapsedMsRef.current >= PHOTO_DURATION_MS) {
+      if (elapsedMsRef.current >= storyDurationMs) {
         clearInterval(timer);
         handleNextRef.current();
       }
     }, 50);
 
     return () => clearInterval(timer);
-  }, [visible, current?.id, restartTick, isVideo, effectivePaused]);
+  }, [visible, current?.id, current?.song_preview_url, current?.song_duration_sec, restartTick, isVideo, effectivePaused]);
 
   // Background song playback seeking to user's selected startSec & durationSec (pause before remove!)
   useEffect(() => {
