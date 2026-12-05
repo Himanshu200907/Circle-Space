@@ -32,7 +32,7 @@ const uploadFile = multer({
       cb(null, `file_${Date.now()}_${Math.round(Math.random() * 1e6)}${ext}`);
     },
   }),
-  limits: { fileSize: 25 * 1024 * 1024 },
+  limits: { fileSize: 50 * 1024 * 1024 },
 });
 
 const router = express.Router();
@@ -134,11 +134,14 @@ router.post('/:groupId/file', authenticateToken, uploadFile.single('file'), (req
     return res.status(400).json({ error: 'File is required' });
   }
 
+  const rawType = String(req.body?.type || '').trim();
+  const msgType = ['photo', 'video', 'file'].includes(rawType) ? rawType : 'text';
+
   const result = db
     .prepare(
       'INSERT INTO messages (group_id, sender_id, type, content, file_url, file_name) VALUES (?, ?, ?, ?, ?, ?)'
     )
-    .run(groupId, req.user.id, 'text', fileName, fileUrl, fileName);
+    .run(groupId, req.user.id, msgType, fileName, fileUrl, fileName);
 
   const savedMsg = db
     .prepare(
@@ -222,7 +225,7 @@ router.delete('/:groupId/messages/:messageId', authenticateToken, (req, res) => 
   db.prepare('DELETE FROM messages WHERE id = ?').run(messageId);
 
   const uploadUrl = msg.file_url || (msg.type === 'voice' ? msg.content : '');
-  if (uploadUrl && uploadUrl.startsWith('/uploads/')) {
+  if (!msg.shared_story_id && uploadUrl && uploadUrl.startsWith('/uploads/')) {
     const filePath = path.join(__dirname, '..', '..', uploadUrl);
     if (fs.existsSync(filePath)) {
       try {

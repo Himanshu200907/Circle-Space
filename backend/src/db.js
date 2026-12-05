@@ -280,6 +280,13 @@ const migrations = [
   "ALTER TABLE personal_posts ADD COLUMN song_start_sec INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE personal_posts ADD COLUMN song_duration_sec INTEGER NOT NULL DEFAULT 15",
   "ALTER TABLE personal_posts ADD COLUMN media_items_json TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE personal_posts ADD COLUMN media_transform TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE direct_messages ADD COLUMN shared_story_id INTEGER",
+  "ALTER TABLE direct_messages ADD COLUMN shared_story_owner_id INTEGER",
+  "ALTER TABLE direct_messages ADD COLUMN shared_story_owner_username TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE messages ADD COLUMN shared_story_id INTEGER",
+  "ALTER TABLE messages ADD COLUMN shared_story_owner_id INTEGER",
+  "ALTER TABLE messages ADD COLUMN shared_story_owner_username TEXT NOT NULL DEFAULT ''",
 ];
 
 for (const sql of migrations) {

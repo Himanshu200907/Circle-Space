@@ -27,6 +27,7 @@ import {
   STORY_TEXT_COLORS,
   STORY_TEXT_STYLES,
   StoryTextBubble,
+  CustomColorBar,
 } from '../components/StoryOverlayRenderer';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -160,8 +161,8 @@ export default function CameraScreen({ navigation }) {
     if (captureMode === 'picture') {
       try {
         const photo = await cameraRef.current.takePictureAsync({
-          quality: 0.75,
-          base64: true,
+          quality: 1,
+          base64: false,
         });
         if (photo) {
           setStoryScale(1);
@@ -195,7 +196,7 @@ export default function CameraScreen({ navigation }) {
 
     try {
       setRecording(true);
-      const video = await cameraRef.current.recordAsync({ maxDuration: 30 });
+      const video = await cameraRef.current.recordAsync({ maxDuration: 60 });
       if (video?.uri) {
         setStoryScale(1);
         setStoryPos({ x: 0, y: 0 });
@@ -221,9 +222,9 @@ export default function CameraScreen({ navigation }) {
       mediaTypes: ['images', 'videos'],
       allowsMultipleSelection: allowMulti,
       selectionLimit: allowMulti ? 10 : 1,
-      quality: 0.75,
+      quality: 1,
       videoMaxDuration: 60,
-      base64: !allowMulti,
+      base64: false,
     });
     if (!res.canceled && res.assets?.length) {
       const normalized = res.assets.map((asset) => {
@@ -355,6 +356,22 @@ export default function CameraScreen({ navigation }) {
       form.append('songPreviewUrl', selectedSong?.previewUrl || '');
       form.append('songStartSec', String(selectedSong?.startSec || 0));
       form.append('songDurationSec', String(selectedSong?.durationSec || 15));
+      if (textOverlays.length > 0) {
+        form.append(
+          'mediaTransform',
+          JSON.stringify({
+            textOverlays: textOverlays.map((t) => ({
+              id: t.id,
+              text: t.text,
+              styleId: t.styleId,
+              color: t.color,
+              x: Math.round(t.x),
+              y: Math.round(t.y),
+              scale: Number((t.scale || 1).toFixed(2)),
+            })),
+          })
+        );
+      }
 
       await apiFetch('/api/posts', {
         method: 'POST',
@@ -600,6 +617,108 @@ export default function CameraScreen({ navigation }) {
   if (hasMedia) {
     const isStory = targetMode === 'story';
     const isVid = primaryAsset?.type === 'video';
+    const activeStyleObj =
+      STORY_TEXT_STYLES.find((s) => s.id === draftStyleId) || STORY_TEXT_STYLES[0];
+
+    const renderTextEditorModal = () => (
+      <Modal
+        visible={textModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setTextModalOpen(false)}
+      >
+        <KeyboardAvoidingView style={styles.textEditorBackdrop} behavior="padding">
+          <SafeAreaView style={{ flex: 1, justifyContent: 'space-between', padding: 16 }}>
+            <View style={styles.textEditorTopRow}>
+              <TouchableOpacity onPress={() => setTextModalOpen(false)} style={{ padding: 8 }}>
+                <Text style={{ color: '#fff', fontSize: 15, fontWeight: '600' }}>Cancel</Text>
+              </TouchableOpacity>
+
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 8, paddingHorizontal: 6 }}
+              >
+                {STORY_TEXT_STYLES.map((st) => {
+                  const active = draftStyleId === st.id;
+                  return (
+                    <TouchableOpacity
+                      key={st.id}
+                      onPress={() => setDraftStyleId(st.id)}
+                      style={[
+                        styles.textStyleChip,
+                        active && { backgroundColor: '#fff' },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          color: active ? '#111' : '#fff',
+                          fontSize: 12,
+                          fontWeight: '800',
+                          fontFamily: st.fontFamily,
+                        }}
+                      >
+                        {st.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+
+              <TouchableOpacity onPress={saveTextOverlay} style={styles.textDoneBtn}>
+                <Text style={{ color: '#111', fontWeight: '800', fontSize: 14 }}>Done</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.textEditorCenter}>
+              <TextInput
+                autoFocus
+                multiline
+                style={[
+                  styles.textEditorInput,
+                  {
+                    color: draftColor,
+                    fontSize: 28 + (activeStyleObj.fontSizeBump || 0),
+                    fontWeight: activeStyleObj.fontWeight || '700',
+                    fontStyle: activeStyleObj.fontStyle || 'normal',
+                    fontFamily: activeStyleObj.fontFamily,
+                    letterSpacing: activeStyleObj.letterSpacing || 0,
+                  },
+                ]}
+                placeholder="Type calligraphy or caption..."
+                placeholderTextColor="rgba(255,255,255,0.45)"
+                value={draftText}
+                onChangeText={setDraftText}
+              />
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.colorSwatchesRow}
+              >
+                {STORY_TEXT_COLORS.map((c) => {
+                  const selected = draftColor === c;
+                  return (
+                    <TouchableOpacity
+                      key={c}
+                      onPress={() => setDraftColor(c)}
+                      style={[
+                        styles.colorDot,
+                        { backgroundColor: c },
+                        selected && styles.colorDotActive,
+                      ]}
+                    />
+                  );
+                })}
+              </ScrollView>
+              <CustomColorBar color={draftColor} onChangeColor={setDraftColor} />
+            </View>
+          </SafeAreaView>
+        </KeyboardAvoidingView>
+      </Modal>
+    );
 
     if (isStory) {
       /* FULLSCREEN NON-SCROLLING INSTAGRAM STORY EDITOR */
@@ -821,95 +940,7 @@ export default function CameraScreen({ navigation }) {
             onSelect={setSelectedSong}
           />
 
-          {/* 10-Style Instagram Text Editor Modal */}
-          <Modal
-            visible={textModalOpen}
-            transparent
-            animationType="fade"
-            onRequestClose={() => setTextModalOpen(false)}
-          >
-            <KeyboardAvoidingView style={styles.textEditorBackdrop} behavior="padding">
-              <SafeAreaView style={{ flex: 1, justifyContent: 'space-between', padding: 16 }}>
-                <View style={styles.textEditorTopRow}>
-                  <TouchableOpacity onPress={() => setTextModalOpen(false)} style={{ padding: 8 }}>
-                    <Text style={{ color: '#fff', fontSize: 15, fontWeight: '600' }}>Cancel</Text>
-                  </TouchableOpacity>
-
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={{ gap: 8, paddingHorizontal: 6 }}
-                  >
-                    {STORY_TEXT_STYLES.map((st) => {
-                      const active = draftStyleId === st.id;
-                      return (
-                        <TouchableOpacity
-                          key={st.id}
-                          onPress={() => setDraftStyleId(st.id)}
-                          style={[
-                            styles.textStyleChip,
-                            active && { backgroundColor: '#fff' },
-                          ]}
-                        >
-                          <Text style={{ color: active ? '#111' : '#fff', fontSize: 12, fontWeight: '800' }}>
-                            {st.label}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </ScrollView>
-
-                  <TouchableOpacity onPress={saveTextOverlay} style={styles.textDoneBtn}>
-                    <Text style={{ color: '#111', fontWeight: '800', fontSize: 14 }}>Done</Text>
-                  </TouchableOpacity>
-                </View>
-
-                <View style={styles.textEditorCenter}>
-                  <TextInput
-                    autoFocus
-                    multiline
-                    style={[
-                      styles.textEditorInput,
-                      {
-                        color: draftColor,
-                        fontWeight:
-                          STORY_TEXT_STYLES.find((s) => s.id === draftStyleId)?.fontWeight || '700',
-                        fontStyle:
-                          STORY_TEXT_STYLES.find((s) => s.id === draftStyleId)?.fontStyle || 'normal',
-                        fontFamily:
-                          STORY_TEXT_STYLES.find((s) => s.id === draftStyleId)?.fontFamily,
-                      },
-                    ]}
-                    placeholder="Type something..."
-                    placeholderTextColor="rgba(255,255,255,0.45)"
-                    value={draftText}
-                    onChangeText={setDraftText}
-                  />
-                </View>
-
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.colorSwatchesRow}
-                >
-                  {STORY_TEXT_COLORS.map((c) => {
-                    const selected = draftColor === c;
-                    return (
-                      <TouchableOpacity
-                        key={c}
-                        onPress={() => setDraftColor(c)}
-                        style={[
-                          styles.colorDot,
-                          { backgroundColor: c },
-                          selected && styles.colorDotActive,
-                        ]}
-                      />
-                    );
-                  })}
-                </ScrollView>
-              </SafeAreaView>
-            </KeyboardAvoidingView>
-          </Modal>
+          {renderTextEditorModal()}
 
           {/* Close Friends Picker Modal */}
           <Modal visible={closeFriendsModal} transparent animationType="slide">
@@ -1011,6 +1042,31 @@ export default function CameraScreen({ navigation }) {
                   ) : (
                     <FilteredPhoto uri={asset.uri} filter={filter} style={styles.capturedPreview} />
                   )}
+                  {idx === 0 && (
+                    <View pointerEvents="box-none" style={styles.postStickerStage}>
+                      {textOverlays.map((ov) => (
+                        <View
+                          key={ov.id}
+                          onTouchStart={(e) => onStickerTouchStart(e, ov)}
+                          onTouchMove={onStickerTouchMove}
+                          onTouchEnd={(e) => onStickerTouchEnd(e, ov)}
+                          style={[
+                            styles.stickerSlot,
+                            selectedTextId === ov.id && styles.stickerSelectedRing,
+                            {
+                              transform: [
+                                { translateX: ov.x * 0.85 },
+                                { translateY: ov.y * 0.55 },
+                                { scale: Math.min(1.6, ov.scale || 1) },
+                              ],
+                            },
+                          ]}
+                        >
+                          <StoryTextBubble overlay={ov} compact />
+                        </View>
+                      ))}
+                    </View>
+                  )}
                   <View style={styles.slideCountBadge}>
                     <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>
                       {idx + 1} / {mediaAssets.length}
@@ -1028,15 +1084,51 @@ export default function CameraScreen({ navigation }) {
               ))}
             </ScrollView>
 
-            <TouchableOpacity
-              style={[styles.addMoreBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
-              onPress={() => pickFromGallery(true)}
-            >
-              <Ionicons name="images-outline" size={17} color={theme.accent} />
-              <Text style={{ color: theme.accentText, fontSize: 13, fontWeight: '700' }}>
-                + Add More Photos / Videos ({mediaAssets.length}/10)
-              </Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+              <TouchableOpacity
+                style={[styles.addMoreBtn, { flex: 1, marginTop: 0, backgroundColor: theme.surface, borderColor: theme.border }]}
+                onPress={() => pickFromGallery(true)}
+              >
+                <Ionicons name="images-outline" size={17} color={theme.accent} />
+                <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>
+                  + Media ({mediaAssets.length}/10)
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.addMoreBtn, { flex: 1, marginTop: 0, backgroundColor: theme.surface, borderColor: theme.border }]}
+                onPress={() => openTextEditor(null)}
+              >
+                <Text style={{ color: theme.accent, fontWeight: '900', fontSize: 14 }}>Aa</Text>
+                <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>
+                  Add Text / Calligraphy
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {selectedTextId && (
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 8, justifyContent: 'center' }}>
+                <TouchableOpacity
+                  style={styles.selToolBtn}
+                  onPress={() => {
+                    const found = textOverlays.find((o) => o.id === selectedTextId);
+                    if (found) openTextEditor(found);
+                  }}
+                >
+                  <Ionicons name="create-outline" size={14} color="#fff" />
+                  <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>Edit Selected Text</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.selToolBtn, { backgroundColor: '#DC2626' }]}
+                  onPress={() => {
+                    setTextOverlays((prev) => prev.filter((o) => o.id !== selectedTextId));
+                    setSelectedTextId(null);
+                  }}
+                >
+                  <Ionicons name="trash-outline" size={14} color="#fff" />
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
 
           {!isVid && (
@@ -1117,6 +1209,8 @@ export default function CameraScreen({ navigation }) {
           onClose={() => setSongModal(false)}
           onSelect={setSelectedSong}
         />
+
+        {renderTextEditorModal()}
       </SafeAreaView>
     );
   }
@@ -1155,6 +1249,8 @@ export default function CameraScreen({ navigation }) {
           facing={facing}
           flash={flash}
           mode={captureMode}
+          videoQuality="1080p"
+          autofocus="on"
         />
       )}
 
@@ -1432,6 +1528,13 @@ const styles = StyleSheet.create({
   modeSwitchTop: { flexDirection: 'row', padding: 3, borderRadius: 18, borderWidth: 1 },
   modeSwitchChip: { paddingHorizontal: 14, paddingVertical: 5, borderRadius: 15 },
   carouselSlide: { width: SCREEN_WIDTH - 28, position: 'relative' },
+  postStickerStage: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    borderRadius: 16,
+  },
   capturedPreview: { width: '100%', height: 320, borderRadius: 16 },
   slideCountBadge: {
     position: 'absolute',

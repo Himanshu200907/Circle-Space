@@ -23,7 +23,7 @@ function createDmUploader(fileSizeLimit) {
   });
 }
 
-const uploadDmAttachment = createDmUploader(25 * 1024 * 1024);
+const uploadDmAttachment = createDmUploader(50 * 1024 * 1024);
 const uploadDmWallpaper = createDmUploader(10 * 1024 * 1024);
 
 const router = express.Router();
@@ -128,6 +128,8 @@ router.get('/conversations', authenticateToken, (req, res) => {
     let lastMessage = lastMsg?.content || null;
     if (lastMsg?.type === 'voice') lastMessage = 'Voice message';
     else if (lastMsg?.type === 'photo') lastMessage = 'Photo';
+    else if (lastMsg?.type === 'video') lastMessage = 'Video';
+    else if (lastMsg?.type === 'story_share') lastMessage = 'Forwarded story';
     else if (lastMsg?.type === 'file') lastMessage = lastMsg.file_name || 'File';
     else if (lastMsg?.type === 'location') lastMessage = lastMsg.location_label || 'Location';
 
@@ -201,7 +203,7 @@ router.post('/:friendId/attachments', authenticateToken, uploadDmAttachment.sing
   }
 
   const type = String(req.body.type || '');
-  if (!['voice', 'photo', 'file', 'location'].includes(type)) {
+  if (!['voice', 'photo', 'video', 'file', 'location'].includes(type)) {
     if (req.file) fs.unlinkSync(req.file.path);
     return res.status(400).json({ error: 'Unsupported attachment type' });
   }

@@ -24,6 +24,7 @@ import Avatar from '../components/Avatar';
 import FilteredPhoto from '../components/FilteredPhoto';
 import StoryViewerModal from '../components/StoryViewerModal';
 import UserProfileModal from '../components/UserProfileModal';
+import { PostTextOverlays } from '../components/StoryOverlayRenderer';
 
 function FeedVideoCard({ uri, style }) {
   const player = useVideoPlayer(uri, (p) => {
@@ -340,6 +341,7 @@ export default function HomeScreen({ navigation }) {
                           style={styles.feedPhoto}
                         />
                       )}
+                      {idx === 0 && <PostTextOverlays mediaTransform={item.media_transform} />}
                       <View style={{ position: 'absolute', top: 10, right: 10, backgroundColor: 'rgba(0,0,0,0.62)', paddingHorizontal: 9, paddingVertical: 3, borderRadius: 12 }}>
                         <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>
                           {idx + 1} / {item.media_items.length}
@@ -349,15 +351,18 @@ export default function HomeScreen({ navigation }) {
                   ))}
                 </ScrollView>
               ) : item.image_url ? (
-                item.media_type === 'video' ? (
-                  <FeedVideoCard uri={resolveMediaUrl(item.image_url)} style={styles.feedPhoto} />
-                ) : (
-                  <FilteredPhoto
-                    uri={resolveMediaUrl(item.image_url)}
-                    filter={item.filter || 'original'}
-                    style={styles.feedPhoto}
-                  />
-                )
+                <View style={{ position: 'relative' }}>
+                  {item.media_type === 'video' ? (
+                    <FeedVideoCard uri={resolveMediaUrl(item.image_url)} style={styles.feedPhoto} />
+                  ) : (
+                    <FilteredPhoto
+                      uri={resolveMediaUrl(item.image_url)}
+                      filter={item.filter || 'original'}
+                      style={styles.feedPhoto}
+                    />
+                  )}
+                  <PostTextOverlays mediaTransform={item.media_transform} />
+                </View>
               ) : (
                 <View style={[styles.blogCardBody, { backgroundColor: theme.surfaceMuted }]}>
                   <Text style={[styles.blogText, { color: theme.ink }]}>{item.caption}</Text>

@@ -28,6 +28,7 @@ import FilteredPhoto, { PHOTO_FILTERS } from '../components/FilteredPhoto';
 import StoryViewerModal from '../components/StoryViewerModal';
 import QRShareModal from '../components/QRShareModal';
 import SongPickerModal from '../components/SongPickerModal';
+import { PostTextOverlays } from '../components/StoryOverlayRenderer';
 
 const TILE_SIZE = (Dimensions.get('window').width - 40) / 3;
 
@@ -960,23 +961,27 @@ export default function ProfileScreen() {
                             resizeMode="contain"
                           />
                         )}
+                        {idx === 0 && <PostTextOverlays mediaTransform={previewPost.media_transform} />}
                       </View>
                     ))}
                   </ScrollView>
                 ) : previewPost.image_url ? (
-                  previewPost.media_type === 'video' ? (
-                    <ProfileVideoPreview
-                      uri={resolveMediaUrl(previewPost.image_url)}
-                      style={{ width: '100%', height: '62%' }}
-                    />
-                  ) : (
-                    <FilteredPhoto
-                      uri={resolveMediaUrl(previewPost.image_url)}
-                      filter={previewPost.filter || 'original'}
-                      style={{ width: '100%', height: '62%' }}
-                      resizeMode="contain"
-                    />
-                  )
+                  <View style={{ width: '100%', height: '62%', position: 'relative' }}>
+                    {previewPost.media_type === 'video' ? (
+                      <ProfileVideoPreview
+                        uri={resolveMediaUrl(previewPost.image_url)}
+                        style={{ width: '100%', height: '100%' }}
+                      />
+                    ) : (
+                      <FilteredPhoto
+                        uri={resolveMediaUrl(previewPost.image_url)}
+                        filter={previewPost.filter || 'original'}
+                        style={{ width: '100%', height: '100%' }}
+                        resizeMode="contain"
+                      />
+                    )}
+                    <PostTextOverlays mediaTransform={previewPost.media_transform} />
+                  </View>
                 ) : null}
                 {!!previewPost.song && (
                   <Text style={{ color: '#FDE68A', fontSize: 13, marginTop: 10, fontWeight: '700' }}>

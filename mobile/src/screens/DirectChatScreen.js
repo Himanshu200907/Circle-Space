@@ -32,16 +32,20 @@ import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import ScreenBackground from '../components/ScreenBackground';
 import Avatar from '../components/Avatar';
+import StoryViewerModal from '../components/StoryViewerModal';
+import ChatMediaViewerModal, {
+  isImageFile,
+  isVideoFile,
+  isSharedStoryItem,
+  openSharedStoryItem,
+  SharedStoryChatCard,
+} from '../components/ChatMediaViewerModal';
 
 function formatTime(dateStr) {
   if (!dateStr) return '';
   const d = new Date(dateStr.replace(' ', 'T') + (dateStr.includes('Z') ? '' : 'Z'));
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-}
-
-function isImageFile(name = '') {
-  return /\.(jpg|jpeg|png|gif|webp)$/i.test(name);
 }
 
 function toFileUri(uri) {
@@ -62,6 +66,8 @@ export default function DirectChatScreen({ route, navigation }) {
   const [attachModal, setAttachModal] = useState(false);
   const [recording, setRecording] = useState(false);
   const [playingId, setPlayingId] = useState(null);
+  const [viewerMedia, setViewerMedia] = useState(null);
+  const [sharedStoryUser, setSharedStoryUser] = useState(null);
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const recordStartRef = useRef(0);
   const playerRef = useRef(null);
@@ -207,28 +213,30 @@ export default function DirectChatScreen({ route, navigation }) {
     setCanSend(Boolean(data.canSend));
   }
 
-  async function pickAndSendPhoto() {
+  async function pickAndSendGallery() {
     setAttachModal(false);
     try {
       const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (!permission.granted) {
-        Alert.alert('Permission needed', 'Allow photo library access to share a photo.');
+        Alert.alert('Permission needed', 'Allow gallery access to share photos and videos.');
         return;
       }
 
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ['images'],
-        quality: 0.72,
+        mediaTypes: ['images', 'videos'],
+        quality: 1,
+        videoMaxDuration: 60,
       });
       const asset = result.assets?.[0];
       if (result.canceled || !asset) return;
 
+      const isVid = asset.type === 'video' || asset.mimeType?.startsWith('video/');
       const form = new FormData();
-      form.append('type', 'photo');
+      form.append('type', isVid ? 'video' : 'photo');
       form.append('file', {
         uri: toFileUri(asset.uri),
-        name: asset.fileName || `chat_photo_${Date.now()}.jpg`,
-        type: asset.mimeType || 'image/jpeg',
+        name: asset.fileName || (isVid ? `chat_video_${Date.now()}.mp4` : `chat_photo_${Date.now()}.jpg`),
+        type: asset.mimeType || (isVid ? 'video/mp4' : 'image/jpeg'),
       });
       const data = await apiFetch(`/api/dm/${friend.id}/attachments`, {
         method: 'POST',
@@ -239,7 +247,7 @@ export default function DirectChatScreen({ route, navigation }) {
       appendMessage(data.message);
       setCanSend(Boolean(data.canSend));
     } catch (err) {
-      Alert.alert('Photo Send Error', err.message);
+      Alert.alert('Gallery Send Error', err.message);
     }
   }
 
@@ -544,20 +552,49 @@ export default function DirectChatScreen({ route, navigation }) {
                         </Text>
                       </View>
                     </TouchableOpacity>
+                  ) : isSharedStoryItem(item) ? (
+                    <SharedStoryChatCard
+                      item={item}
+                      isMe={isMe}
+                      accentColor={theme.accent}
+                      onPress={() => openSharedStoryItem(item, token, setSharedStoryUser)}
+                    />
                   ) : item.file_url ? (
-                    <TouchableOpacity onPress={() => openUrl(resolveMediaUrl(item.file_url))} style={{ gap: 6 }}>
-                      {!!item.content && item.content !== item.file_name && (
-                        <Text style={{ color: isMe ? 'rgba(255,255,255,0.92)' : theme.accentText, fontSize: 12, fontWeight: '700' }}>
-                          {item.content}
-                        </Text>
-                      )}
-                      {item.type === 'photo' || isImageFile(item.file_name || item.file_url) ? (
+                    item.type === 'photo' || isImageFile(item.file_name || item.file_url) ? (
+                      <TouchableOpacity
+                        onPress={() =>
+                          setViewerMedia({
+                            uri: resolveMediaUrl(item.file_url),
+                            type: 'image',
+                            title: item.file_name || 'Photo',
+                          })
+                        }
+                        style={{ gap: 6 }}
+                      >
                         <Image
                           source={{ uri: resolveMediaUrl(item.file_url) }}
-                          style={{ width: 200, height: 150, borderRadius: 10 }}
+                          style={{ width: 205, height: 160, borderRadius: 10 }}
                           resizeMode="cover"
                         />
-                      ) : (
+                      </TouchableOpacity>
+                    ) : item.type === 'video' || isVideoFile(item.file_name || item.file_url) ? (
+                      <TouchableOpacity
+                        onPress={() =>
+                          setViewerMedia({
+                            uri: resolveMediaUrl(item.file_url),
+                            type: 'video',
+                            title: item.file_name || 'Video',
+                          })
+                        }
+                        style={[styles.videoCardThumb, { backgroundColor: '#0F172A' }]}
+                      >
+                        <Ionicons name="play-circle" size={40} color="#fff" />
+                        <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700', marginTop: 4 }}>
+                          Tap to play video
+                        </Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <TouchableOpacity onPress={() => openUrl(resolveMediaUrl(item.file_url))} style={{ gap: 6 }}>
                         <View style={styles.mediaRow}>
                           <Ionicons
                             name="document-attach-outline"
@@ -571,8 +608,8 @@ export default function DirectChatScreen({ route, navigation }) {
                             {item.file_name || 'Attachment'}
                           </Text>
                         </View>
-                      )}
-                    </TouchableOpacity>
+                      </TouchableOpacity>
+                    )
                   ) : (
                     <Text style={{ color: isMe ? '#fff' : theme.ink, fontSize: 15, lineHeight: 20 }}>
                       {item.content}
@@ -684,11 +721,11 @@ export default function DirectChatScreen({ route, navigation }) {
                 Share in Chat
               </Text>
               <View style={styles.attachmentOptions}>
-                <TouchableOpacity style={styles.attachOption} onPress={pickAndSendPhoto}>
+                <TouchableOpacity style={styles.attachOption} onPress={pickAndSendGallery}>
                   <View style={[styles.attachCircle, { backgroundColor: '#2563EB' }]}>
-                    <Ionicons name="image" size={24} color="#fff" />
+                    <Ionicons name="images" size={24} color="#fff" />
                   </View>
-                  <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>Photo</Text>
+                  <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>Gallery</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={styles.attachOption} onPress={pickAndSendFile}>
                   <View style={[styles.attachCircle, { backgroundColor: '#7C3AED' }]}>
@@ -706,6 +743,13 @@ export default function DirectChatScreen({ route, navigation }) {
             </View>
           </TouchableOpacity>
         </Modal>
+        <ChatMediaViewerModal media={viewerMedia} onClose={() => setViewerMedia(null)} />
+
+        <StoryViewerModal
+          storyUser={sharedStoryUser}
+          visible={Boolean(sharedStoryUser)}
+          onClose={() => setSharedStoryUser(null)}
+        />
       </View>
     </ScreenBackground>
   );
@@ -729,6 +773,13 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   bubble: { maxWidth: '78%', paddingHorizontal: 13, paddingVertical: 9, borderRadius: 16, marginBottom: 8 },
+  videoCardThumb: {
+    width: 205,
+    height: 145,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   mediaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 150 },
   inputBar: {
     flexDirection: 'row',

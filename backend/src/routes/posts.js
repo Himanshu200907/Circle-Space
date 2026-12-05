@@ -194,6 +194,12 @@ router.post(
     const songPreviewUrl = (req.body.songPreviewUrl || '').trim().slice(0, 400);
     const songStartSec = Math.max(0, Math.min(1800, Number(req.body.songStartSec) || 0));
     const songDurationSec = Math.max(5, Math.min(90, Number(req.body.songDurationSec) || 15));
+    const mediaTransform =
+      typeof req.body.mediaTransform === 'string'
+        ? req.body.mediaTransform.slice(0, 4000)
+        : req.body.mediaTransform
+        ? JSON.stringify(req.body.mediaTransform).slice(0, 4000)
+        : '';
 
     if (!imageUrl && !caption) {
       return res.status(400).json({ error: 'Please add a photo/video or write a caption' });
@@ -202,8 +208,8 @@ router.post(
     const result = db
       .prepare(
         `INSERT INTO personal_posts
-         (user_id, image_url, media_type, media_items_json, caption, filter, post_type, song, song_preview_url, song_start_sec, song_duration_sec)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (user_id, image_url, media_type, media_items_json, caption, filter, post_type, song, song_preview_url, song_start_sec, song_duration_sec, media_transform)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         req.user.id,
@@ -216,7 +222,8 @@ router.post(
         song,
         songPreviewUrl,
         songStartSec,
-        songDurationSec
+        songDurationSec,
+        mediaTransform
       );
 
     const post = db.prepare('SELECT * FROM personal_posts WHERE id = ?').get(result.lastInsertRowid);
@@ -593,6 +600,135 @@ router.delete('/stories/:storyId/comments/:commentId', authenticateToken, (req, 
   res.json({ message: 'Comment deleted' });
 });
 
+// Helper to check & return a single shared story by row
+function inspectStoryAccess(story, viewerId) {
+  if (!story) {
+    return { status: 404, body: { error: 'Story not found or was deleted.' } };
+  }
+
+  if (story.user_id !== viewerId) {
+    if (!areAcceptedFriends(viewerId, story.user_id)) {
+      return {
+        status: 403,
+        body: {
+          error: `You can't see this story because you didn't follow @${story.username} (User ID: ${story.user_id}).`,
+          notFriend: true,
+          ownerId: story.user_id,
+          ownerUsername: story.username,
+          ownerName: story.name,
+        },
+      };
+    }
+
+    if (story.is_private === 1) {
+      const allowed = db
+        .prepare('SELECT 1 FROM story_recipients WHERE story_id = ? AND user_id = ?')
+        .get(story.id, viewerId);
+      if (!allowed) {
+        return {
+          status: 403,
+          body: {
+            error: `This is a Close Friends story by @${story.username}.`,
+            closeFriendsOnly: true,
+            ownerId: story.user_id,
+            ownerUsername: story.username,
+            ownerName: story.name,
+          },
+        };
+      }
+    }
+  }
+
+  const activeCheck = db
+    .prepare("SELECT 1 AS ok FROM stories WHERE id = ? AND datetime(expires_at) > datetime('now')")
+    .get(story.id);
+  if (!activeCheck) {
+    return { status: 410, body: { error: 'This story has expired after 24 hours.', expired: true } };
+  }
+
+  return {
+    status: 200,
+    body: {
+      story,
+      storyUser: {
+        userId: story.user_id,
+        name: story.name,
+        username: story.username,
+        avatar_color: story.avatar_color,
+        avatar_url: story.avatar_url,
+        items: [story],
+      },
+    },
+  };
+}
+
+// Resolve a shared story by legacy fileUrl/ownerUsername (fallback for older forwarded messages)
+router.get('/stories/resolve', authenticateToken, (req, res) => {
+  const viewerId = req.user.id;
+  const ownerUsername = String(req.query.ownerUsername || '').trim();
+  const fileUrl = String(req.query.fileUrl || '').trim();
+
+  let story = null;
+  if (fileUrl) {
+    story = db
+      .prepare(
+        `SELECT s.*, u.name, u.username, u.avatar_color, u.avatar_url,
+                (SELECT COUNT(*) FROM story_views sv WHERE sv.story_id = s.id AND sv.viewer_id != s.user_id) AS views_count,
+                (SELECT COUNT(*) FROM story_replies sr WHERE sr.story_id = s.id) AS replies_count,
+                (SELECT COUNT(*) FROM story_comments sc WHERE sc.story_id = s.id) AS comments_count,
+                (SELECT emoji FROM story_reactions sr WHERE sr.story_id = s.id AND sr.user_id = ?) AS my_reaction
+         FROM stories s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.image_url = ?
+         ORDER BY s.id DESC LIMIT 1`
+      )
+      .get(viewerId, fileUrl);
+  }
+
+  if (!story && ownerUsername) {
+    const owner = db
+      .prepare('SELECT id, name, username FROM users WHERE LOWER(username) = LOWER(?)')
+      .get(ownerUsername);
+    if (owner && owner.id !== viewerId && !areAcceptedFriends(viewerId, owner.id)) {
+      return res.status(403).json({
+        error: `You can't see this story because you didn't follow @${owner.username} (User ID: ${owner.id}).`,
+        notFriend: true,
+        ownerId: owner.id,
+        ownerUsername: owner.username,
+        ownerName: owner.name,
+      });
+    }
+    return res.status(404).json({ error: 'This shared story is no longer available.' });
+  }
+
+  const checked = inspectStoryAccess(story, viewerId);
+  return res.status(checked.status).json(checked.body);
+});
+
+// Fetch a single forwarded/shared story with strict friend/privacy check
+router.get('/stories/:storyId', authenticateToken, (req, res) => {
+  const storyId = Number(req.params.storyId);
+  if (!Number.isSafeInteger(storyId) || storyId <= 0) {
+    return res.status(400).json({ error: 'Valid storyId is required' });
+  }
+  const viewerId = req.user.id;
+  const story = db
+    .prepare(
+      `SELECT s.*, u.name, u.username, u.avatar_color, u.avatar_url,
+              (SELECT COUNT(*) FROM story_views sv WHERE sv.story_id = s.id AND sv.viewer_id != s.user_id) AS views_count,
+              (SELECT COUNT(*) FROM story_replies sr WHERE sr.story_id = s.id) AS replies_count,
+              (SELECT COUNT(*) FROM story_comments sc WHERE sc.story_id = s.id) AS comments_count,
+              (SELECT emoji FROM story_reactions sr WHERE sr.story_id = s.id AND sr.user_id = ?) AS my_reaction
+       FROM stories s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.id = ?`
+    )
+    .get(viewerId, storyId);
+
+  const checked = inspectStoryAccess(story, viewerId);
+  return res.status(checked.status).json(checked.body);
+});
+
 // Forward / Share a story to a friend (DM) or group chat like Instagram
 router.post('/stories/:storyId/share', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
@@ -623,12 +759,22 @@ router.post('/stories/:storyId/share', authenticateToken, (req, res) => {
     if (!areAcceptedFriends(req.user.id, tid) && tid !== req.user.id) {
       return res.status(403).json({ error: 'You can only share stories with accepted friends' });
     }
-    const msgType = story.media_type === 'video' ? 'file' : 'photo';
     const result = db
       .prepare(
-        'INSERT INTO direct_messages (sender_id, receiver_id, type, content, file_url, file_name) VALUES (?, ?, ?, ?, ?, ?)'
+        `INSERT INTO direct_messages
+         (sender_id, receiver_id, type, content, file_url, file_name, shared_story_id, shared_story_owner_id, shared_story_owner_username)
+         VALUES (?, ?, 'story_share', ?, ?, ?, ?, ?, ?)`
       )
-      .run(req.user.id, tid, msgType, label, story.image_url, fileName);
+      .run(
+        req.user.id,
+        tid,
+        label,
+        story.image_url,
+        fileName,
+        story.id,
+        story.user_id,
+        story.owner_username
+      );
 
     const savedMsg = db
       .prepare(
@@ -652,9 +798,20 @@ router.post('/stories/:storyId/share', authenticateToken, (req, res) => {
 
   const result = db
     .prepare(
-      'INSERT INTO messages (group_id, sender_id, type, content, file_url, file_name) VALUES (?, ?, ?, ?, ?, ?)'
+      `INSERT INTO messages
+       (group_id, sender_id, type, content, file_url, file_name, shared_story_id, shared_story_owner_id, shared_story_owner_username)
+       VALUES (?, ?, 'story_share', ?, ?, ?, ?, ?, ?)`
     )
-    .run(tid, req.user.id, 'text', label, story.image_url, fileName);
+    .run(
+      tid,
+      req.user.id,
+      label,
+      story.image_url,
+      fileName,
+      story.id,
+      story.user_id,
+      story.owner_username
+    );
 
   const savedMsg = db
     .prepare(
