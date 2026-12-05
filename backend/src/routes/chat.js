@@ -37,6 +37,45 @@ const uploadFile = multer({
 
 const router = express.Router();
 
+function emitGroupChatNotification(req, groupId, savedMsg) {
+  const io = req.app.get('io');
+  if (!io) return;
+  io.to(`group_${groupId}`).emit('receive_message', savedMsg);
+  const members = db
+    .prepare('SELECT user_id FROM group_members WHERE group_id = ? AND user_id != ?')
+    .all(groupId, savedMsg.sender_id);
+  const grp = db.prepare('SELECT name FROM groups WHERE id = ?').get(groupId);
+  for (const m of members) {
+    io.to(`user_${m.user_id}`).emit('notify_chat', {
+      kind: 'group',
+      chatId: groupId,
+      chatName: grp?.name || 'Group Chat',
+      senderId: savedMsg.sender_id,
+      senderName: savedMsg.sender_name || 'Member',
+      body: savedMsg.type === 'voice' ? 'Sent a voice message' : savedMsg.file_url ? 'Sent an attachment' : savedMsg.content || 'New message',
+      messageId: savedMsg.id,
+    });
+  }
+}
+
+// Mark group messages read for current user
+router.post('/:groupId/read', authenticateToken, (req, res) => {
+  const groupId = Number(req.params.groupId);
+  if (!ensureGroupMember(groupId, req.user.id)) {
+    return res.status(403).json({ error: 'Not a member of this group' });
+  }
+  const maxRow = db
+    .prepare('SELECT COALESCE(MAX(id), 0) AS max_id FROM messages WHERE group_id = ?')
+    .get(groupId);
+  const maxId = Number(maxRow?.max_id || 0);
+  db.prepare(
+    `INSERT INTO group_read_state (user_id, group_id, last_read_msg_id)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id, group_id) DO UPDATE SET last_read_msg_id = MAX(last_read_msg_id, excluded.last_read_msg_id)`
+  ).run(req.user.id, groupId, maxId);
+  res.json({ last_read_msg_id: maxId });
+});
+
 // Get message history for a group
 router.get('/:groupId/messages', authenticateToken, (req, res) => {
   const groupId = Number(req.params.groupId);
@@ -56,6 +95,15 @@ router.get('/:groupId/messages', authenticateToken, (req, res) => {
        LIMIT 200`
     )
     .all(groupId);
+
+  const maxId = messages.length ? messages[messages.length - 1].id : 0;
+  if (maxId > 0) {
+    db.prepare(
+      `INSERT INTO group_read_state (user_id, group_id, last_read_msg_id)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_id, group_id) DO UPDATE SET last_read_msg_id = MAX(last_read_msg_id, excluded.last_read_msg_id)`
+    ).run(req.user.id, groupId, maxId);
+  }
 
   res.json({ messages });
 });
@@ -104,10 +152,7 @@ router.post('/:groupId/voice', authenticateToken, uploadVoice.single('audio'), (
     )
     .get(result.lastInsertRowid);
 
-  const io = req.app.get('io');
-  if (io) {
-    io.to(`group_${groupId}`).emit('receive_message', savedMsg);
-  }
+  emitGroupChatNotification(req, groupId, savedMsg);
 
   res.status(201).json({ message: savedMsg });
 });
@@ -154,10 +199,7 @@ router.post('/:groupId/file', authenticateToken, uploadFile.single('file'), (req
     )
     .get(result.lastInsertRowid);
 
-  const io = req.app.get('io');
-  if (io) {
-    io.to(`group_${groupId}`).emit('receive_message', savedMsg);
-  }
+  emitGroupChatNotification(req, groupId, savedMsg);
 
   res.status(201).json({ message: savedMsg });
 });
@@ -194,10 +236,7 @@ router.post('/:groupId/location', authenticateToken, (req, res) => {
     )
     .get(result.lastInsertRowid);
 
-  const io = req.app.get('io');
-  if (io) {
-    io.to(`group_${groupId}`).emit('receive_message', savedMsg);
-  }
+  emitGroupChatNotification(req, groupId, savedMsg);
 
   res.status(201).json({ message: savedMsg });
 });

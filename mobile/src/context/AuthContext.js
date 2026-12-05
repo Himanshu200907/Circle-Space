@@ -1,7 +1,23 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Notifications from 'expo-notifications';
+import { io } from 'socket.io-client';
 import { apiFetch } from '../api';
-import { initServerUrl } from '../config';
+import { getServerUrl, initServerUrl } from '../config';
+
+try {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowBanner: true,
+      shouldShowList: true,
+      shouldPlaySound: true,
+      shouldSetBadge: true,
+    }),
+  });
+} catch {
+  // Ignore if notifications handler unsupported on platform
+}
 
 const TOKEN_KEY = 'circlespace_jwt_token';
 const AuthContext = createContext(null);
@@ -10,19 +26,58 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [stats, setStats] = useState({ friendsCount: 0, groupsCount: 0, photosCount: 0, bestStreak: 0 });
   const [pendingRequests, setPendingRequests] = useState([]);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [notifBadgeCount, setNotifBadgeCount] = useState(0);
   const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
 
   // Prevents stale in-flight API calls from restoring user after 1-tap logout
   const activeTokenRef = useRef(null);
+  const activeChatRef = useRef(null); // { kind: 'dm' | 'group', id }
+  const seenMsgKeysRef = useRef(new Set());
+  const globalSocketRef = useRef(null);
+
+  const setActiveChat = useCallback((chatObj) => {
+    activeChatRef.current = chatObj || null;
+  }, []);
+
+  const triggerLocalChatBanner = useCallback(async ({ key, title, body }) => {
+    if (!key || seenMsgKeysRef.current.has(key)) return;
+    seenMsgKeysRef.current.add(key);
+    try {
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: title || 'New Message',
+          body: body || 'Sent you a message',
+          sound: 'default',
+        },
+        trigger: null,
+      });
+    } catch {
+      // Ignore permission/emulator notification error
+    }
+  }, []);
 
   const fetchNotifications = useCallback(async (explicitToken) => {
     const tk = explicitToken || activeTokenRef.current;
     if (!tk) return;
     try {
-      const data = await apiFetch('/api/friends', { token: tk });
+      const [frData, summaryData, notifData] = await Promise.allSettled([
+        apiFetch('/api/friends', { token: tk }),
+        apiFetch('/api/dm/unread-summary', { token: tk }),
+        apiFetch('/api/posts/notifications', { token: tk }),
+      ]);
       if (activeTokenRef.current !== tk) return;
-      setPendingRequests(data.incomingRequests || []);
+      if (frData.status === 'fulfilled') {
+        setPendingRequests(frData.value.incomingRequests || []);
+      }
+      if (summaryData.status === 'fulfilled') {
+        const s = summaryData.value;
+        setUnreadChatCount(Number(s?.unreadConversationsCount || 0));
+      }
+      if (notifData.status === 'fulfilled') {
+        setNotifBadgeCount(Number(notifData.value?.unreadCount || 0));
+      }
     } catch {
       // Ignore background poll error
     }
@@ -53,12 +108,67 @@ export function AuthProvider({ children }) {
   }, [fetchNotifications]);
 
   useEffect(() => {
-    if (!token) return;
+    (async () => {
+      try {
+        await Notifications.requestPermissionsAsync();
+        if (Platform.OS === 'android') {
+          await Notifications.setNotificationChannelAsync('default', {
+            name: 'CircleSpace Messages',
+            importance: Notifications.AndroidImportance.MAX,
+            vibrationPattern: [0, 200, 120, 200],
+            sound: 'default',
+          });
+        }
+      } catch {
+        // Ignore if user declined or unsupported
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (!token) {
+      if (globalSocketRef.current) {
+        globalSocketRef.current.disconnect();
+        globalSocketRef.current = null;
+      }
+      return;
+    }
+
+    const socket = io(getServerUrl(), {
+      auth: { token },
+      transports: ['websocket', 'polling'],
+    });
+    globalSocketRef.current = socket;
+
+    socket.on('notify_chat', (payload) => {
+      if (!payload) return;
+      const act = activeChatRef.current;
+      const inSameChat =
+        act && act.kind === payload.kind && Number(act.id) === Number(payload.chatId);
+      if (!inSameChat) {
+        fetchNotifications(token);
+        const title =
+          payload.kind === 'group'
+            ? `${payload.chatName} • ${payload.senderName}`
+            : payload.senderName || payload.chatName;
+        triggerLocalChatBanner({
+          key: `${payload.kind}_${payload.chatId}_${payload.messageId || Date.now()}`,
+          title,
+          body: payload.body,
+        });
+      }
+    });
+
     const interval = setInterval(() => {
       fetchNotifications(token);
     }, 10000);
-    return () => clearInterval(interval);
-  }, [token, fetchNotifications]);
+
+    return () => {
+      clearInterval(interval);
+      socket.disconnect();
+      globalSocketRef.current = null;
+    };
+  }, [token, fetchNotifications, triggerLocalChatBanner]);
 
   async function login(emailOrUsername, password) {
     const data = await apiFetch('/api/auth/login', {
@@ -181,6 +291,8 @@ export function AuthProvider({ children }) {
     setToken(null);
     setUser(null);
     setPendingRequests([]);
+    setUnreadChatCount(0);
+    setNotifBadgeCount(0);
     setStats({ friendsCount: 0, groupsCount: 0, photosCount: 0, bestStreak: 0 });
     await AsyncStorage.removeItem(TOKEN_KEY);
   }
@@ -191,6 +303,8 @@ export function AuthProvider({ children }) {
         user,
         stats,
         pendingRequests,
+        unreadChatCount,
+        notifBadgeCount,
         token,
         loading,
         login,
@@ -199,6 +313,7 @@ export function AuthProvider({ children }) {
         loginWithToken,
         refreshUser,
         fetchNotifications,
+        setActiveChat,
         updateProfile,
         uploadAvatar,
         changePassword,

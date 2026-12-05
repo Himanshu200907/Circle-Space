@@ -25,6 +25,7 @@ import { useTheme } from '../context/ThemeContext';
 import FilteredPhoto, { FilterOverlay, PHOTO_FILTERS } from '../components/FilteredPhoto';
 import SongPickerModal from '../components/SongPickerModal';
 import Avatar from '../components/Avatar';
+import SwipeTabWrapper from '../components/SwipeTabWrapper';
 import {
   STORY_TEXT_COLORS,
   STORY_TEXT_STYLES,
@@ -138,7 +139,17 @@ export default function CameraScreen({ navigation, route }) {
   const [draftStyleId, setDraftStyleId] = useState('classic');
   const [draftColor, setDraftColor] = useState('#FFFFFF');
   const [draftSpawnPos, setDraftSpawnPos] = useState({ x: 0, y: 0 });
-  const stickerTouchRef = useRef({ id: null, startX: 0, startY: 0, baseX: 0, baseY: 0, moved: false });
+  const stickerTouchRef = useRef({
+    id: null,
+    startX: 0,
+    startY: 0,
+    baseX: 0,
+    baseY: 0,
+    moved: false,
+    hadMultiTouch: false,
+    wasAlreadySelected: false,
+    startTime: 0,
+  });
 
   // Comments Off, Story Mentions & Mentioned Repost, Post Collaborator
   const [commentsDisabled, setCommentsDisabled] = useState(false);
@@ -147,13 +158,13 @@ export default function CameraScreen({ navigation, route }) {
   const [collaborator, setCollaborator] = useState(null); // { id, name, username, avatar_url, avatar_color }
   const [friendPickerMode, setFriendPickerMode] = useState(null); // 'closeFriends' | 'mention' | 'collab' | null
 
-  // Close Friends Picker Modal
+  // Close Friends / Friends list (loaded eagerly for inline @mention autocomplete!)
   const [friends, setFriends] = useState([]);
   const [selectedFriends, setSelectedFriends] = useState([]);
   const [posting, setPosting] = useState(false);
 
   useEffect(() => {
-    if (friendPickerMode && token) {
+    if (token) {
       apiFetch('/api/friends', { token })
         .then((d) => setFriends(d.friends || []))
         .catch(() => {});
@@ -643,8 +654,11 @@ export default function CameraScreen({ navigation, route }) {
   function onStickerTouchStart(e, overlay) {
     e.stopPropagation();
     const touches = e.nativeEvent.touches || [];
+    const wasSelected = selectedTextId === overlay.id;
     setSelectedTextId(overlay.id);
     if (touches.length >= 2) {
+      stickerTouchRef.current.hadMultiTouch = true;
+      stickerTouchRef.current.moved = true;
       handleCanvasTouchStart(e);
       return;
     }
@@ -655,6 +669,9 @@ export default function CameraScreen({ navigation, route }) {
       baseX: overlay.x,
       baseY: overlay.y,
       moved: false,
+      hadMultiTouch: false,
+      wasAlreadySelected: wasSelected,
+      startTime: Date.now(),
     };
   }
 
@@ -662,37 +679,52 @@ export default function CameraScreen({ navigation, route }) {
     e.stopPropagation();
     const touches = e.nativeEvent.touches || [];
     if (touches.length >= 2) {
+      stickerTouchRef.current.hadMultiTouch = true;
+      stickerTouchRef.current.moved = true;
       handleCanvasTouchMove(e);
       return;
     }
     const st = stickerTouchRef.current;
-    if (!st.id || touches.length !== 1) return;
+    if (!st.id || touches.length !== 1 || st.hadMultiTouch) return;
     const dx = (touches[0].pageX ?? st.startX) - st.startX;
     const dy = (touches[0].pageY ?? st.startY) - st.startY;
-    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+    if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
       st.moved = true;
     }
-    setTextOverlays((prev) =>
-      prev.map((o) =>
-        o.id === st.id
-          ? {
-              ...o,
-              x: Math.max(-160, Math.min(160, st.baseX + dx)),
-              y: Math.max(-260, Math.min(260, st.baseY + dy)),
-            }
-          : o
-      )
-    );
+    if (st.moved) {
+      setTextOverlays((prev) =>
+        prev.map((o) =>
+          o.id === st.id
+            ? {
+                ...o,
+                x: Math.max(-160, Math.min(160, st.baseX + dx)),
+                y: Math.max(-260, Math.min(260, st.baseY + dy)),
+              }
+            : o
+        )
+      );
+    }
   }
 
   function onStickerTouchEnd(e, overlay) {
     e.stopPropagation();
-    if (!stickerTouchRef.current.moved && canvasGestureRef.current.mode !== 'pinch') {
-      if (selectedTextId === overlay.id) {
-        openTextEditor(overlay);
-      } else {
-        setSelectedTextId(overlay.id);
-      }
+    const remaining = e.nativeEvent.touches?.length || 0;
+    const st = stickerTouchRef.current;
+    if (remaining > 0) {
+      st.hadMultiTouch = true;
+      st.moved = true;
+      return;
+    }
+    const isCleanTap =
+      !st.moved &&
+      !st.hadMultiTouch &&
+      canvasGestureRef.current.mode !== 'pinch' &&
+      Date.now() - (st.startTime || 0) < 350;
+
+    if (isCleanTap && st.wasAlreadySelected) {
+      openTextEditor(overlay);
+    } else {
+      setSelectedTextId(overlay.id);
     }
     canvasGestureRef.current.mode = 'none';
   }
@@ -766,6 +798,28 @@ export default function CameraScreen({ navigation, route }) {
     const isStory = targetMode === 'story';
     const isVid = primaryAsset?.type === 'video';
     const liveDraftStyle = getOverlayTextStyle(draftStyleId, draftColor, false);
+    const mentionMatch = draftText.match(/(?:^|\s)@([a-zA-Z0-9_.-]*)$/);
+    const mentionSearch = mentionMatch ? mentionMatch[1].toLowerCase() : null;
+    const suggestedMentionFriends =
+      mentionSearch !== null
+        ? friends
+            .filter(
+              (f) =>
+                !mentionSearch ||
+                f.username.toLowerCase().includes(mentionSearch) ||
+                f.name.toLowerCase().includes(mentionSearch)
+            )
+            .slice(0, 8)
+        : [];
+
+    function insertInlineMention(f) {
+      setDraftText((prev) => prev.replace(/@([a-zA-Z0-9_.-]*)$/, `@${f.username} `));
+      setMentions((prev) =>
+        prev.some((m) => m.id === f.id)
+          ? prev
+          : [...prev, { id: f.id, username: f.username, name: f.name }]
+      );
+    }
 
     const renderTextEditorModal = () => (
       <Modal
@@ -828,11 +882,32 @@ export default function CameraScreen({ navigation, route }) {
                   />
                 </View>
                 <Text style={{ color: 'rgba(255,255,255,0.6)', fontSize: 11, marginTop: 10 }}>
-                  Tap ✓ or anywhere outside to place text
+                  Type @friend to mention on screen · Tap ✓ or outside to place
                 </Text>
               </View>
 
               <View style={{ gap: 6 }} onStartShouldSetResponder={() => true}>
+                {suggestedMentionFriends.length > 0 && (
+                  <ScrollView
+                    horizontal
+                    keyboardShouldPersistTaps="always"
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={{ gap: 8, paddingVertical: 6 }}
+                  >
+                    {suggestedMentionFriends.map((f) => (
+                      <TouchableOpacity
+                        key={f.id}
+                        onPress={() => insertInlineMention(f)}
+                        style={styles.inlineMentionChip}
+                      >
+                        <Avatar name={f.name} avatarUrl={f.avatar_url} color={f.avatar_color} size={22} />
+                        <Text style={{ color: '#fff', fontSize: 12, fontWeight: '800' }}>
+                          @{f.username}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                )}
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
@@ -1094,15 +1169,6 @@ export default function CameraScreen({ navigation, route }) {
                   <Text style={styles.statusTagText}>Comments Off</Text>
                 </TouchableOpacity>
               )}
-              {mentions.map((m) => (
-                <TouchableOpacity
-                  key={m.id}
-                  onPress={() => toggleMentionFriend(m)}
-                  style={[styles.statusTagPill, { backgroundColor: 'rgba(37,99,235,0.82)' }]}
-                >
-                  <Text style={styles.statusTagText}>@{m.username} ✕</Text>
-                </TouchableOpacity>
-              ))}
             </View>
 
             {/* Floating Music Badge (Tap to re-cut Start/End) */}
@@ -1220,6 +1286,7 @@ export default function CameraScreen({ navigation, route }) {
             visible={songModal}
             onClose={() => setSongModal(false)}
             onSelect={setSelectedSong}
+            activeFilter={filter}
           />
 
           {renderTextEditorModal()}
@@ -1467,6 +1534,7 @@ export default function CameraScreen({ navigation, route }) {
           visible={songModal}
           onClose={() => setSongModal(false)}
           onSelect={setSelectedSong}
+          activeFilter={filter}
         />
 
         {renderTextEditorModal()}
@@ -1501,7 +1569,13 @@ export default function CameraScreen({ navigation, route }) {
   }
 
   return (
-    <View style={styles.liveWrap}>
+    <SwipeTabWrapper
+      prevTab="Home"
+      nextTab="Messages"
+      navigation={navigation}
+      enabled={!hasMedia && !recording}
+      style={styles.liveWrap}
+    >
       {isFocused && (
         <CameraView
           ref={cameraRef}
@@ -1633,7 +1707,7 @@ export default function CameraScreen({ navigation, route }) {
           })}
         </View>
       </View>
-    </View>
+    </SwipeTabWrapper>
   );
 }
 
@@ -1847,6 +1921,15 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.22)',
   },
   statusTagText: { color: '#fff', fontSize: 11, fontWeight: '700' },
+  inlineMentionChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(37,99,235,0.9)',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 16,
+  },
   textEditorCenter: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   textEditorInput: { fontSize: 28, textAlign: 'center', minWidth: 220, maxWidth: '90%' },
   colorSwatchesRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },

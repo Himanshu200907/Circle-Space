@@ -19,6 +19,7 @@ import ScreenBackground from '../components/ScreenBackground';
 import Avatar from '../components/Avatar';
 import UserProfileModal from '../components/UserProfileModal';
 import QRScannerModal from '../components/QRScannerModal';
+import SwipeTabWrapper from '../components/SwipeTabWrapper';
 
 export default function ChatsScreen({ navigation, route }) {
   const { token, user, pendingRequests, fetchNotifications } = useAuth();
@@ -27,7 +28,7 @@ export default function ChatsScreen({ navigation, route }) {
 
   const [dms, setDms] = useState([]);
   const [groups, setGroups] = useState([]);
-  const [friends, setFriends] = useState([]);
+  const [suggestions, setSuggestions] = useState([]);
   const [incoming, setIncoming] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState([]);
@@ -43,15 +44,16 @@ export default function ChatsScreen({ navigation, route }) {
 
   const loadAll = useCallback(async () => {
     try {
-      const [dmData, grpData, frData] = await Promise.all([
+      const [dmData, grpData, frData, sugData] = await Promise.all([
         apiFetch('/api/dm/conversations', { token }),
         apiFetch('/api/groups', { token }),
         apiFetch('/api/friends', { token }),
+        apiFetch('/api/friends/suggestions', { token }),
       ]);
       setDms(dmData.conversations || []);
       setGroups(grpData.groups || []);
-      setFriends(frData.friends || []);
       setIncoming(frData.incomingRequests || []);
+      setSuggestions(sugData.suggestions || []);
       fetchNotifications(token);
     } catch (err) {
       console.log('Load messages error:', err.message);
@@ -136,7 +138,8 @@ export default function ChatsScreen({ navigation, route }) {
 
   return (
     <ScreenBackground>
-      <View style={[styles.switchBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
+      <SwipeTabWrapper prevTab="Camera" nextTab="Profile" navigation={navigation}>
+        <View style={[styles.switchBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
         <View style={[styles.segmentWrap, { backgroundColor: theme.surfaceMuted }]}>
           {[
             { id: 'direct', label: `Direct (${dms.length})`, icon: 'person-outline' },
@@ -200,6 +203,11 @@ export default function ChatsScreen({ navigation, route }) {
                   <Text style={[styles.rowTitle, { color: theme.ink }]} numberOfLines={1}>
                     {item.name}
                   </Text>
+                  {item.unread_count > 0 && (
+                    <View style={[styles.unreadPill, { backgroundColor: theme.accent }]}>
+                      <Text style={styles.unreadPillText}>{item.unread_count}</Text>
+                    </View>
+                  )}
                   {!item.isFriend && (
                     <Text style={{ color: theme.warning, fontSize: 10, fontWeight: '700' }}>INTRO</Text>
                   )}
@@ -273,6 +281,11 @@ export default function ChatsScreen({ navigation, route }) {
                     <Text style={[styles.rowTitle, { color: theme.ink }]} numberOfLines={1}>
                       {item.name}
                     </Text>
+                    {item.unread_count > 0 && (
+                      <View style={[styles.unreadPill, { backgroundColor: theme.accent }]}>
+                        <Text style={styles.unreadPillText}>{item.unread_count}</Text>
+                      </View>
+                    )}
                     {item.streak_count > 0 && (
                       <View style={[styles.streakPill, { backgroundColor: theme.warningSoft }]}>
                         <Text style={{ color: theme.warning, fontSize: 10, fontWeight: '800' }}>
@@ -390,31 +403,38 @@ export default function ChatsScreen({ navigation, route }) {
             </>
           )}
 
-          <Text style={[styles.sectionTitle, { color: theme.inkSoft }]}>My Friends ({friends.length})</Text>
-          {friends.length === 0 ? (
+          <Text style={[styles.sectionTitle, { color: theme.inkSoft }]}>
+            Suggested & Mutual People ({suggestions.length})
+          </Text>
+          {suggestions.length === 0 ? (
             <View style={[styles.emptyCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-              <Ionicons name="qr-code-outline" size={28} color={theme.placeholder} />
+              <Ionicons name="people-outline" size={28} color={theme.placeholder} />
               <Text style={{ color: theme.textMuted, textAlign: 'center', fontSize: 13 }}>
-                Search by @username or tap the QR icon above to scan a friend's profile QR!
+                No new suggestions right now — search @username or scan QR above!
               </Text>
             </View>
           ) : (
-            friends.map((f) => (
+            suggestions.map((s) => (
               <TouchableOpacity
-                key={f.id}
+                key={s.id}
                 style={[styles.chatRow, { backgroundColor: theme.surface, borderColor: theme.border }]}
-                onPress={() => setInspectUserId(f.id)}
+                onPress={() => setInspectUserId(s.id)}
               >
-                <Avatar name={f.name} avatarUrl={f.avatar_url} color={f.avatar_color} size={40} />
+                <Avatar name={s.name} avatarUrl={s.avatar_url} color={s.avatar_color} size={42} />
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.rowTitle, { color: theme.ink }]}>{f.name}</Text>
-                  <Text style={[styles.rowSub, { color: theme.textMuted }]}>@{f.username}</Text>
+                  <Text style={[styles.rowTitle, { color: theme.ink }]}>{s.name}</Text>
+                  <Text style={[styles.rowSub, { color: theme.textMuted }]} numberOfLines={1}>
+                    @{s.username} ·{' '}
+                    {s.mutual_count > 0
+                      ? `${s.mutual_count} mutual friend${s.mutual_count > 1 ? 's' : ''}`
+                      : 'Suggested for you'}
+                  </Text>
                 </View>
                 <TouchableOpacity
-                  style={{ padding: 8 }}
-                  onPress={() => navigation.navigate('DirectChat', { friend: f })}
+                  style={[styles.addBtn, { backgroundColor: theme.accent }]}
+                  onPress={() => sendRequest(s.id)}
                 >
-                  <Ionicons name="chatbubble-outline" size={18} color={theme.accent} />
+                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Add</Text>
                 </TouchableOpacity>
               </TouchableOpacity>
             ))
@@ -438,6 +458,7 @@ export default function ChatsScreen({ navigation, route }) {
         }}
         onMessagePress={(friend) => navigation.navigate('DirectChat', { friend })}
       />
+      </SwipeTabWrapper>
     </ScreenBackground>
   );
 }
@@ -452,6 +473,15 @@ const styles = StyleSheet.create({
   chatRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 13, borderRadius: 15, borderWidth: 1, marginBottom: 9 },
   rowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   rowTitle: { fontSize: 15, fontWeight: '700', flex: 1 },
+  unreadPill: {
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unreadPillText: { color: '#fff', fontSize: 11, fontWeight: '800' },
   streakPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 8 },
   rowSub: { fontSize: 12, marginTop: 2 },
   emptyBox: { alignItems: 'center', marginTop: 48, paddingHorizontal: 28, gap: 8 },

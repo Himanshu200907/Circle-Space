@@ -156,6 +156,91 @@ router.get('/feed', authenticateToken, (req, res) => {
   res.json({ posts: rows.map(formatPostRow), pendingCollabs });
 });
 
+// Parse @username mentions inside a comment and record tag_notifications
+function recordCommentTagNotifications(actorId, kind, refId, text) {
+  const matches = String(text || '').match(/@([a-zA-Z0-9_.-]+)/g);
+  if (!matches) return;
+  const seen = new Set();
+  for (const raw of matches) {
+    const uname = raw.slice(1).toLowerCase();
+    if (seen.has(uname)) continue;
+    seen.add(uname);
+    const target = db.prepare('SELECT id FROM users WHERE LOWER(username) = ?').get(uname);
+    if (target && target.id !== actorId) {
+      db.prepare(
+        'INSERT INTO tag_notifications (target_user_id, actor_id, kind, ref_id, text) VALUES (?, ?, ?, ?, ?)'
+      ).run(target.id, actorId, kind, refId, String(text || '').slice(0, 160));
+    }
+  }
+}
+
+// Unified in-app Notifications feed (Follow Requests, Story Mentions, Post/Story Comment @tags, Collab Invites)
+router.get('/notifications', authenticateToken, (req, res) => {
+  const userId = req.user.id;
+
+  const followRequests = db
+    .prepare(
+      `SELECT f.id AS friendship_id, f.created_at, u.id AS user_id, u.name, u.username, u.avatar_color, u.avatar_url
+       FROM friendships f
+       JOIN users u ON u.id = f.requester_id
+       WHERE f.addressee_id = ? AND f.status = 'pending'
+       ORDER BY f.id DESC`
+    )
+    .all(userId);
+
+  const storyMentions = db
+    .prepare(
+      `SELECT sm.id, sm.story_id, sm.created_at, s.image_url, s.media_type,
+              u.id AS user_id, u.name, u.username, u.avatar_color, u.avatar_url
+       FROM story_mentions sm
+       JOIN stories s ON s.id = sm.story_id
+       JOIN users u ON u.id = s.user_id
+       WHERE sm.mentioned_user_id = ? AND s.user_id != ? AND datetime(s.expires_at) > datetime('now')
+       ORDER BY sm.id DESC`
+    )
+    .all(userId, userId);
+
+  const commentTags = db
+    .prepare(
+      `SELECT tn.*, u.name AS actor_name, u.username AS actor_username,
+              u.avatar_color AS actor_color, u.avatar_url AS actor_avatar
+       FROM tag_notifications tn
+       JOIN users u ON u.id = tn.actor_id
+       WHERE tn.target_user_id = ?
+       ORDER BY tn.id DESC LIMIT 30`
+    )
+    .all(userId);
+
+  const collabInvites = db
+    .prepare(
+      `SELECT p.id AS post_id, p.image_url, p.caption, p.created_at,
+              u.id AS user_id, u.name, u.username, u.avatar_color, u.avatar_url
+       FROM personal_posts p
+       JOIN users u ON u.id = p.user_id
+       WHERE p.collaborator_id = ? AND p.collab_status = 'pending'
+       ORDER BY p.id DESC`
+    )
+    .all(userId);
+
+  const unreadTags = commentTags.filter((t) => !t.is_read).length;
+  const unreadCount = followRequests.length + storyMentions.length + collabInvites.length + unreadTags;
+
+  res.json({
+    followRequests,
+    storyMentions,
+    commentTags,
+    collabInvites,
+    unreadCount,
+  });
+});
+
+router.post('/notifications/read', authenticateToken, (req, res) => {
+  db.prepare('UPDATE tag_notifications SET is_read = 1 WHERE target_user_id = ? AND is_read = 0').run(
+    req.user.id
+  );
+  res.json({ ok: true });
+});
+
 // Get current user's personal posts (including accepted collaborations) & active 24h stories
 router.get('/me', authenticateToken, (req, res) => {
   const posts = db
@@ -363,6 +448,8 @@ router.post('/:postId/comments', authenticateToken, (req, res) => {
   const result = db
     .prepare('INSERT INTO post_comments (post_id, user_id, text) VALUES (?, ?, ?)')
     .run(postId, req.user.id, text);
+
+  recordCommentTagNotifications(req.user.id, 'post_comment_tag', postId, text);
 
   const comment = db
     .prepare(
@@ -708,6 +795,82 @@ router.patch('/stories/:storyId/comments-toggle', authenticateToken, (req, res) 
   res.json({ comments_disabled: next });
 });
 
+// Post-publish hidden mentions (story owner adds mentions AFTER posting, without showing @name on story screen!)
+router.post('/stories/:storyId/mentions', authenticateToken, (req, res) => {
+  const storyId = Number(req.params.storyId);
+  const story = db.prepare('SELECT * FROM stories WHERE id = ?').get(storyId);
+  if (!story) return res.status(404).json({ error: 'Story not found' });
+  if (story.user_id !== req.user.id) return res.status(403).json({ error: 'Not allowed' });
+
+  const userIds = Array.isArray(req.body?.userIds)
+    ? [...new Set(req.body.userIds.map(Number).filter((id) => id && id !== req.user.id))]
+    : [];
+  if (!userIds.length) {
+    return res.status(400).json({ error: 'Select at least 1 friend to mention' });
+  }
+
+  let existing = [];
+  if (story.mentions_json) {
+    try {
+      const parsed = JSON.parse(story.mentions_json);
+      if (Array.isArray(parsed)) existing = parsed;
+    } catch {}
+  }
+  const existingSet = new Set(existing.map((m) => Number(m.id)));
+  const insertMention = db.prepare(
+    'INSERT OR IGNORE INTO story_mentions (story_id, mentioned_user_id) VALUES (?, ?)'
+  );
+  const ownerUsername = req.user.username || 'friend';
+  let added = 0;
+
+  for (const uid of userIds) {
+    const uRow = db.prepare('SELECT id, username, name FROM users WHERE id = ?').get(uid);
+    if (!uRow) continue;
+    insertMention.run(storyId, uid);
+    if (!existingSet.has(uid)) {
+      existingSet.add(uid);
+      existing.push({ id: uRow.id, username: uRow.username, name: uRow.name, hidden: true });
+      added++;
+      if (areAcceptedFriends(req.user.id, uid)) {
+        const label = `Shared @${ownerUsername}'s story (Mentioned you @${uRow.username})`;
+        const dmRes = db
+          .prepare(
+            `INSERT INTO direct_messages
+             (sender_id, receiver_id, type, content, file_url, file_name, shared_story_id, shared_story_owner_id, shared_story_owner_username)
+             VALUES (?, ?, 'story_share', ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            req.user.id,
+            uid,
+            label,
+            story.image_url,
+            path.basename(story.image_url || 'story.jpg'),
+            storyId,
+            req.user.id,
+            ownerUsername
+          );
+        const savedDm = db
+          .prepare(
+            `SELECT dm.*, u.name AS sender_name, u.avatar_color AS sender_color, u.avatar_url AS sender_avatar
+             FROM direct_messages dm
+             JOIN users u ON u.id = dm.sender_id
+             WHERE dm.id = ?`
+          )
+          .get(dmRes.lastInsertRowid);
+        const io = req.app.get('io');
+        if (io) io.to(getDmRoomId(req.user.id, uid)).emit('receive_dm', savedDm);
+      }
+    }
+  }
+
+  db.prepare('UPDATE stories SET mentions_json = ? WHERE id = ?').run(
+    JSON.stringify(existing).slice(0, 2000),
+    storyId
+  );
+
+  res.json({ message: added ? `Mentioned ${added} friend(s) secretly!` : 'Already mentioned', mentions: existing });
+});
+
 // Upload a full audio/song file from user's device for custom Story/Post music
 router.post('/audio', authenticateToken, uploadAudio.single('audio'), (req, res) => {
   if (!req.file) {
@@ -866,6 +1029,8 @@ router.post('/stories/:storyId/comments', authenticateToken, (req, res) => {
   const result = db
     .prepare('INSERT INTO story_comments (story_id, user_id, text) VALUES (?, ?, ?)')
     .run(storyId, req.user.id, text);
+
+  recordCommentTagNotifications(req.user.id, 'story_comment_tag', storyId, text);
 
   const comment = db
     .prepare(

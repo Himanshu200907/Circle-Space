@@ -29,6 +29,7 @@ import FilteredPhoto from '../components/FilteredPhoto';
 import StoryViewerModal from '../components/StoryViewerModal';
 import UserProfileModal from '../components/UserProfileModal';
 import { PostTextOverlays } from '../components/StoryOverlayRenderer';
+import SwipeTabWrapper from '../components/SwipeTabWrapper';
 
 function FeedVideoCard({ uri, style }) {
   const player = useVideoPlayer(uri, (p) => {
@@ -48,7 +49,7 @@ function FeedVideoCard({ uri, style }) {
 const FEED_SLIDE_WIDTH = Dimensions.get('window').width - 26;
 
 export default function HomeScreen({ navigation }) {
-  const { user, token, pendingRequests } = useAuth();
+  const { user, token, pendingRequests, notifBadgeCount, fetchNotifications } = useAuth();
   const { theme } = useTheme();
   const [storyUsers, setStoryUsers] = useState([]);
   const [mentionedStories, setMentionedStories] = useState([]);
@@ -64,6 +65,14 @@ export default function HomeScreen({ navigation }) {
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentDraft, setCommentDraft] = useState('');
   const [postingComment, setPostingComment] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifLoading, setNotifLoading] = useState(false);
+  const [notifData, setNotifData] = useState({
+    followRequests: [],
+    storyMentions: [],
+    commentTags: [],
+    collabInvites: [],
+  });
   const playerRef = useRef(null);
 
   const loadFeed = useCallback(async () => {
@@ -193,6 +202,40 @@ export default function HomeScreen({ navigation }) {
       await apiFetch(`/api/posts/${postId}/like`, { method: 'POST', token });
     } catch {
       loadFeed();
+    }
+  }
+
+  async function openNotifModal() {
+    setNotifOpen(true);
+    setNotifLoading(true);
+    try {
+      const data = await apiFetch('/api/posts/notifications', { token });
+      setNotifData({
+        followRequests: data.followRequests || [],
+        storyMentions: data.storyMentions || [],
+        commentTags: data.commentTags || [],
+        collabInvites: data.collabInvites || [],
+      });
+      await apiFetch('/api/posts/notifications/read', { method: 'POST', token });
+      fetchNotifications(token);
+    } catch (err) {
+      Alert.alert('Notifications Error', err.message);
+    } finally {
+      setNotifLoading(false);
+    }
+  }
+
+  async function respondFriendReq(friendshipId, action) {
+    try {
+      await apiFetch('/api/friends/respond', {
+        method: 'POST',
+        token,
+        body: { friendshipId, action },
+      });
+      openNotifModal();
+      loadFeed();
+    } catch (err) {
+      Alert.alert('Error', err.message);
     }
   }
 
@@ -392,21 +435,29 @@ export default function HomeScreen({ navigation }) {
 
   return (
     <ScreenBackground>
-      <SafeAreaView edges={['top']} style={{ flex: 1 }}>
-        <View style={[styles.topHeader, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <BrandLogo size={32} />
-            <Text style={[styles.appName, { color: theme.ink }]}>CircleSpace</Text>
+      <SwipeTabWrapper nextTab="Camera" navigation={navigation}>
+        <SafeAreaView edges={['top']} style={{ flex: 1 }}>
+          <View style={[styles.topHeader, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <BrandLogo size={32} />
+              <Text style={[styles.appName, { color: theme.ink }]}>CircleSpace</Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+              <TouchableOpacity onPress={() => navigation.navigate('Camera')}>
+                <Ionicons name="add-circle-outline" size={25} color={theme.ink} />
+              </TouchableOpacity>
+              <TouchableOpacity onPress={openNotifModal} style={{ position: 'relative' }}>
+                <Ionicons name="notifications-outline" size={24} color={theme.ink} />
+                {notifBadgeCount > 0 && (
+                  <View style={styles.bellBadge}>
+                    <Text style={styles.bellBadgeText}>
+                      {notifBadgeCount > 9 ? '9+' : notifBadgeCount}
+                    </Text>
+                  </View>
+                )}
+              </TouchableOpacity>
+            </View>
           </View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-            <TouchableOpacity onPress={() => navigation.navigate('Camera')}>
-              <Ionicons name="add-circle-outline" size={24} color={theme.ink} />
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => navigation.navigate('Messages')}>
-              <Ionicons name="paper-plane-outline" size={22} color={theme.ink} />
-            </TouchableOpacity>
-          </View>
-        </View>
 
         <FlatList
           data={posts}
@@ -677,7 +728,7 @@ export default function HomeScreen({ navigation }) {
                 <View style={[styles.commentInputRow, { borderColor: theme.border, backgroundColor: theme.surfaceMuted }]}>
                   <TextInput
                     style={{ flex: 1, color: theme.ink, fontSize: 14, paddingVertical: 8 }}
-                    placeholder="Write a comment..."
+                    placeholder="Write a comment... (@username to tag)"
                     placeholderTextColor={theme.placeholder}
                     value={commentDraft}
                     onChangeText={setCommentDraft}
@@ -690,13 +741,167 @@ export default function HomeScreen({ navigation }) {
             </View>
           </KeyboardAvoidingView>
         </Modal>
-      </SafeAreaView>
+
+        {/* Home Notifications Bell Modal (Follow Requests, Mentions, Comment @Tags, Collabs) */}
+        <Modal
+          visible={notifOpen}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setNotifOpen(false)}
+        >
+          <View style={styles.sheetBackdrop}>
+            <View style={[styles.sheetCard, { backgroundColor: theme.surface, maxHeight: '78%' }]}>
+              <View style={styles.sheetHeader}>
+                <Text style={{ color: theme.ink, fontSize: 17, fontWeight: '800' }}>Notifications</Text>
+                <TouchableOpacity onPress={() => setNotifOpen(false)}>
+                  <Ionicons name="close" size={22} color={theme.ink} />
+                </TouchableOpacity>
+              </View>
+
+              {notifLoading ? (
+                <ActivityIndicator size="small" color={theme.accent} style={{ marginVertical: 24 }} />
+              ) : (
+                <ScrollView>
+                  {notifData.followRequests.length === 0 &&
+                    notifData.storyMentions.length === 0 &&
+                    notifData.commentTags.length === 0 &&
+                    notifData.collabInvites.length === 0 && (
+                      <Text style={{ color: theme.textMuted, textAlign: 'center', marginVertical: 24 }}>
+                        No notifications yet!
+                      </Text>
+                    )}
+
+                  {notifData.followRequests.map((fr) => (
+                    <View key={`fr_${fr.friendship_id}`} style={styles.commentRow}>
+                      <Avatar name={fr.name} avatarUrl={fr.avatar_url} color={fr.avatar_color} size={36} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: theme.ink, fontSize: 13, fontWeight: '700' }}>
+                          {fr.name} (@{fr.username})
+                        </Text>
+                        <Text style={{ color: theme.textMuted, fontSize: 12 }}>sent a friend request</Text>
+                      </View>
+                      <TouchableOpacity
+                        onPress={() => respondFriendReq(fr.friendship_id, 'accept')}
+                        style={{ backgroundColor: '#16A34A', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                      >
+                        <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>Accept</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => respondFriendReq(fr.friendship_id, 'reject')}
+                        style={{ backgroundColor: theme.surfaceMuted, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 8 }}
+                      >
+                        <Text style={{ color: theme.textMuted, fontSize: 11, fontWeight: '700' }}>No</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+
+                  {notifData.collabInvites.map((ci) => (
+                    <View key={`ci_${ci.post_id}`} style={styles.commentRow}>
+                      <Avatar name={ci.name} avatarUrl={ci.avatar_url} color={ci.avatar_color} size={36} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: theme.ink, fontSize: 13, fontWeight: '700' }}>
+                          @{ci.username} invited you to collaborate
+                        </Text>
+                        <Text style={{ color: theme.textMuted, fontSize: 12 }} numberOfLines={1}>
+                          {ci.caption || 'Shared post collaboration'}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        onPress={() => {
+                          setNotifOpen(false);
+                          respondCollab(ci.post_id, 'accept');
+                        }}
+                        style={{ backgroundColor: theme.accent, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                      >
+                        <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>Accept</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+
+                  {notifData.storyMentions.map((sm) => (
+                    <TouchableOpacity
+                      key={`sm_${sm.id}`}
+                      style={styles.commentRow}
+                      onPress={() => {
+                        setNotifOpen(false);
+                        navigation.navigate('Camera', {
+                          repostStory: {
+                            id: sm.story_id,
+                            image_url: sm.image_url,
+                            media_type: sm.media_type || 'image',
+                            ownerId: sm.user_id,
+                            ownerUsername: sm.username,
+                            ownerName: sm.name,
+                          },
+                        });
+                      }}
+                    >
+                      <Avatar name={sm.name} avatarUrl={sm.avatar_url} color={sm.avatar_color} size={36} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: theme.ink, fontSize: 13, fontWeight: '700' }}>
+                          @{sm.username} mentioned you in their story
+                        </Text>
+                        <Text style={{ color: theme.accentText, fontSize: 11, fontWeight: '700' }}>
+                          Tap to add to your story
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+                  ))}
+
+                  {notifData.commentTags.map((ct) => (
+                    <TouchableOpacity
+                      key={`ct_${ct.id}`}
+                      style={styles.commentRow}
+                      onPress={() => {
+                        setNotifOpen(false);
+                        if (ct.kind === 'post_comment_tag') {
+                          const targetPost = posts.find((p) => p.id === ct.ref_id);
+                          if (targetPost) openPostComments(targetPost);
+                        }
+                      }}
+                    >
+                      <Avatar
+                        name={ct.actor_name}
+                        avatarUrl={ct.actor_avatar}
+                        color={ct.actor_color}
+                        size={36}
+                      />
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: theme.ink, fontSize: 13, fontWeight: '700' }}>
+                          @{ct.actor_username} tagged you in a comment
+                        </Text>
+                        <Text style={{ color: theme.textMuted, fontSize: 12 }} numberOfLines={2}>
+                          {ct.text}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              )}
+            </View>
+          </View>
+        </Modal>
+        </SafeAreaView>
+      </SwipeTabWrapper>
     </ScreenBackground>
   );
 }
 
 const styles = StyleSheet.create({
   topHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 11, borderBottomWidth: 1 },
+  bellBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -6,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: '#EF4444',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
+  bellBadgeText: { color: '#fff', fontSize: 9, fontWeight: '900' },
   appName: { fontSize: 21, fontWeight: '900', letterSpacing: -0.5 },
   storiesBar: { paddingVertical: 12, borderBottomWidth: 1 },
   storyItem: { alignItems: 'center', width: 64 },

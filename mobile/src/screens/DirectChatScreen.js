@@ -54,7 +54,7 @@ function toFileUri(uri) {
 
 export default function DirectChatScreen({ route, navigation }) {
   const { friend } = route.params;
-  const { user, token } = useAuth();
+  const { user, token, setActiveChat, fetchNotifications } = useAuth();
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
 
@@ -86,10 +86,11 @@ export default function DirectChatScreen({ route, navigation }) {
       setIsFriend(Boolean(data.isFriend));
       setCanSend(Boolean(data.canSend));
       setChatBgUrl(data.chatBgUrl || '');
+      fetchNotifications(token);
     } catch (err) {
       Alert.alert('Error', err.message);
     }
-  }, [friend.id, token]);
+  }, [friend.id, token, fetchNotifications]);
 
   async function pickChatBackground() {
     try {
@@ -150,6 +151,7 @@ export default function DirectChatScreen({ route, navigation }) {
   }, [navigation]);
 
   useEffect(() => {
+    setActiveChat({ kind: 'dm', id: friend.id });
     loadHistory();
 
     const socket = io(getServerUrl(), {
@@ -168,6 +170,11 @@ export default function DirectChatScreen({ route, navigation }) {
         (msg.sender_id === friend.id && msg.receiver_id === user.id);
       if (relevant) {
         appendMessage(msg);
+        if (msg.sender_id === friend.id) {
+          apiFetch(`/api/dm/${friend.id}/read`, { method: 'POST', token })
+            .then(() => fetchNotifications(token))
+            .catch(() => {});
+        }
         if (msg.sender_id === user.id && !isFriend) {
           setCanSend(false);
         }
@@ -179,6 +186,7 @@ export default function DirectChatScreen({ route, navigation }) {
     });
 
     return () => {
+      setActiveChat(null);
       socket.emit('leave_dm', friend.id);
       socket.disconnect();
       if (playerRef.current) {
@@ -186,7 +194,7 @@ export default function DirectChatScreen({ route, navigation }) {
         playerRef.current = null;
       }
     };
-  }, [appendMessage, friend.id, isFriend, loadHistory, token, user.id]);
+  }, [appendMessage, friend.id, isFriend, loadHistory, token, user.id, setActiveChat, fetchNotifications]);
 
   useEffect(() => {
     const sub = Keyboard.addListener('keyboardDidShow', () => {

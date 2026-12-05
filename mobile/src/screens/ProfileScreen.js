@@ -29,6 +29,7 @@ import StoryViewerModal from '../components/StoryViewerModal';
 import QRShareModal from '../components/QRShareModal';
 import SongPickerModal from '../components/SongPickerModal';
 import { PostTextOverlays } from '../components/StoryOverlayRenderer';
+import SwipeTabWrapper from '../components/SwipeTabWrapper';
 
 const TILE_SIZE = (Dimensions.get('window').width - 40) / 3;
 
@@ -341,7 +342,8 @@ export default function ProfileScreen() {
 
   return (
     <ScreenBackground>
-      <SafeAreaView edges={['top']} style={{ flex: 1 }}>
+      <SwipeTabWrapper prevTab="Messages" navigation={navigation}>
+        <SafeAreaView edges={['top']} style={{ flex: 1 }}>
         {/* Clean Instagram-style Top Bar: @username + top-right (+) Post & (⚙️) Settings */}
         <View style={[styles.topBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -1223,7 +1225,8 @@ export default function ProfileScreen() {
             }
           }}
         />
-      </SafeAreaView>
+        </SafeAreaView>
+      </SwipeTabWrapper>
     </ScreenBackground>
   );
 }

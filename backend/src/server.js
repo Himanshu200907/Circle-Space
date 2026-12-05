@@ -92,6 +92,8 @@ io.use((socket, next) => {
 });
 
 io.on('connection', (socket) => {
+  socket.join(`user_${socket.user.id}`);
+
   socket.on('join_group', (groupId) => {
     const membership = ensureGroupMember(Number(groupId), socket.user.id);
     if (membership) {
@@ -123,6 +125,21 @@ io.on('connection', (socket) => {
       .get(result.lastInsertRowid);
 
     io.to(`group_${gid}`).emit('receive_message', savedMsg);
+    const members = db
+      .prepare('SELECT user_id FROM group_members WHERE group_id = ? AND user_id != ?')
+      .all(gid, socket.user.id);
+    const grp = db.prepare('SELECT name FROM groups WHERE id = ?').get(gid);
+    for (const m of members) {
+      io.to(`user_${m.user_id}`).emit('notify_chat', {
+        kind: 'group',
+        chatId: gid,
+        chatName: grp?.name || 'Group Chat',
+        senderId: socket.user.id,
+        senderName: socket.user.name,
+        body: savedMsg.content,
+        messageId: savedMsg.id,
+      });
+    }
   });
 
   // 1-on-1 Direct Message rooms
@@ -160,6 +177,15 @@ io.on('connection', (socket) => {
       .get(result.lastInsertRowid);
 
     io.to(getDmRoomId(socket.user.id, targetId)).emit('receive_dm', savedMsg);
+    io.to(`user_${targetId}`).emit('notify_chat', {
+      kind: 'dm',
+      chatId: socket.user.id,
+      chatName: socket.user.name,
+      senderId: socket.user.id,
+      senderName: socket.user.name,
+      body: savedMsg.content,
+      messageId: savedMsg.id,
+    });
   });
 });
 

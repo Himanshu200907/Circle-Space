@@ -255,6 +255,37 @@ db.exec(`
     FOREIGN KEY(post_id) REFERENCES personal_posts(id) ON DELETE CASCADE,
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS dm_read_state (
+    user_id INTEGER NOT NULL,
+    peer_id INTEGER NOT NULL,
+    last_read_msg_id INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(user_id, peer_id),
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY(peer_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS group_read_state (
+    user_id INTEGER NOT NULL,
+    group_id INTEGER NOT NULL,
+    last_read_msg_id INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(user_id, group_id),
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY(group_id) REFERENCES groups(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS tag_notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    target_user_id INTEGER NOT NULL,
+    actor_id INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'post_comment_tag',
+    ref_id INTEGER NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    is_read INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY(target_user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY(actor_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
 
 // Safe incremental migrations for existing databases

@@ -173,7 +173,7 @@ export default function StoryViewerModal({
   const [commentInput, setCommentInput] = useState('');
   const [postingComment, setPostingComment] = useState(false);
 
-  // Forward / Share Story
+  // Forward / Share Story & Post-Publish Hidden Mentions
   const [shareOpen, setShareOpen] = useState(false);
   const [shareLoading, setShareLoading] = useState(false);
   const [shareFriends, setShareFriends] = useState([]);
@@ -181,6 +181,9 @@ export default function StoryViewerModal({
   const [shareSearch, setShareSearch] = useState('');
   const [shareNote, setShareNote] = useState('');
   const [sentTargets, setSentTargets] = useState({});
+  const [hiddenMentionOpen, setHiddenMentionOpen] = useState(false);
+  const [selectedHiddenIds, setSelectedHiddenIds] = useState([]);
+  const [savingMentions, setSavingMentions] = useState(false);
 
   // Reactions & Private DM Reply
   const [reactionOverride, setReactionOverride] = useState({});
@@ -214,6 +217,7 @@ export default function StoryViewerModal({
     insightsOpen ||
     commentsOpen ||
     shareOpen ||
+    hiddenMentionOpen ||
     replyFocused ||
     deleteConfirmOpen;
 
@@ -674,6 +678,35 @@ export default function StoryViewerModal({
     setCommentsLoading(false);
   }
 
+  async function openHiddenMentionSheet() {
+    if (!current || !isOwner) return;
+    setMenuOpen(false);
+    setSelectedHiddenIds([]);
+    setHiddenMentionOpen(true);
+    try {
+      const frData = await apiFetch('/api/friends', { token });
+      setShareFriends(frData.friends || []);
+    } catch {}
+  }
+
+  async function submitHiddenMentions() {
+    if (!current || selectedHiddenIds.length === 0) return;
+    try {
+      setSavingMentions(true);
+      const data = await apiFetch(`/api/posts/stories/${current.id}/mentions`, {
+        method: 'POST',
+        token,
+        body: { userIds: selectedHiddenIds },
+      });
+      setHiddenMentionOpen(false);
+      showToast(data.message || 'Mentioned secretly!');
+    } catch (err) {
+      Alert.alert('Mention Error', err.message);
+    } finally {
+      setSavingMentions(false);
+    }
+  }
+
   async function openShareSheet() {
     if (!current) return;
     setMenuOpen(false);
@@ -951,7 +984,7 @@ export default function StoryViewerModal({
             </View>
           </View>
 
-          {(!!current.song || !!current.reposted_from_username || storyMentions.length > 0) && (
+          {(!!current.song || !!current.reposted_from_username) && (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginHorizontal: 14, marginBottom: 8 }}>
               {!!current.song && (
                 <View style={[styles.songBar, { marginHorizontal: 0, marginBottom: 0 }]}>
@@ -967,11 +1000,6 @@ export default function StoryViewerModal({
                   <Text style={styles.songBarText}>From @{current.reposted_from_username}</Text>
                 </View>
               )}
-              {storyMentions.map((m) => (
-                <View key={m.id} style={[styles.songBar, { marginHorizontal: 0, marginBottom: 0, backgroundColor: 'rgba(37,99,235,0.42)' }]}>
-                  <Text style={styles.songBarText}>@{m.username}</Text>
-                </View>
-              ))}
             </View>
           )}
 
@@ -1169,6 +1197,11 @@ export default function StoryViewerModal({
                       </Text>
                     </TouchableOpacity>
 
+                    <TouchableOpacity style={styles.menuOptionRow} onPress={openHiddenMentionSheet}>
+                      <Ionicons name="at" size={20} color="#60A5FA" />
+                      <Text style={styles.menuOptionText}>Add Mentions (Hidden)</Text>
+                    </TouchableOpacity>
+
                     <TouchableOpacity style={styles.menuOptionRow} onPress={toggleStoryCommentsDisabled}>
                       <Ionicons
                         name={isCommentsDisabled ? 'chatbubble-ellipses-outline' : 'ban-outline'}
@@ -1361,6 +1394,61 @@ export default function StoryViewerModal({
                 )}
               </View>
             </KeyboardAvoidingView>
+          </Modal>
+
+          {/* Post-Publish Hidden Mention Modal */}
+          <Modal
+            visible={hiddenMentionOpen}
+            transparent
+            animationType="slide"
+            onRequestClose={() => setHiddenMentionOpen(false)}
+          >
+            <View style={styles.sheetBackdrop}>
+              <View style={[styles.sheetCard, { paddingBottom: Math.max(insets.bottom, 18) }]}>
+                <View style={styles.sheetHeader}>
+                  <Text style={styles.sheetTitle}>Add Mentions (Won't show on screen)</Text>
+                  <TouchableOpacity onPress={() => setHiddenMentionOpen(false)} style={{ padding: 4 }}>
+                    <Ionicons name="close" size={22} color="#fff" />
+                  </TouchableOpacity>
+                </View>
+                <ScrollView style={{ maxHeight: 280 }}>
+                  {shareFriends.map((f) => {
+                    const picked = selectedHiddenIds.includes(f.id);
+                    return (
+                      <TouchableOpacity
+                        key={f.id}
+                        style={styles.viewerRow}
+                        onPress={() =>
+                          setSelectedHiddenIds((prev) =>
+                            prev.includes(f.id) ? prev.filter((id) => id !== f.id) : [...prev, f.id]
+                          )
+                        }
+                      >
+                        <Avatar name={f.name} avatarUrl={f.avatar_url} color={f.avatar_color} size={34} />
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.viewerName}>{f.name}</Text>
+                          <Text style={styles.viewerSub}>@{f.username}</Text>
+                        </View>
+                        <Ionicons
+                          name={picked ? 'checkmark-circle' : 'ellipse-outline'}
+                          size={22}
+                          color={picked ? '#60A5FA' : 'rgba(255,255,255,0.45)'}
+                        />
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+                <TouchableOpacity
+                  style={[styles.forwardSendBtn, { marginTop: 12, paddingVertical: 12, alignItems: 'center' }]}
+                  onPress={submitHiddenMentions}
+                  disabled={savingMentions || selectedHiddenIds.length === 0}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>
+                    {savingMentions ? 'Sending...' : `Mention (${selectedHiddenIds.length})`}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
           </Modal>
 
           {/* Forward / Share Story Modal */}

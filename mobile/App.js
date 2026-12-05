@@ -43,7 +43,7 @@ const Tab = createBottomTabNavigator();
 
 function MainTabs() {
   const { theme } = useTheme();
-  const { pendingRequests } = useAuth();
+  const { unreadChatCount } = useAuth();
   const insets = useSafeAreaInsets();
   const bottomSpace = Math.max(insets.bottom, 10);
 
@@ -94,7 +94,7 @@ function MainTabs() {
         component={ChatsScreen}
         options={{
           title: 'Messages',
-          tabBarBadge: pendingRequests.length > 0 ? pendingRequests.length : undefined,
+          tabBarBadge: unreadChatCount > 0 ? unreadChatCount : undefined,
           tabBarBadgeStyle: { backgroundColor: theme.accent, color: '#fff', fontSize: 10 },
         }}
       />

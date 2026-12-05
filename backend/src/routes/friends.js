@@ -80,6 +80,57 @@ router.get('/search', authenticateToken, (req, res) => {
   res.json({ users: enriched });
 });
 
+// Suggest non-friends sorted by mutual friends count
+router.get('/suggestions', authenticateToken, (req, res) => {
+  const userId = req.user.id;
+
+  const myFriendRows = db
+    .prepare(
+      `SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END AS fid
+       FROM friendships
+       WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'`
+    )
+    .all(userId, userId, userId);
+  const myFriendSet = new Set(myFriendRows.map((r) => Number(r.fid)));
+
+  const candidates = db
+    .prepare(
+      `SELECT u.id, u.name, u.username, u.avatar_color, u.avatar_url, u.bio
+       FROM users u
+       WHERE u.id != ?
+         AND u.id NOT IN (
+           SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END
+           FROM friendships
+           WHERE (requester_id = ? OR addressee_id = ?) AND status IN ('accepted', 'pending')
+         )
+       ORDER BY u.id DESC
+       LIMIT 40`
+    )
+    .all(userId, userId, userId, userId);
+
+  const suggestions = candidates.map((c) => {
+    const theirFriendRows = db
+      .prepare(
+        `SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END AS fid, u.name
+         FROM friendships f
+         JOIN users u ON u.id = (CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END)
+         WHERE (f.requester_id = ? OR f.addressee_id = ?) AND f.status = 'accepted'`
+      )
+      .all(c.id, c.id, c.id, c.id);
+    const mutualNames = theirFriendRows
+      .filter((r) => myFriendSet.has(Number(r.fid)))
+      .map((r) => r.name);
+    return {
+      ...c,
+      mutual_count: mutualNames.length,
+      mutual_names: mutualNames.slice(0, 3),
+    };
+  });
+
+  suggestions.sort((a, b) => b.mutual_count - a.mutual_count || b.id - a.id);
+  res.json({ suggestions });
+});
+
 // Inspect a specific user's public profile + privacy-gated posts/stories + 1-time DM status
 router.get('/user/:userId', authenticateToken, (req, res) => {
   const targetId = Number(req.params.userId);

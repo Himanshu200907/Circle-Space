@@ -89,8 +89,94 @@ function emitDmMessage(req, userId, targetId, message) {
   const io = req.app.get('io');
   if (io) {
     io.to(getDmRoomId(userId, targetId)).emit('receive_dm', message);
+    io.to(`user_${targetId}`).emit('notify_chat', {
+      kind: 'dm',
+      chatId: userId,
+      chatName: message?.sender_name || 'Friend',
+      senderId: userId,
+      senderName: message?.sender_name || 'Friend',
+      body: message?.type === 'photo' ? 'Sent a photo' : message?.type === 'video' ? 'Sent a video' : message?.type === 'voice' ? 'Sent a voice message' : message?.content || 'New message',
+      messageId: message?.id,
+    });
   }
 }
+
+// Summary of DISTINCT unread DM peers + DISTINCT unread Group chats (1 unread friend + 1 unread group = 2!)
+router.get('/unread-summary', authenticateToken, (req, res) => {
+  const userId = req.user.id;
+
+  const unreadDmRows = db
+    .prepare(
+      `SELECT dm.sender_id AS peer_id, COUNT(*) AS cnt, MAX(dm.id) AS max_id
+       FROM direct_messages dm
+       LEFT JOIN dm_read_state drs ON drs.user_id = ? AND drs.peer_id = dm.sender_id
+       WHERE dm.receiver_id = ? AND dm.id > COALESCE(drs.last_read_msg_id, 0)
+       GROUP BY dm.sender_id`
+    )
+    .all(userId, userId);
+
+  const unreadGroupRows = db
+    .prepare(
+      `SELECT m.group_id, COUNT(*) AS cnt, MAX(m.id) AS max_id
+       FROM messages m
+       JOIN group_members gm ON gm.group_id = m.group_id AND gm.user_id = ?
+       LEFT JOIN group_read_state grs ON grs.user_id = ? AND grs.group_id = m.group_id
+       WHERE m.sender_id != ? AND m.id > COALESCE(grs.last_read_msg_id, 0)
+       GROUP BY m.group_id`
+    )
+    .all(userId, userId, userId);
+
+  const latestDm = db
+    .prepare(
+      `SELECT dm.id, dm.sender_id, dm.content, dm.type, u.name AS sender_name
+       FROM direct_messages dm
+       JOIN users u ON u.id = dm.sender_id
+       WHERE dm.receiver_id = ?
+       ORDER BY dm.id DESC LIMIT 1`
+    )
+    .get(userId);
+
+  const latestGroup = db
+    .prepare(
+      `SELECT m.id, m.group_id, m.sender_id, m.content, m.type, u.name AS sender_name, g.name AS group_name
+       FROM messages m
+       JOIN group_members gm ON gm.group_id = m.group_id AND gm.user_id = ?
+       JOIN users u ON u.id = m.sender_id
+       JOIN groups g ON g.id = m.group_id
+       WHERE m.sender_id != ?
+       ORDER BY m.id DESC LIMIT 1`
+    )
+    .get(userId, userId);
+
+  res.json({
+    unreadConversationsCount: unreadDmRows.length + unreadGroupRows.length,
+    unreadDmCount: unreadDmRows.length,
+    unreadGroupCount: unreadGroupRows.length,
+    unreadDmPeerIds: unreadDmRows.map((r) => r.peer_id),
+    unreadGroupIds: unreadGroupRows.map((r) => r.group_id),
+    latestDm: latestDm || null,
+    latestGroup: latestGroup || null,
+  });
+});
+
+// Mark all incoming DMs from a friend as read
+router.post('/:friendId/read', authenticateToken, (req, res) => {
+  const userId = req.user.id;
+  const peerId = Number(req.params.friendId);
+  if (!Number.isSafeInteger(peerId) || peerId <= 0) {
+    return res.status(400).json({ error: 'Valid friendId required' });
+  }
+  const maxRow = db
+    .prepare('SELECT COALESCE(MAX(id), 0) AS max_id FROM direct_messages WHERE sender_id = ? AND receiver_id = ?')
+    .get(peerId, userId);
+  const maxId = Number(maxRow?.max_id || 0);
+  db.prepare(
+    `INSERT INTO dm_read_state (user_id, peer_id, last_read_msg_id)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id, peer_id) DO UPDATE SET last_read_msg_id = MAX(last_read_msg_id, excluded.last_read_msg_id)`
+  ).run(userId, peerId, maxId);
+  res.json({ last_read_msg_id: maxId });
+});
 
 // List all friends + any pending 1-time intro DM conversations
 router.get('/conversations', authenticateToken, (req, res) => {
@@ -133,12 +219,22 @@ router.get('/conversations', authenticateToken, (req, res) => {
     else if (lastMsg?.type === 'file') lastMessage = lastMsg.file_name || 'File';
     else if (lastMsg?.type === 'location') lastMessage = lastMsg.location_label || 'Location';
 
+    const unreadRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM direct_messages dm
+         LEFT JOIN dm_read_state drs ON drs.user_id = ? AND drs.peer_id = ?
+         WHERE dm.sender_id = ? AND dm.receiver_id = ? AND dm.id > COALESCE(drs.last_read_msg_id, 0)`
+      )
+      .get(userId, peer.id, peer.id, userId);
+
     return {
       ...peer,
       isFriend: areAcceptedFriends(userId, peer.id),
       last_message: lastMessage,
       last_message_at: lastMsg?.created_at || null,
       last_sender_id: lastMsg?.sender_id || null,
+      unread_count: unreadRow?.cnt || 0,
     };
   });
 
@@ -171,6 +267,19 @@ router.get('/:friendId', authenticateToken, (req, res) => {
        LIMIT 200`
     )
     .all(userId, targetId, targetId, userId);
+
+  // Auto-mark peer's incoming messages as read when conversation is opened
+  let maxPeerMsgId = 0;
+  for (const m of messages) {
+    if (m.sender_id === targetId && m.id > maxPeerMsgId) maxPeerMsgId = m.id;
+  }
+  if (maxPeerMsgId > 0) {
+    db.prepare(
+      `INSERT INTO dm_read_state (user_id, peer_id, last_read_msg_id)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_id, peer_id) DO UPDATE SET last_read_msg_id = MAX(last_read_msg_id, excluded.last_read_msg_id)`
+    ).run(userId, targetId, maxPeerMsgId);
+  }
 
   res.json({
     messages,

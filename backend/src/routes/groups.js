@@ -48,19 +48,24 @@ function areFriends(userA, userB) {
 
 // List all groups current user belongs to
 router.get('/', authenticateToken, (req, res) => {
+  const userId = req.user.id;
   const groups = db
     .prepare(
       `SELECT g.*, gm.role,
          (SELECT COUNT(*) FROM group_members WHERE group_id = g.id) AS member_count,
          (SELECT COUNT(*) FROM photos WHERE group_id = g.id) AS photo_count,
          (SELECT content FROM messages WHERE group_id = g.id ORDER BY id DESC LIMIT 1) AS last_message,
-         (SELECT type FROM messages WHERE group_id = g.id ORDER BY id DESC LIMIT 1) AS last_message_type
+         (SELECT type FROM messages WHERE group_id = g.id ORDER BY id DESC LIMIT 1) AS last_message_type,
+         (SELECT COUNT(*) FROM messages m
+          WHERE m.group_id = g.id AND m.sender_id != ?
+            AND m.id > COALESCE((SELECT last_read_msg_id FROM group_read_state WHERE user_id = ? AND group_id = g.id), 0)
+         ) AS unread_count
        FROM groups g
        JOIN group_members gm ON gm.group_id = g.id
        WHERE gm.user_id = ?
        ORDER BY g.created_at DESC`
     )
-    .all(req.user.id);
+    .all(userId, userId, userId);
 
   res.json({ groups });
 });

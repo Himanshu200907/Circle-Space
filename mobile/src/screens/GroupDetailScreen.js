@@ -76,7 +76,7 @@ function toFileUri(uri) {
 
 export default function GroupDetailScreen({ route, navigation }) {
   const { groupId, groupName } = route.params;
-  const { user, token } = useAuth();
+  const { user, token, setActiveChat, fetchNotifications } = useAuth();
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
 
@@ -168,12 +168,14 @@ export default function GroupDetailScreen({ route, navigation }) {
       setMembers(gData.members || []);
       setMyRole(gData.myRole || 'member');
       setAllFriends(fData.friends || []);
+      fetchNotifications(token);
     } catch (err) {
       Alert.alert('Error', err.message);
     }
-  }, [groupId, token]);
+  }, [groupId, token, fetchNotifications]);
 
   useEffect(() => {
+    setActiveChat({ kind: 'group', id: groupId });
     loadAll();
 
     const socket = io(getServerUrl(), {
@@ -189,6 +191,11 @@ export default function GroupDetailScreen({ route, navigation }) {
     socket.on('receive_message', (msg) => {
       if (Number(msg.group_id) === Number(groupId)) {
         setMessages((prev) => [...prev, msg]);
+        if (Number(msg.sender_id) !== Number(user?.id)) {
+          apiFetch(`/api/groups/${groupId}/read`, { method: 'POST', token })
+            .then(() => fetchNotifications(token))
+            .catch(() => {});
+        }
       }
     });
 
@@ -197,6 +204,7 @@ export default function GroupDetailScreen({ route, navigation }) {
     });
 
     return () => {
+      setActiveChat(null);
       socket.emit('leave_group', groupId);
       socket.disconnect();
       if (playerRef.current) {
