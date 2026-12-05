@@ -3,126 +3,41 @@ import {
   View,
   Text,
   TextInput,
-  TouchableOpacity,
   StyleSheet,
   Platform,
   PanResponder,
 } from 'react-native';
 import Svg, { Defs, LinearGradient, Stop, Rect } from 'react-native-svg';
 
-const CALLIGRAPHY_FONT = Platform.select({
-  ios: 'Snell Roundhand',
-  android: 'cursive',
-  default: 'cursive',
-});
-
-const BRUSH_FONT = Platform.select({
-  ios: 'Bradley Hand',
-  android: 'casual',
-  default: 'sans-serif',
-});
-
-const SERIF_FONT = Platform.select({
-  ios: 'Georgia',
-  android: 'serif',
-  default: 'serif',
-});
-
-const MONO_FONT = Platform.select({
+const MONO_SYS = Platform.select({
   ios: 'Courier New',
   android: 'monospace',
   default: 'monospace',
 });
 
+// 20 Microsoft Word & Instagram inspired distinct styles.
+// Custom Google Font styles intentionally omit conflicting fontWeight/fontStyle on Android so the real typeface always renders.
 export const STORY_TEXT_STYLES = [
   { id: 'classic', label: 'Classic', fontWeight: '700', letterSpacing: 0 },
-  {
-    id: 'calligraphy',
-    label: '✒️ Calligraphy',
-    fontFamily: CALLIGRAPHY_FONT,
-    fontWeight: '700',
-    fontSizeBump: 6,
-    letterSpacing: 0.4,
-  },
-  {
-    id: 'royal_script',
-    label: '👑 Royal Script',
-    fontFamily: CALLIGRAPHY_FONT,
-    fontWeight: '700',
-    fontSizeBump: 6,
-    royal: true,
-  },
-  {
-    id: 'signature',
-    label: '✍️ Signature',
-    fontFamily: CALLIGRAPHY_FONT,
-    fontStyle: 'italic',
-    fontWeight: '600',
-    fontSizeBump: 5,
-    signature: true,
-  },
-  {
-    id: 'brush',
-    label: '🖌️ Brush',
-    fontFamily: BRUSH_FONT,
-    fontWeight: '700',
-    fontSizeBump: 3,
-    letterSpacing: 0.5,
-  },
-  {
-    id: 'flourish',
-    label: '🌸 Flourish',
-    fontFamily: CALLIGRAPHY_FONT,
-    fontWeight: '700',
-    fontSizeBump: 5,
-    frosted: true,
-  },
-  {
-    id: 'editorial',
-    label: '📰 Vogue Serif',
-    fontFamily: SERIF_FONT,
-    fontStyle: 'italic',
-    fontWeight: '600',
-    letterSpacing: 0.5,
-  },
-  {
-    id: 'gothic',
-    label: '🖤 Old Ink',
-    fontFamily: SERIF_FONT,
-    fontWeight: '900',
-    letterSpacing: 1.5,
-    gothic: true,
-  },
-  {
-    id: 'typewriter',
-    label: '⌨️ Typewriter',
-    fontFamily: MONO_FONT,
-    fontWeight: '700',
-    letterSpacing: 0.5,
-    paper: true,
-  },
-  { id: 'neon', label: '⚡ Neon', fontWeight: '800', letterSpacing: 0.8, neon: true },
-  {
-    id: 'cyber',
-    label: '🤖 Cyber',
-    fontFamily: MONO_FONT,
-    fontWeight: '800',
-    letterSpacing: 1.8,
-    textTransform: 'uppercase',
-    cyber: true,
-  },
-  { id: 'highlight', label: '🖍️ Marker', fontWeight: '800', letterSpacing: 0.2, boxed: true },
-  { id: 'outline', label: '🔲 Glass Box', fontWeight: '800', letterSpacing: 0.8, outline: true },
-  { id: 'retro', label: '🎞️ Vintage', fontFamily: SERIF_FONT, fontWeight: '900', retro: true },
-  { id: 'comic', label: '💥 Comic Pop', fontWeight: '900', letterSpacing: 1, comic: true },
-  {
-    id: 'vaporwave',
-    label: '🌴 Aesthetic',
-    fontWeight: '700',
-    fontStyle: 'italic',
-    letterSpacing: 4.5,
-    textTransform: 'uppercase',
-  },
+  { id: 'calligraphy', label: 'Calligraphy', fontFamily: 'GreatVibes_400Regular', fontSizeBump: 10 },
+  { id: 'cursive', label: 'Cursive', fontFamily: 'DancingScript_700Bold', fontSizeBump: 6 },
+  { id: 'signature', label: 'Signature', fontFamily: 'Sacramento_400Regular', fontSizeBump: 10, signature: true },
+  { id: 'brush', label: 'Brush', fontFamily: 'Pacifico_400Regular', fontSizeBump: 4 },
+  { id: 'retro_script', label: 'Retro Script', fontFamily: 'Lobster_400Regular', fontSizeBump: 5 },
+  { id: 'handwriting', label: 'Handwriting', fontFamily: 'Caveat_700Bold', fontSizeBump: 7 },
+  { id: 'doodle', label: 'Journal Pen', fontFamily: 'IndieFlower_400Regular', fontSizeBump: 5 },
+  { id: 'italian', label: 'Italian Serif', fontFamily: 'PlayfairDisplay_700Bold_Italic', fontSizeBump: 3 },
+  { id: 'times_bold', label: 'Editorial', fontFamily: 'PlayfairDisplay_900Black', fontSizeBump: 3 },
+  { id: 'roman', label: 'Roman Gold', fontFamily: 'Cinzel_800ExtraBold', fontSizeBump: 1, letterSpacing: 1.5, textTransform: 'uppercase', royal: true },
+  { id: 'bold', label: 'Impact Bold', fontFamily: 'Anton_400Regular', fontSizeBump: 4, letterSpacing: 1, textTransform: 'uppercase' },
+  { id: 'poster', label: 'Poster', fontFamily: 'BebasNeue_400Regular', fontSizeBump: 7, letterSpacing: 2, textTransform: 'uppercase' },
+  { id: 'comic_poster', label: 'Comic Pop', fontFamily: 'Bangers_400Regular', fontSizeBump: 6, letterSpacing: 1.5, comic: true },
+  { id: 'groovy', label: 'Groovy 80s', fontFamily: 'Righteous_400Regular', fontSizeBump: 3, retro: true },
+  { id: 'futuristic', label: 'Sci-Fi', fontFamily: 'Orbitron_800ExtraBold', fontSizeBump: 1, letterSpacing: 1.5, textTransform: 'uppercase', neon: true },
+  { id: 'typewriter', label: 'Typewriter', fontFamily: 'SpaceMono_700Bold', letterSpacing: 0.4, paper: true },
+  { id: 'pixel', label: 'Arcade 8-Bit', fontFamily: 'PressStart2P_400Regular', fontSizeBump: -5, letterSpacing: 1, cyber: true },
+  { id: 'neon', label: 'Neon Glow', fontWeight: '800', letterSpacing: 1, neon: true },
+  { id: 'highlight', label: 'Highlight Box', fontWeight: '800', letterSpacing: 0.3, boxed: true },
 ];
 
 export const STORY_TEXT_COLORS = [
@@ -168,6 +83,65 @@ function hslToHex(h, s, l) {
   return `#${f(0)}${f(8)}${f(4)}`.toUpperCase();
 }
 
+export function getOverlayTextStyle(styleId, color = '#FFFFFF', compact = false, hasBg = false) {
+  const st = STORY_TEXT_STYLES.find((s) => s.id === styleId) || STORY_TEXT_STYLES[0];
+  const boxed = st.boxed || st.retro || st.paper || st.royal || hasBg;
+  const lightInk = isLightHexColor(color);
+  const baseFontSize = Math.max(13, (compact ? 17 : 25) + (st.fontSizeBump || 0));
+
+  const styleObj = {
+    fontSize: baseFontSize,
+    letterSpacing: st.letterSpacing || 0,
+    textTransform: st.textTransform,
+    color: st.retro
+      ? '#78350F'
+      : st.paper
+      ? '#111827'
+      : st.royal
+      ? '#FEF3C7'
+      : boxed
+      ? lightInk
+        ? '#111827'
+        : '#FFFFFF'
+      : color,
+    backgroundColor: st.retro
+      ? 'rgba(253, 230, 138, 0.94)'
+      : st.paper
+      ? 'rgba(255, 255, 255, 0.93)'
+      : st.royal
+      ? 'rgba(30, 27, 75, 0.85)'
+      : st.cyber
+      ? 'rgba(15, 23, 42, 0.86)'
+      : boxed
+      ? color
+      : 'transparent',
+    paddingHorizontal: boxed || st.cyber ? (compact ? 10 : 15) : 6,
+    paddingVertical: boxed || st.cyber ? (compact ? 4 : 7) : 3,
+    borderRadius: st.retro || st.paper ? 6 : boxed || st.cyber ? 12 : 0,
+    borderWidth: st.cyber || st.royal ? 1.8 : 0,
+    borderColor: st.royal ? '#FDE047' : st.cyber ? color : 'transparent',
+    textDecorationLine: st.signature ? 'underline' : 'none',
+    overflow: 'hidden',
+    textAlign: 'center',
+    textShadowColor: st.neon ? color : st.comic ? '#000' : 'rgba(0,0,0,0.65)',
+    textShadowOffset: st.neon
+      ? { width: 0, height: 0 }
+      : st.comic
+      ? { width: 2.5, height: 2.5 }
+      : { width: 0, height: 1 },
+    textShadowRadius: st.neon ? 14 : st.comic ? 1 : 4,
+  };
+
+  if (st.fontFamily) {
+    styleObj.fontFamily = st.fontFamily;
+  } else {
+    if (st.fontWeight) styleObj.fontWeight = st.fontWeight;
+    if (st.fontStyle) styleObj.fontStyle = st.fontStyle;
+  }
+
+  return styleObj;
+}
+
 export function CustomColorBar({ color, onChangeColor }) {
   const [barWidth, setBarWidth] = useState(260);
   const [hexDraft, setHexDraft] = useState(color || '#FFFFFF');
@@ -178,8 +152,8 @@ export function CustomColorBar({ color, onChangeColor }) {
 
   const updateFromTouch = (locationX) => {
     const ratio = Math.max(0, Math.min(1, locationX / Math.max(1, barWidth)));
-    // Leftmost 8% = pure white -> pastel, rest = full 360 rainbow
-    const picked = ratio < 0.06 ? '#FFFFFF' : ratio > 0.96 ? '#111827' : hslToHex(ratio * 360, 92, 56);
+    const picked =
+      ratio < 0.06 ? '#FFFFFF' : ratio > 0.96 ? '#111827' : hslToHex(ratio * 360, 92, 56);
     onChangeColor(picked);
   };
 
@@ -238,74 +212,8 @@ export function CustomColorBar({ color, onChangeColor }) {
 
 export function StoryTextBubble({ overlay, compact = false }) {
   if (!overlay?.text) return null;
-  const st = STORY_TEXT_STYLES.find((s) => s.id === overlay.styleId) || STORY_TEXT_STYLES[0];
-  const color = overlay.color || '#FFFFFF';
-  const boxed = st.boxed || st.retro || st.paper || st.royal || overlay.hasBg;
-  const lightInk = isLightHexColor(color);
-  const baseFontSize = (compact ? 17 : 24) + (st.fontSizeBump || 0);
-
-  const textStyle = [
-    styles.baseText,
-    {
-      fontSize: baseFontSize,
-      fontWeight: st.fontWeight || '700',
-      fontStyle: st.fontStyle || 'normal',
-      letterSpacing: st.letterSpacing || 0,
-      fontFamily: st.fontFamily,
-      textTransform: st.textTransform,
-      color: st.retro
-        ? '#78350F'
-        : st.paper
-        ? '#111827'
-        : st.royal
-        ? '#FEF3C7'
-        : boxed
-        ? lightInk
-          ? '#111827'
-          : '#FFFFFF'
-        : color,
-      backgroundColor: st.retro
-        ? 'rgba(253, 230, 138, 0.94)'
-        : st.paper
-        ? 'rgba(255, 255, 255, 0.93)'
-        : st.royal
-        ? 'rgba(30, 27, 75, 0.84)'
-        : st.frosted
-        ? 'rgba(255, 255, 255, 0.22)'
-        : st.cyber
-        ? 'rgba(15, 23, 42, 0.84)'
-        : boxed
-        ? color
-        : st.outline || st.gothic
-        ? 'rgba(0,0,0,0.42)'
-        : 'transparent',
-      paddingHorizontal:
-        boxed || st.outline || st.frosted || st.cyber || st.gothic ? (compact ? 10 : 15) : 6,
-      paddingVertical:
-        boxed || st.outline || st.frosted || st.cyber || st.gothic ? (compact ? 4 : 7) : 3,
-      borderRadius: st.retro || st.paper ? 6 : boxed || st.outline || st.frosted ? 14 : 0,
-      borderWidth: st.outline || st.cyber || st.royal || st.gothic ? 1.8 : 0,
-      borderColor: st.royal
-        ? '#FDE047'
-        : st.outline || st.cyber || st.gothic
-        ? color
-        : 'transparent',
-      textDecorationLine: st.signature ? 'underline' : 'none',
-      overflow: 'hidden',
-    },
-    (st.neon || st.cyber) && {
-      textShadowColor: color,
-      textShadowOffset: { width: 0, height: 0 },
-      textShadowRadius: 14,
-    },
-    st.comic && {
-      textShadowColor: '#000',
-      textShadowOffset: { width: 2.5, height: 2.5 },
-      textShadowRadius: 1,
-    },
-  ];
-
-  return <Text style={textStyle}>{overlay.text}</Text>;
+  const styleObj = getOverlayTextStyle(overlay.styleId, overlay.color || '#FFFFFF', compact, overlay.hasBg);
+  return <Text style={styleObj}>{overlay.text}</Text>;
 }
 
 export function PostTextOverlays({ mediaTransform }) {
@@ -330,6 +238,7 @@ export function PostTextOverlays({ mediaTransform }) {
               { translateX: (ov.x || 0) * 0.85 },
               { translateY: (ov.y || 0) * 0.55 },
               { scale: Math.min(1.6, ov.scale || 1) },
+              { rotate: `${Number(ov.rotation || 0)}deg` },
             ],
           }}
         >
@@ -346,12 +255,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
-  },
-  baseText: {
-    textAlign: 'center',
-    textShadowColor: 'rgba(0,0,0,0.65)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 4,
   },
 });
 
@@ -392,7 +295,7 @@ const pickerStyles = StyleSheet.create({
     color: '#fff',
     fontSize: 12,
     fontWeight: '700',
-    fontFamily: MONO_FONT,
+    fontFamily: MONO_SYS,
     width: 66,
     paddingVertical: 2,
   },

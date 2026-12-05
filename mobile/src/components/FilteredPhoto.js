@@ -4,297 +4,241 @@ import Svg, {
   Rect,
   Path,
   Circle,
-  Line,
-  G,
-  Polygon,
   Defs,
   LinearGradient,
+  RadialGradient,
   Stop,
 } from 'react-native-svg';
 
 export const PHOTO_FILTERS = [
-  { id: 'original', label: 'Original', overlay: null, opacity: 0 },
-  // Funny & Cool Snapchat-Inspired Lenses
-  { id: 'thuglife', label: '🕶️ Deal With It', overlay: '#0F172A', opacity: 0.14, lens: 'thuglife' },
-  { id: 'lasereyes', label: '⚡ Laser Eyes', overlay: '#7F1D1D', opacity: 0.16, lens: 'lasereyes' },
-  { id: 'clown', label: '🤡 Clown Mode', overlay: '#F59E0B', opacity: 0.1, lens: 'clown' },
-  { id: 'devil', label: '😈 Demon Time', overlay: '#DC2626', opacity: 0.18, lens: 'devil' },
-  { id: 'angel', label: '😇 Angelic', overlay: '#FEF3C7', opacity: 0.18, lens: 'angel' },
-  { id: 'crylaugh', label: '😭 Bro What', overlay: '#0EA5E9', opacity: 0.12, lens: 'crylaugh' },
-  { id: 'alien', label: '👽 Area 51', overlay: '#10B981', opacity: 0.16, lens: 'alien' },
-  { id: 'wanted', label: '🤠 Wanted', overlay: '#78350F', opacity: 0.28, lens: 'wanted' },
-  { id: 'mainchar', label: '⭐ Main Char', overlay: '#F43F5E', opacity: 0.1, lens: 'mainchar' },
-  { id: 'butterfly', label: '🦋 Fairy Aura', overlay: '#A855F7', opacity: 0.14, lens: 'butterfly' },
-  // Aesthetic Camcorder & Film Filters
-  { id: 'y2k', label: '💿 Y2K Cam', overlay: '#06B6D4', opacity: 0.14, lens: 'y2k' },
-  { id: 'vhs', label: '📼 90s VHS', overlay: '#312E81', opacity: 0.2, lens: 'vhs' },
-  { id: 'cyberpunk', label: '🌆 Cyberpunk', overlay: '#EC4899', opacity: 0.18, lens: 'cyberpunk' },
-  { id: 'golden', label: '✨ Golden Hour', overlay: '#F59E0B', opacity: 0.24 },
-  { id: 'dreamy', label: '🌸 Soft Dream', overlay: '#FB7185', opacity: 0.16 },
-  { id: 'noir', label: '🎬 Noir B&W', overlay: '#0F172A', opacity: 0.44 },
+  { id: 'original', label: 'Original', lens: null },
+  // Natural Snapchat-Inspired Aesthetic, Film & Color-Grading Lenses
+  { id: 'sunlit', label: '☀️ Sunlit Glow', lens: 'sunlit' },
+  { id: 'peachskin', label: '🍑 Soft Beauty', lens: 'peachskin' },
+  { id: 'weekday', label: '✍️ Day Stamp', lens: 'weekday' },
+  { id: 'doodle', label: '🤍 White Doodles', lens: 'doodle' },
+  { id: 'sunset', label: '🌅 Sunset Haze', lens: 'sunset' },
+  { id: 'kodak', label: '🎞️ 35mm Kodak', lens: 'kodak' },
+  { id: 'moody', label: '🌑 Dark Moody', lens: 'moody' },
+  { id: 'paris', label: '🥐 Paris Matte', lens: 'paris' },
+  { id: 'midnight', label: '🌃 Blue Hour', lens: 'midnight' },
+  { id: 'dior', label: '💎 Studio Crisp', lens: 'dior' },
+  { id: 'y2k', label: '💿 DigiCam 05', lens: 'y2k' },
+  { id: 'vhs', label: '📼 Retro Cam', lens: 'vhs' },
+  { id: 'noir', label: '🎬 B&W Film', lens: 'noir' },
 ];
 
-// Map legacy filter IDs so previously saved posts keep rendering smoothly
-const LEGACY_MAP = {
-  retro: { overlay: '#D97706', opacity: 0.18 },
-  sepia: { overlay: '#78350F', opacity: 0.28 },
-  fade: { overlay: '#E5E7EB', opacity: 0.24 },
-  rose: { overlay: '#F43F5E', opacity: 0.16 },
-  teal: { overlay: '#0F766E', opacity: 0.2 },
-  neon: { overlay: '#7C3AED', opacity: 0.2 },
-  bw: { overlay: '#111827', opacity: 0.42 },
-  bunny: { overlay: '#F472B6', opacity: 0.12, lens: 'butterfly' },
-  puppy: { overlay: '#F59E0B', opacity: 0.1, lens: 'clown' },
-  hearts: { overlay: '#FB7185', opacity: 0.14, lens: 'mainchar' },
-  shades: { overlay: '#0F172A', opacity: 0.14, lens: 'thuglife' },
-  crown: { overlay: '#FEF3C7', opacity: 0.16, lens: 'angel' },
-};
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function getGradientSpec(lens) {
+  switch (lens) {
+    case 'sunlit':
+    case 'golden':
+      return {
+        c1: '#FDE68A',
+        o1: 0.34,
+        c2: '#F59E0B',
+        o2: 0.14,
+        radial: true,
+        vignette: 0.14,
+      };
+    case 'peachskin':
+    case 'dreamy':
+    case 'rose':
+      return {
+        c1: '#FDBA74',
+        o1: 0.22,
+        c2: '#FDA4AF',
+        o2: 0.14,
+        radial: true,
+        vignette: 0.1,
+      };
+    case 'weekday':
+      return {
+        c1: '#FEF3C7',
+        o1: 0.18,
+        c2: '#78350F',
+        o2: 0.16,
+        vignette: 0.2,
+        stamp: 'weekday',
+      };
+    case 'doodle':
+      return {
+        c1: '#FFF1F2',
+        o1: 0.12,
+        c2: '#F59E0B',
+        o2: 0.1,
+        vignette: 0.14,
+        stamp: 'doodle',
+      };
+    case 'sunset':
+      return {
+        c1: '#FB7185',
+        o1: 0.24,
+        c2: '#F59E0B',
+        o2: 0.22,
+        vignette: 0.18,
+      };
+    case 'kodak':
+    case 'retro':
+    case 'sepia':
+      return {
+        c1: '#D97706',
+        o1: 0.24,
+        c2: '#451A03',
+        o2: 0.22,
+        vignette: 0.28,
+        warmGrain: true,
+      };
+    case 'moody':
+      return {
+        c1: '#1E293B',
+        o1: 0.28,
+        c2: '#0F172A',
+        o2: 0.34,
+        vignette: 0.38,
+      };
+    case 'paris':
+    case 'fade':
+      return {
+        c1: '#F8FAFC',
+        o1: 0.22,
+        c2: '#CBD5E1',
+        o2: 0.18,
+        vignette: 0.12,
+      };
+    case 'midnight':
+    case 'teal':
+      return {
+        c1: '#0EA5E9',
+        o1: 0.22,
+        c2: '#1E1B4B',
+        o2: 0.26,
+        vignette: 0.24,
+      };
+    case 'dior':
+      return {
+        c1: '#E0F2FE',
+        o1: 0.12,
+        c2: '#334155',
+        o2: 0.18,
+        vignette: 0.22,
+      };
+    case 'y2k':
+      return {
+        c1: '#22D3EE',
+        o1: 0.14,
+        c2: '#EC4899',
+        o2: 0.14,
+        vignette: 0.2,
+        stamp: 'y2k',
+      };
+    case 'vhs':
+      return {
+        c1: '#312E81',
+        o1: 0.18,
+        c2: '#0F172A',
+        o2: 0.24,
+        vignette: 0.32,
+        stamp: 'vhs',
+      };
+    case 'noir':
+    case 'bw':
+      return {
+        c1: '#111827',
+        o1: 0.42,
+        c2: '#000000',
+        o2: 0.5,
+        vignette: 0.38,
+      };
+    default:
+      return null;
+  }
+}
 
 export function FilterOverlay({ filter = 'original', compact = false }) {
-  const f =
-    PHOTO_FILTERS.find((item) => item.id === filter) ||
-    LEGACY_MAP[filter] ||
-    PHOTO_FILTERS[0];
-  const lens = f.lens;
+  const spec = getGradientSpec(filter);
+  if (!spec) return null;
+  const now = new Date();
+  const dayName = WEEKDAYS[now.getDay()];
+  const dateLabel = `${String(now.getDate()).padStart(2, '0')} · ${String(now.getMonth() + 1).padStart(2, '0')} · ${String(now.getFullYear()).slice(-2)}`;
 
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-      {!!f.overlay && (
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: f.overlay, opacity: f.opacity }]} />
-      )}
-
-      {/* Pixel Sunglasses + Gold Chain (Thug Life / Deal With It) */}
-      {lens === 'thuglife' && (
-        <View style={StyleSheet.absoluteFill}>
-          <Svg width="100%" height="100%" viewBox="0 0 200 300" preserveAspectRatio="xMidYMid slice">
-            <G transform="translate(36, 98)">
-              <Rect x="0" y="6" width="128" height="7" fill="#000" />
-              <Rect x="10" y="13" width="46" height="22" fill="#000" />
-              <Rect x="72" y="13" width="46" height="22" fill="#000" />
-              <Rect x="16" y="35" width="34" height="6" fill="#000" />
-              <Rect x="78" y="35" width="34" height="6" fill="#000" />
-              <Rect x="18" y="17" width="8" height="4" fill="#fff" />
-              <Rect x="26" y="21" width="8" height="4" fill="#fff" />
-              <Rect x="80" y="17" width="8" height="4" fill="#fff" />
-              <Rect x="88" y="21" width="8" height="4" fill="#fff" />
-            </G>
-            <Path
-              d="M46 196 Q100 242 154 196"
-              stroke="#FACC15"
-              strokeWidth="7"
-              strokeDasharray="6 4"
-              fill="none"
-            />
-            <Polygon points="100,218 112,232 100,248 88,232" fill="#FDE047" stroke="#B45309" strokeWidth="2" />
-          </Svg>
-          {!compact && (
-            <View style={[styles.memeBanner, { bottom: '18%', backgroundColor: '#000' }]}>
-              <Text style={[styles.memeText, { color: '#FDE047', letterSpacing: 2 }]}>DEAL WITH IT</Text>
-            </View>
+      {/* Smooth Natural Gradient Color Grading */}
+      <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} preserveAspectRatio="none">
+        <Defs>
+          {spec.radial ? (
+            <RadialGradient id="lensGrad" cx="35%" cy="25%" r="78%">
+              <Stop offset="0%" stopColor={spec.c1} stopOpacity={spec.o1} />
+              <Stop offset="100%" stopColor={spec.c2} stopOpacity={spec.o2} />
+            </RadialGradient>
+          ) : (
+            <LinearGradient id="lensGrad" x1="0" y1="0" x2="1" y2="1">
+              <Stop offset="0%" stopColor={spec.c1} stopOpacity={spec.o1} />
+              <Stop offset="100%" stopColor={spec.c2} stopOpacity={spec.o2} />
+            </LinearGradient>
           )}
+          <RadialGradient id="vignetteGrad" cx="50%" cy="50%" r="70%">
+            <Stop offset="45%" stopColor="#000000" stopOpacity="0" />
+            <Stop offset="100%" stopColor="#000000" stopOpacity={spec.vignette || 0.2} />
+          </RadialGradient>
+        </Defs>
+        <Rect x="0" y="0" width="100%" height="100%" fill="url(#lensGrad)" />
+        <Rect x="0" y="0" width="100%" height="100%" fill="url(#vignetteGrad)" />
+      </Svg>
+
+      {/* Handwritten Snapchat-style Weekday Overlay (like card #2 in screenshot) */}
+      {spec.stamp === 'weekday' && !compact && (
+        <View style={styles.dayOverlay}>
+          <Text style={styles.dayScript}>{dayName}</Text>
+          <Text style={styles.dayDate}>{dateLabel}</Text>
         </View>
       )}
 
-      {/* Blazing Laser Eyes */}
-      {lens === 'lasereyes' && (
-        <View style={StyleSheet.absoluteFill}>
-          <Svg width="100%" height="100%" viewBox="0 0 200 300" preserveAspectRatio="none">
-            <Defs>
-              <LinearGradient id="laserGrad" x1="0" y1="0" x2="1" y2="1">
-                <Stop offset="0" stopColor="#FFFFFF" stopOpacity="1" />
-                <Stop offset="0.35" stopColor="#EF4444" stopOpacity="0.95" />
-                <Stop offset="1" stopColor="#DC2626" stopOpacity="0" />
-              </LinearGradient>
-            </Defs>
-            <Polygon points="72,115 0,210 18,235" fill="url(#laserGrad)" />
-            <Polygon points="128,115 200,210 182,235" fill="url(#laserGrad)" />
-            <Line x1="72" y1="115" x2="0" y2="220" stroke="#FFF" strokeWidth="3.5" />
-            <Line x1="128" y1="115" x2="200" y2="220" stroke="#FFF" strokeWidth="3.5" />
-            <Circle cx="72" cy="115" r="11" fill="#EF4444" opacity="0.7" />
-            <Circle cx="72" cy="115" r="5" fill="#FFF" />
-            <Circle cx="128" cy="115" r="11" fill="#EF4444" opacity="0.7" />
-            <Circle cx="128" cy="115" r="5" fill="#FFF" />
-          </Svg>
-          {!compact && (
-            <View style={[styles.memeBanner, { top: '12%', backgroundColor: 'rgba(220,38,38,0.85)' }]}>
-              <Text style={styles.memeText}>⚡ LOCKED IN ⚡</Text>
-            </View>
-          )}
+      {/* Subtle White Line-Art Doodles (clouds, tiny heart, sparkle - like card #10 in screenshot) */}
+      {spec.stamp === 'doodle' && !compact && (
+        <Svg width="100%" height="100%" viewBox="0 0 200 320" style={StyleSheet.absoluteFill}>
+          <Path
+            d="M28 52 C28 45, 36 45, 36 52 C36 45, 44 45, 44 52 C44 60, 36 64, 36 64 C36 64, 28 60, 28 52 Z"
+            stroke="rgba(255,255,255,0.85)"
+            strokeWidth="1.6"
+            fill="none"
+          />
+          <Path
+            d="M142 94 Q146 84 156 88 Q162 80 170 88 Q178 90 174 98 Q162 102 142 94 Z"
+            stroke="rgba(255,255,255,0.8)"
+            strokeWidth="1.5"
+            fill="none"
+          />
+          <Path
+            d="M32 246 Q38 236 48 240 Q56 232 64 240 Q72 242 66 250 Q48 254 32 246 Z"
+            stroke="rgba(255,255,255,0.8)"
+            strokeWidth="1.5"
+            fill="none"
+          />
+          <Path
+            d="M158 228 L161 236 L169 239 L161 242 L158 250 L155 242 L147 239 L155 236 Z"
+            stroke="rgba(255,255,255,0.88)"
+            strokeWidth="1.3"
+            fill="none"
+          />
+          <Circle cx="152" cy="54" r="2" fill="rgba(255,255,255,0.85)" />
+        </Svg>
+      )}
+
+      {/* Minimal DigiCam Date HUD */}
+      {spec.stamp === 'y2k' && !compact && (
+        <View style={styles.hudCorner}>
+          <Text style={styles.hudOrange}>{dateLabel}</Text>
         </View>
       )}
 
-      {/* Funny Rainbow Wig + Shiny Red Clown Nose */}
-      {lens === 'clown' && (
-        <View style={StyleSheet.absoluteFill}>
-          <Svg width="100%" height="100%" viewBox="0 0 200 300" preserveAspectRatio="xMidYMid slice">
-            <G opacity="0.92">
-              <Circle cx="44" cy="70" r="26" fill="#EF4444" />
-              <Circle cx="70" cy="48" r="28" fill="#F59E0B" />
-              <Circle cx="100" cy="42" r="30" fill="#10B981" />
-              <Circle cx="130" cy="48" r="28" fill="#3B82F6" />
-              <Circle cx="156" cy="70" r="26" fill="#A855F7" />
-            </G>
-            <Circle cx="100" cy="146" r="16" fill="#DC2626" />
-            <Circle cx="94" cy="140" r="4.5" fill="#FFF" opacity="0.85" />
-          </Svg>
-          {!compact && (
-            <View style={[styles.memeBanner, { bottom: '18%', backgroundColor: 'rgba(239,68,68,0.88)' }]}>
-              <Text style={styles.memeText}>🎪 CERTIFIED CLOWN 🤡</Text>
-            </View>
-          )}
-        </View>
-      )}
-
-      {/* Glowing Demon Horns */}
-      {lens === 'devil' && (
-        <View style={StyleSheet.absoluteFill}>
-          <Svg width="100%" height="100%" viewBox="0 0 200 300" preserveAspectRatio="xMidYMid slice">
-            <Path d="M68 82 Q44 38 36 18 Q58 44 82 64 Z" fill="#EF4444" stroke="#FCA5A5" strokeWidth="2" />
-            <Path d="M132 82 Q156 38 164 18 Q142 44 118 64 Z" fill="#EF4444" stroke="#FCA5A5" strokeWidth="2" />
-          </Svg>
-          {!compact && (
-            <View style={[styles.memeBanner, { top: '12%', backgroundColor: 'rgba(127,29,29,0.88)' }]}>
-              <Text style={[styles.memeText, { color: '#FCA5A5' }]}>😈 DEMON TIME</Text>
-            </View>
-          )}
-        </View>
-      )}
-
-      {/* Glowing Golden Halo + Angel Wings */}
-      {lens === 'angel' && (
-        <View style={StyleSheet.absoluteFill}>
-          <Svg width="100%" height="100%" viewBox="0 0 200 300" preserveAspectRatio="xMidYMid slice">
-            <Path
-              d="M52 54 A48 12 0 1 0 148 54 A48 12 0 1 0 52 54 Z"
-              stroke="#FDE047"
-              strokeWidth="6"
-              fill="none"
-            />
-            <Path d="M24 140 Q4 110 18 88 Q42 114 48 148 Z" fill="rgba(255,255,255,0.82)" />
-            <Path d="M176 140 Q196 110 182 88 Q158 114 152 148 Z" fill="rgba(255,255,255,0.82)" />
-          </Svg>
-          {!compact && (
-            <View style={[styles.memeBanner, { bottom: '18%', backgroundColor: 'rgba(254,243,199,0.9)' }]}>
-              <Text style={[styles.memeText, { color: '#92400E' }]}>😇 PURE ANGEL VIBES ✨</Text>
-            </View>
-          )}
-        </View>
-      )}
-
-      {/* Dramatic Anime Tears / Crying Laughing */}
-      {lens === 'crylaugh' && (
-        <View style={StyleSheet.absoluteFill}>
-          <Svg width="100%" height="100%" viewBox="0 0 200 300" preserveAspectRatio="xMidYMid slice">
-            <Path d="M62 122 C44 148, 38 190, 52 215 C64 195, 72 152, 68 122 Z" fill="#38BDF8" opacity="0.88" />
-            <Path d="M138 122 C156 148, 162 190, 148 215 C136 195, 128 152, 132 122 Z" fill="#38BDF8" opacity="0.88" />
-            <Circle cx="53" cy="202" r="4" fill="#FFF" opacity="0.85" />
-            <Circle cx="147" cy="202" r="4" fill="#FFF" opacity="0.85" />
-          </Svg>
-          {!compact && (
-            <View style={[styles.memeBanner, { bottom: '18%', backgroundColor: 'rgba(2,132,199,0.88)' }]}>
-              <Text style={styles.memeText}>BRO WHAT?! 😭😂</Text>
-            </View>
-          )}
-        </View>
-      )}
-
-      {/* Area 51 UFO Abduction */}
-      {lens === 'alien' && (
-        <View style={StyleSheet.absoluteFill}>
-          <Svg width="100%" height="100%" viewBox="0 0 200 300" preserveAspectRatio="xMidYMid slice">
-            <Polygon points="84,56 116,56 168,260 32,260" fill="#4ADE80" opacity="0.22" />
-            <Path d="M74 48 A26 16 0 0 1 126 48 Z" fill="#86EFAC" />
-            <Path d="M56 50 Q100 66 144 50 Q100 38 56 50 Z" fill="#94A3B8" stroke="#22C55E" strokeWidth="2" />
-            <Circle cx="76" cy="51" r="2.5" fill="#FDE047" />
-            <Circle cx="100" cy="54" r="2.5" fill="#FDE047" />
-            <Circle cx="124" cy="51" r="2.5" fill="#FDE047" />
-          </Svg>
-          {!compact && (
-            <View style={[styles.memeBanner, { top: '23%', backgroundColor: 'rgba(6,78,59,0.85)' }]}>
-              <Text style={[styles.memeText, { color: '#4ADE80' }]}>👽 ABDUCTING NOW...</Text>
-            </View>
-          )}
-        </View>
-      )}
-
-      {/* Western Wanted Frame */}
-      {lens === 'wanted' && (
-        <View style={[StyleSheet.absoluteFill, styles.wantedFrame]}>
-          {!compact && (
-            <>
-              <Text style={styles.wantedTitle}>WANTED</Text>
-              <View style={{ flex: 1 }} />
-              <View style={[styles.memeBanner, { bottom: '16%', backgroundColor: '#78350F' }]}>
-                <Text style={[styles.memeText, { color: '#FDE68A' }]}>REWARD ₹10,00,000</Text>
-              </View>
-            </>
-          )}
-        </View>
-      )}
-
-      {/* Anime Speedlines + Rosy Blush (Main Character) */}
-      {lens === 'mainchar' && (
-        <View style={StyleSheet.absoluteFill}>
-          <Svg width="100%" height="100%" viewBox="0 0 200 300" preserveAspectRatio="none">
-            <Line x1="0" y1="0" x2="55" y2="75" stroke="#FFF" strokeWidth="2" opacity="0.55" />
-            <Line x1="200" y1="0" x2="145" y2="75" stroke="#FFF" strokeWidth="2" opacity="0.55" />
-            <Line x1="0" y1="300" x2="55" y2="215" stroke="#FFF" strokeWidth="2" opacity="0.55" />
-            <Line x1="200" y1="300" x2="145" y2="215" stroke="#FFF" strokeWidth="2" opacity="0.55" />
-            <Circle cx="56" cy="146" r="14" fill="#FB7185" opacity="0.45" />
-            <Circle cx="144" cy="146" r="14" fill="#FB7185" opacity="0.45" />
-          </Svg>
-          {!compact && (
-            <View style={[styles.memeBanner, { bottom: '18%', backgroundColor: 'rgba(244,63,94,0.88)' }]}>
-              <Text style={styles.memeText}>★ MAIN CHARACTER ★</Text>
-            </View>
-          )}
-        </View>
-      )}
-
-      {/* Iridescent Butterfly Fairy Crown */}
-      {lens === 'butterfly' && (
-        <View style={StyleSheet.absoluteFill}>
-          <Svg width="100%" height="100%" viewBox="0 0 200 300" preserveAspectRatio="xMidYMid slice">
-            <G transform="translate(36, 46) rotate(-14)">
-              <Path d="M16 14 C2 2, 0 22, 14 20 Z" fill="#E879F9" opacity="0.9" />
-              <Path d="M18 14 C32 2, 34 22, 20 20 Z" fill="#C084FC" opacity="0.9" />
-            </G>
-            <G transform="translate(132, 40) rotate(16)">
-              <Path d="M16 14 C2 2, 0 22, 14 20 Z" fill="#60A5FA" opacity="0.9" />
-              <Path d="M18 14 C32 2, 34 22, 20 20 Z" fill="#F472B6" opacity="0.9" />
-            </G>
-            <G transform="translate(84, 24)">
-              <Path d="M16 14 C2 2, 0 22, 14 20 Z" fill="#FDE047" opacity="0.95" />
-              <Path d="M18 14 C32 2, 34 22, 20 20 Z" fill="#F472B6" opacity="0.95" />
-            </G>
-          </Svg>
-        </View>
-      )}
-
-      {/* Y2K DigiCam HUD */}
-      {lens === 'y2k' && !compact && (
-        <View style={[StyleSheet.absoluteFill, styles.camHud]}>
-          <View style={styles.hudTop}>
-            <Text style={styles.recText}>● REC 1080P</Text>
-            <Text style={styles.recDate}>05·12·26</Text>
-          </View>
-        </View>
-      )}
-
-      {/* 90s VHS Play HUD */}
-      {lens === 'vhs' && !compact && (
-        <View style={[StyleSheet.absoluteFill, styles.camHud]}>
-          <View style={styles.hudTop}>
-            <Text style={[styles.recText, { color: '#22C55E', fontFamily: 'monospace' }]}>▶ PLAY</Text>
-            <Text style={[styles.recDate, { fontFamily: 'monospace' }]}>SP 00:04:20</Text>
-          </View>
-        </View>
-      )}
-
-      {/* Cyberpunk HUD */}
-      {lens === 'cyberpunk' && !compact && (
-        <View style={[StyleSheet.absoluteFill, styles.cyberFrame]}>
-          <Text style={styles.cyberLabel}>SYS.2077 // NEURAL CAM</Text>
+      {/* Retro Camcorder HUD */}
+      {spec.stamp === 'vhs' && !compact && (
+        <View style={styles.hudTop}>
+          <Text style={styles.vhsBadge}>▶ PLAY · SP</Text>
+          <Text style={styles.vhsBadge}>{dateLabel}</Text>
         </View>
       )}
     </View>
@@ -313,73 +257,57 @@ export default function FilteredPhoto({ uri, filter = 'original', style, resizeM
 const styles = StyleSheet.create({
   wrap: { overflow: 'hidden', position: 'relative' },
   img: { width: '100%', height: '100%' },
-  memeBanner: {
+  dayOverlay: {
     position: 'absolute',
-    alignSelf: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 5,
-    borderRadius: 10,
-  },
-  memeText: {
-    color: '#fff',
-    fontSize: 13,
-    fontWeight: '900',
-    letterSpacing: 1,
-  },
-  wantedFrame: {
-    borderWidth: 6,
-    borderColor: '#78350F',
-    paddingTop: '14%',
+    bottom: '22%',
+    left: 0,
+    right: 0,
     alignItems: 'center',
   },
-  wantedTitle: {
-    color: '#451A03',
-    backgroundColor: 'rgba(253,230,138,0.88)',
-    paddingHorizontal: 18,
-    paddingVertical: 4,
-    fontSize: 22,
-    fontWeight: '900',
-    letterSpacing: 4,
-    fontFamily: 'serif',
+  dayScript: {
+    color: '#fff',
+    fontSize: 40,
+    fontFamily: 'GreatVibes_400Regular',
+    textShadowColor: 'rgba(0,0,0,0.45)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 6,
   },
-  camHud: {
-    padding: 14,
-    justifyContent: 'flex-start',
+  dayDate: {
+    color: 'rgba(255,255,255,0.88)',
+    fontSize: 11,
+    letterSpacing: 3,
+    fontWeight: '700',
+    marginTop: 2,
+  },
+  hudCorner: {
+    position: 'absolute',
+    bottom: 24,
+    right: 18,
+  },
+  hudOrange: {
+    color: '#FB923C',
+    fontFamily: 'monospace',
+    fontSize: 13,
+    fontWeight: '800',
+    textShadowColor: 'rgba(251,146,60,0.7)',
+    textShadowRadius: 6,
   },
   hudTop: {
+    position: 'absolute',
+    top: 56,
+    left: 16,
+    right: 16,
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginTop: 48,
   },
-  recText: {
-    color: '#EF4444',
-    fontSize: 12,
-    fontWeight: '800',
-    backgroundColor: 'rgba(0,0,0,0.45)',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
-  recDate: {
-    color: '#FDE047',
-    fontSize: 12,
-    fontWeight: '800',
-    backgroundColor: 'rgba(0,0,0,0.45)',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
-  cyberFrame: {
-    borderWidth: 2,
-    borderColor: 'rgba(34,211,238,0.6)',
-    paddingTop: 64,
-    paddingLeft: 14,
-  },
-  cyberLabel: {
-    color: '#22D3EE',
-    fontSize: 10,
-    fontWeight: '800',
+  vhsBadge: {
+    color: '#E2E8F0',
     fontFamily: 'monospace',
-    letterSpacing: 1.5,
+    fontSize: 11,
+    fontWeight: '700',
+    backgroundColor: 'rgba(0,0,0,0.38)',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 4,
   },
 });

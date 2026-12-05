@@ -116,7 +116,35 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
 
   const canViewContent = Boolean(target.is_public) || relationStatus === 'friends' || relationStatus === 'self';
   const posts = canViewContent
-    ? db.prepare('SELECT * FROM personal_posts WHERE user_id = ? ORDER BY id DESC').all(targetId)
+    ? db
+        .prepare(
+          `SELECT p.*,
+                  u.name AS creator_name, u.username AS creator_username,
+                  u.avatar_color AS creator_color, u.avatar_url AS creator_avatar,
+                  cu.id AS collab_user_id, cu.name AS collab_name, cu.username AS collab_username,
+                  cu.avatar_color AS collab_color, cu.avatar_url AS collab_avatar,
+                  (SELECT COUNT(*) FROM post_likes WHERE post_id = p.id) AS likes_count,
+                  (SELECT COUNT(*) FROM post_comments WHERE post_id = p.id) AS comments_count
+           FROM personal_posts p
+           JOIN users u ON u.id = p.user_id
+           LEFT JOIN users cu ON cu.id = p.collaborator_id AND p.collab_status = 'accepted'
+           WHERE p.user_id = ? OR (p.collaborator_id = ? AND p.collab_status = 'accepted')
+           ORDER BY p.id DESC`
+        )
+        .all(targetId, targetId)
+        .map((row) => {
+          let mediaItems = [];
+          if (row.media_items_json) {
+            try {
+              const parsed = JSON.parse(row.media_items_json);
+              if (Array.isArray(parsed)) mediaItems = parsed;
+            } catch {}
+          }
+          if (!mediaItems.length && row.image_url) {
+            mediaItems = [{ url: row.image_url, mediaType: row.media_type || 'image' }];
+          }
+          return { ...row, media_items: mediaItems };
+        })
     : [];
   const stories = canViewContent
     ? db

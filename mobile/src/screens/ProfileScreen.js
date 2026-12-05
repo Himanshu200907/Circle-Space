@@ -939,6 +939,13 @@ export default function ProfileScreen() {
             </TouchableOpacity>
             {previewPost && (
               <>
+                {!!previewPost.creator_username && (
+                  <Text style={{ color: '#fff', fontSize: 13, fontWeight: '800', marginBottom: 10 }}>
+                    {previewPost.collab_username
+                      ? `@${previewPost.creator_username} & @${previewPost.collab_username}`
+                      : `@${previewPost.creator_username}`}
+                  </Text>
+                )}
                 {previewPost.media_items?.length > 1 ? (
                   <ScrollView
                     horizontal

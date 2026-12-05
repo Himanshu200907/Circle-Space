@@ -6,6 +6,26 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
+import { useFonts } from 'expo-font';
+import { GreatVibes_400Regular } from '@expo-google-fonts/great-vibes';
+import { DancingScript_700Bold } from '@expo-google-fonts/dancing-script';
+import { Pacifico_400Regular } from '@expo-google-fonts/pacifico';
+import { Sacramento_400Regular } from '@expo-google-fonts/sacramento';
+import { BebasNeue_400Regular } from '@expo-google-fonts/bebas-neue';
+import { Anton_400Regular } from '@expo-google-fonts/anton';
+import {
+  PlayfairDisplay_700Bold_Italic,
+  PlayfairDisplay_900Black,
+} from '@expo-google-fonts/playfair-display';
+import { Cinzel_800ExtraBold } from '@expo-google-fonts/cinzel';
+import { Bangers_400Regular } from '@expo-google-fonts/bangers';
+import { Caveat_700Bold } from '@expo-google-fonts/caveat';
+import { SpaceMono_700Bold } from '@expo-google-fonts/space-mono';
+import { Righteous_400Regular } from '@expo-google-fonts/righteous';
+import { Lobster_400Regular } from '@expo-google-fonts/lobster';
+import { Orbitron_800ExtraBold } from '@expo-google-fonts/orbitron';
+import { IndieFlower_400Regular } from '@expo-google-fonts/indie-flower';
+import { PressStart2P_400Regular } from '@expo-google-fonts/press-start-2p';
 
 import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { ThemeProvider, useTheme } from './src/context/ThemeContext';
@@ -135,6 +155,26 @@ function RootNavigator() {
 }
 
 export default function App() {
+  useFonts({
+    GreatVibes_400Regular,
+    DancingScript_700Bold,
+    Pacifico_400Regular,
+    Sacramento_400Regular,
+    BebasNeue_400Regular,
+    Anton_400Regular,
+    PlayfairDisplay_700Bold_Italic,
+    PlayfairDisplay_900Black,
+    Cinzel_800ExtraBold,
+    Bangers_400Regular,
+    Caveat_700Bold,
+    SpaceMono_700Bold,
+    Righteous_400Regular,
+    Lobster_400Regular,
+    Orbitron_800ExtraBold,
+    IndieFlower_400Regular,
+    PressStart2P_400Regular,
+  });
+
   return (
     <SafeAreaProvider>
       <ThemeProvider>

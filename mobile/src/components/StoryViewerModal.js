@@ -15,6 +15,7 @@ import {
   Keyboard,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useNavigation } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import { VideoView, useVideoPlayer } from 'expo-video';
@@ -143,7 +144,9 @@ export default function StoryViewerModal({
   onDeleted,
 }) {
   const { user, token } = useAuth();
+  const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const [commentsDisabledOverride, setCommentsDisabledOverride] = useState({});
   const [index, setIndex] = useState(0);
   const [restartTick, setRestartTick] = useState(0);
   const [progressRatio, setProgressRatio] = useState(0);
@@ -627,6 +630,41 @@ export default function StoryViewerModal({
     }
   }
 
+  async function toggleStoryCommentsDisabled() {
+    if (!current || !isOwner) return;
+    setMenuOpen(false);
+    try {
+      const data = await apiFetch(`/api/posts/stories/${current.id}/comments-toggle`, {
+        method: 'PATCH',
+        token,
+      });
+      setCommentsDisabledOverride((prev) => ({ ...prev, [current.id]: data.comments_disabled }));
+      showToast(data.comments_disabled ? 'Comments turned off' : 'Comments turned on');
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  function handleAddMentionToMyStory() {
+    if (!current || !storyUser) return;
+    closeViewer();
+    setTimeout(() => {
+      navigation.navigate('MainTabs', {
+        screen: 'Camera',
+        params: {
+          repostStory: {
+            id: current.id,
+            image_url: current.image_url,
+            media_type: current.media_type || 'image',
+            ownerId: storyUser.userId,
+            ownerUsername: storyUser.username,
+            ownerName: storyUser.name,
+          },
+        },
+      });
+    }, 180);
+  }
+
   async function openCommentsSheet() {
     if (!current) return;
     setMenuOpen(false);
@@ -821,9 +859,23 @@ export default function StoryViewerModal({
           { translateX: Number(tf.x || 0) },
           { translateY: Number(tf.y || 0) },
           { scale: Number(tf.scale || 1) },
+          { rotate: `${Number(tf.rotation || 0)}deg` },
         ],
       }
     : null;
+
+  let storyMentions = [];
+  if (current.mentions_json) {
+    try {
+      const parsedM = JSON.parse(current.mentions_json);
+      if (Array.isArray(parsedM)) storyMentions = parsedM;
+    } catch {}
+  }
+  const isUserMentioned = storyMentions.some((m) => Number(m.id) === Number(user?.id));
+  const isCommentsDisabled =
+    commentsDisabledOverride[current.id] !== undefined
+      ? Boolean(commentsDisabledOverride[current.id])
+      : Boolean(current.comments_disabled);
 
   const q = shareSearch.trim().toLowerCase();
   const filteredShareFriends = shareFriends.filter(
@@ -899,12 +951,27 @@ export default function StoryViewerModal({
             </View>
           </View>
 
-          {!!current.song && (
-            <View style={styles.songBar}>
-              <Ionicons name="musical-notes" size={14} color="#fff" />
-              <Text style={styles.songBarText} numberOfLines={1}>
-                {current.song}
-              </Text>
+          {(!!current.song || !!current.reposted_from_username || storyMentions.length > 0) && (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginHorizontal: 14, marginBottom: 8 }}>
+              {!!current.song && (
+                <View style={[styles.songBar, { marginHorizontal: 0, marginBottom: 0 }]}>
+                  <Ionicons name="musical-notes" size={14} color="#fff" />
+                  <Text style={styles.songBarText} numberOfLines={1}>
+                    {current.song}
+                  </Text>
+                </View>
+              )}
+              {!!current.reposted_from_username && (
+                <View style={[styles.songBar, { marginHorizontal: 0, marginBottom: 0, backgroundColor: 'rgba(59,130,246,0.35)' }]}>
+                  <Ionicons name="repeat" size={13} color="#93C5FD" />
+                  <Text style={styles.songBarText}>From @{current.reposted_from_username}</Text>
+                </View>
+              )}
+              {storyMentions.map((m) => (
+                <View key={m.id} style={[styles.songBar, { marginHorizontal: 0, marginBottom: 0, backgroundColor: 'rgba(37,99,235,0.42)' }]}>
+                  <Text style={styles.songBarText}>@{m.username}</Text>
+                </View>
+              ))}
             </View>
           )}
 
@@ -949,6 +1016,7 @@ export default function StoryViewerModal({
                       { translateX: Number(ov.x || 0) },
                       { translateY: Number(ov.y || 0) },
                       { scale: Number(ov.scale || 1) },
+                      { rotate: `${Number(ov.rotation || 0)}deg` },
                     ],
                   }}
                 >
@@ -956,8 +1024,22 @@ export default function StoryViewerModal({
                 </View>
               ))}
 
+            {/* Mentioned Friend CTA: Add to Your Story & Mention Back or Onward */}
+            {isUserMentioned && !isOwner && (
+              <TouchableOpacity
+                activeOpacity={0.9}
+                onPress={handleAddMentionToMyStory}
+                style={styles.mentionRepostBtn}
+              >
+                <Ionicons name="repeat" size={16} color="#111827" />
+                <Text style={{ color: '#111827', fontSize: 12, fontWeight: '900' }}>
+                  You were mentioned • Add to Your Story
+                </Text>
+              </TouchableOpacity>
+            )}
+
             {/* Floating Public Story Comments Preview */}
-            {currentComments.length > 0 && (
+            {!isCommentsDisabled && currentComments.length > 0 && (
               <TouchableOpacity
                 activeOpacity={0.85}
                 onPress={openCommentsSheet}
@@ -1084,6 +1166,17 @@ export default function StoryViewerModal({
                       <Ionicons name="eye-outline" size={20} color="#fff" />
                       <Text style={styles.menuOptionText}>
                         Seen & Private DM Replies ({displayedViewsCount})
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity style={styles.menuOptionRow} onPress={toggleStoryCommentsDisabled}>
+                      <Ionicons
+                        name={isCommentsDisabled ? 'chatbubble-ellipses-outline' : 'ban-outline'}
+                        size={20}
+                        color="#FBBF24"
+                      />
+                      <Text style={styles.menuOptionText}>
+                        {isCommentsDisabled ? 'Turn On Comments' : 'Turn Off Comments'}
                       </Text>
                     </TouchableOpacity>
                   </>
@@ -1242,22 +1335,30 @@ export default function StoryViewerModal({
                   </ScrollView>
                 )}
 
-                <View style={[styles.replyRow, { marginTop: 12 }]}>
-                  <TextInput
-                    style={styles.replyInput}
-                    placeholder="Add a public comment..."
-                    placeholderTextColor="rgba(255,255,255,0.55)"
-                    value={commentInput}
-                    onChangeText={setCommentInput}
-                  />
-                  <TouchableOpacity
-                    style={[styles.replySendBtn, !commentInput.trim() && { opacity: 0.45 }]}
-                    onPress={submitPublicComment}
-                    disabled={!commentInput.trim() || postingComment}
-                  >
-                    <Ionicons name="arrow-up" size={18} color="#fff" />
-                  </TouchableOpacity>
-                </View>
+                {isCommentsDisabled ? (
+                  <View style={{ paddingVertical: 14, alignItems: 'center' }}>
+                    <Text style={{ color: '#94A3B8', fontSize: 13, fontWeight: '700' }}>
+                      Comments are turned off for this story.
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={[styles.replyRow, { marginTop: 12 }]}>
+                    <TextInput
+                      style={styles.replyInput}
+                      placeholder="Add a public comment..."
+                      placeholderTextColor="rgba(255,255,255,0.55)"
+                      value={commentInput}
+                      onChangeText={setCommentInput}
+                    />
+                    <TouchableOpacity
+                      style={[styles.replySendBtn, !commentInput.trim() && { opacity: 0.45 }]}
+                      onPress={submitPublicComment}
+                      disabled={!commentInput.trim() || postingComment}
+                    >
+                      <Ionicons name="arrow-up" size={18} color="#fff" />
+                    </TouchableOpacity>
+                  </View>
+                )}
               </View>
             </KeyboardAvoidingView>
           </Modal>
@@ -1429,6 +1530,23 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.15)',
   },
   floatingCommentText: { color: '#fff', fontSize: 12, flexShrink: 1 },
+  mentionRepostBtn: {
+    position: 'absolute',
+    alignSelf: 'center',
+    top: 16,
+    zIndex: 26,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 20,
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    elevation: 4,
+  },
   videoLoader: {
     ...StyleSheet.absoluteFillObject,
     alignItems: 'center',

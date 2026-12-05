@@ -224,28 +224,34 @@ export default function DirectChatScreen({ route, navigation }) {
 
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images', 'videos'],
+        allowsMultipleSelection: true,
+        selectionLimit: 10,
         quality: 1,
         videoMaxDuration: 60,
       });
-      const asset = result.assets?.[0];
-      if (result.canceled || !asset) return;
+      if (result.canceled || !result.assets?.length) return;
 
-      const isVid = asset.type === 'video' || asset.mimeType?.startsWith('video/');
-      const form = new FormData();
-      form.append('type', isVid ? 'video' : 'photo');
-      form.append('file', {
-        uri: toFileUri(asset.uri),
-        name: asset.fileName || (isVid ? `chat_video_${Date.now()}.mp4` : `chat_photo_${Date.now()}.jpg`),
-        type: asset.mimeType || (isVid ? 'video/mp4' : 'image/jpeg'),
-      });
-      const data = await apiFetch(`/api/dm/${friend.id}/attachments`, {
-        method: 'POST',
-        token,
-        body: form,
-        isFormData: true,
-      });
-      appendMessage(data.message);
-      setCanSend(Boolean(data.canSend));
+      for (let i = 0; i < result.assets.length; i++) {
+        const asset = result.assets[i];
+        const isVid = asset.type === 'video' || asset.mimeType?.startsWith('video/');
+        const form = new FormData();
+        form.append('type', isVid ? 'video' : 'photo');
+        form.append('file', {
+          uri: toFileUri(asset.uri),
+          name:
+            asset.fileName ||
+            (isVid ? `chat_video_${Date.now()}_${i}.mp4` : `chat_photo_${Date.now()}_${i}.jpg`),
+          type: asset.mimeType || (isVid ? 'video/mp4' : 'image/jpeg'),
+        });
+        const data = await apiFetch(`/api/dm/${friend.id}/attachments`, {
+          method: 'POST',
+          token,
+          body: form,
+          isFormData: true,
+        });
+        appendMessage(data.message);
+        setCanSend(Boolean(data.canSend));
+      }
     } catch (err) {
       Alert.alert('Gallery Send Error', err.message);
     }

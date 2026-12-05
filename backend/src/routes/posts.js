@@ -40,6 +40,17 @@ const router = express.Router();
 
 function removeUploadedFile(mediaUrl) {
   if (!mediaUrl || !mediaUrl.startsWith('/uploads/')) return;
+  try {
+    const stillUsedStory = db
+      .prepare('SELECT 1 FROM stories WHERE image_url = ? LIMIT 1')
+      .get(mediaUrl);
+    const stillUsedPost = db
+      .prepare('SELECT 1 FROM personal_posts WHERE image_url = ? LIMIT 1')
+      .get(mediaUrl);
+    if (stillUsedStory || stillUsedPost) return;
+  } catch {
+    // proceed with cleanup if check fails
+  }
   const targetPath = path.join(__dirname, '..', '..', mediaUrl);
   if (fs.existsSync(targetPath)) {
     try {
@@ -94,41 +105,75 @@ function saveImageFromReq(req, prefix) {
   return null;
 }
 
-// Home Feed: personal posts from me, accepted friends, and public accounts
+// Home Feed: personal posts from me, accepted friends, collaborators, and public accounts
 router.get('/feed', authenticateToken, (req, res) => {
   const userId = req.user.id;
   const rows = db
     .prepare(
       `SELECT p.*, u.name AS creator_name, u.username AS creator_username,
               u.avatar_color AS creator_color, u.avatar_url AS creator_avatar,
+              cu.id AS collab_user_id, cu.name AS collab_name, cu.username AS collab_username,
+              cu.avatar_color AS collab_color, cu.avatar_url AS collab_avatar,
               (SELECT COUNT(*) FROM post_likes WHERE post_id = p.id) AS likes_count,
+              (SELECT COUNT(*) FROM post_comments WHERE post_id = p.id) AS comments_count,
               EXISTS(SELECT 1 FROM post_likes WHERE post_id = p.id AND user_id = ?) AS liked_by_me
        FROM personal_posts p
        JOIN users u ON u.id = p.user_id
+       LEFT JOIN users cu ON cu.id = p.collaborator_id AND p.collab_status = 'accepted'
        WHERE u.is_public = 1
           OR p.user_id = ?
+          OR (p.collaborator_id = ? AND p.collab_status = 'accepted')
           OR p.user_id IN (
             SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END
             FROM friendships
             WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'
           )
+          OR (
+            p.collab_status = 'accepted'
+            AND p.collaborator_id IN (
+              SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END
+              FROM friendships
+              WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'
+            )
+          )
        ORDER BY p.id DESC
        LIMIT 60`
     )
-    .all(userId, userId, userId, userId, userId);
+    .all(userId, userId, userId, userId, userId, userId, userId, userId, userId);
 
-  res.json({ posts: rows.map(formatPostRow) });
+  const pendingCollabs = db
+    .prepare(
+      `SELECT p.*, u.name AS creator_name, u.username AS creator_username,
+              u.avatar_color AS creator_color, u.avatar_url AS creator_avatar
+       FROM personal_posts p
+       JOIN users u ON u.id = p.user_id
+       WHERE p.collaborator_id = ? AND p.collab_status = 'pending'
+       ORDER BY p.id DESC`
+    )
+    .all(userId)
+    .map(formatPostRow);
+
+  res.json({ posts: rows.map(formatPostRow), pendingCollabs });
 });
 
-// Get current user's personal posts & active 24h stories
+// Get current user's personal posts (including accepted collaborations) & active 24h stories
 router.get('/me', authenticateToken, (req, res) => {
   const posts = db
     .prepare(
       `SELECT p.*,
-         (SELECT COUNT(*) FROM post_likes WHERE post_id = p.id) AS likes_count
-       FROM personal_posts p WHERE p.user_id = ? ORDER BY p.id DESC`
+              u.name AS creator_name, u.username AS creator_username,
+              u.avatar_color AS creator_color, u.avatar_url AS creator_avatar,
+              cu.id AS collab_user_id, cu.name AS collab_name, cu.username AS collab_username,
+              cu.avatar_color AS collab_color, cu.avatar_url AS collab_avatar,
+              (SELECT COUNT(*) FROM post_likes WHERE post_id = p.id) AS likes_count,
+              (SELECT COUNT(*) FROM post_comments WHERE post_id = p.id) AS comments_count
+       FROM personal_posts p
+       JOIN users u ON u.id = p.user_id
+       LEFT JOIN users cu ON cu.id = p.collaborator_id AND p.collab_status = 'accepted'
+       WHERE p.user_id = ? OR (p.collaborator_id = ? AND p.collab_status = 'accepted')
+       ORDER BY p.id DESC`
     )
-    .all(req.user.id)
+    .all(req.user.id, req.user.id)
     .map(formatPostRow);
 
   const stories = db
@@ -201,6 +246,23 @@ router.post(
         ? JSON.stringify(req.body.mediaTransform).slice(0, 4000)
         : '';
 
+    const commentsDisabled =
+      req.body.commentsDisabled === true ||
+      req.body.commentsDisabled === 'true' ||
+      req.body.commentsDisabled === '1' ||
+      req.body.commentsDisabled === 1
+        ? 1
+        : 0;
+
+    let collaboratorId = Number(req.body.collaboratorId) || null;
+    let collabStatus = 'none';
+    if (collaboratorId) {
+      if (collaboratorId === req.user.id || !areAcceptedFriends(req.user.id, collaboratorId)) {
+        return res.status(400).json({ error: 'Collaborator must be an accepted friend' });
+      }
+      collabStatus = 'pending';
+    }
+
     if (!imageUrl && !caption) {
       return res.status(400).json({ error: 'Please add a photo/video or write a caption' });
     }
@@ -208,8 +270,8 @@ router.post(
     const result = db
       .prepare(
         `INSERT INTO personal_posts
-         (user_id, image_url, media_type, media_items_json, caption, filter, post_type, song, song_preview_url, song_start_sec, song_duration_sec, media_transform)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (user_id, image_url, media_type, media_items_json, caption, filter, post_type, song, song_preview_url, song_start_sec, song_duration_sec, media_transform, comments_disabled, collaborator_id, collab_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         req.user.id,
@@ -223,13 +285,115 @@ router.post(
         songPreviewUrl,
         songStartSec,
         songDurationSec,
-        mediaTransform
+        mediaTransform,
+        commentsDisabled,
+        collaboratorId,
+        collabStatus
       );
 
     const post = db.prepare('SELECT * FROM personal_posts WHERE id = ?').get(result.lastInsertRowid);
     res.status(201).json({ post: formatPostRow(post) });
   }
 );
+
+// Accept or decline a collaboration invite on a post
+router.post('/:postId/collab-respond', authenticateToken, (req, res) => {
+  const postId = Number(req.params.postId);
+  const { action } = req.body;
+  if (!['accept', 'decline'].includes(action)) {
+    return res.status(400).json({ error: 'action must be accept or decline' });
+  }
+
+  const post = db.prepare('SELECT * FROM personal_posts WHERE id = ?').get(postId);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+  if (post.collaborator_id !== req.user.id || post.collab_status !== 'pending') {
+    return res.status(403).json({ error: 'No pending collaboration invite for you on this post' });
+  }
+
+  const newStatus = action === 'accept' ? 'accepted' : 'declined';
+  db.prepare('UPDATE personal_posts SET collab_status = ? WHERE id = ?').run(newStatus, postId);
+  res.json({ message: action === 'accept' ? 'Collaboration accepted!' : 'Collaboration declined', collab_status: newStatus });
+});
+
+// Toggle comments off/on on own (or accepted collab) post
+router.patch('/:postId/comments-toggle', authenticateToken, (req, res) => {
+  const postId = Number(req.params.postId);
+  const post = db.prepare('SELECT * FROM personal_posts WHERE id = ?').get(postId);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+  const isOwner = post.user_id === req.user.id;
+  const isCollab = post.collaborator_id === req.user.id && post.collab_status === 'accepted';
+  if (!isOwner && !isCollab) return res.status(403).json({ error: 'Not allowed' });
+
+  const next = post.comments_disabled ? 0 : 1;
+  db.prepare('UPDATE personal_posts SET comments_disabled = ? WHERE id = ?').run(next, postId);
+  res.json({ comments_disabled: next });
+});
+
+// Post public comments
+router.get('/:postId/comments', authenticateToken, (req, res) => {
+  const postId = Number(req.params.postId);
+  const post = db.prepare('SELECT id, comments_disabled FROM personal_posts WHERE id = ?').get(postId);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+
+  const comments = db
+    .prepare(
+      `SELECT c.id, c.post_id, c.user_id, c.text, c.created_at,
+              u.name, u.username, u.avatar_color, u.avatar_url
+       FROM post_comments c
+       JOIN users u ON u.id = c.user_id
+       WHERE c.post_id = ?
+       ORDER BY c.id ASC`
+    )
+    .all(postId);
+
+  res.json({ comments, comments_disabled: post.comments_disabled || 0 });
+});
+
+router.post('/:postId/comments', authenticateToken, (req, res) => {
+  const postId = Number(req.params.postId);
+  const text = (req.body?.text || '').trim().slice(0, 300);
+  if (!text) return res.status(400).json({ error: 'Comment text is required' });
+
+  const post = db.prepare('SELECT id, comments_disabled FROM personal_posts WHERE id = ?').get(postId);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+  if (post.comments_disabled === 1) {
+    return res.status(403).json({ error: 'Comments are turned off for this post' });
+  }
+
+  const result = db
+    .prepare('INSERT INTO post_comments (post_id, user_id, text) VALUES (?, ?, ?)')
+    .run(postId, req.user.id, text);
+
+  const comment = db
+    .prepare(
+      `SELECT c.id, c.post_id, c.user_id, c.text, c.created_at,
+              u.name, u.username, u.avatar_color, u.avatar_url
+       FROM post_comments c
+       JOIN users u ON u.id = c.user_id
+       WHERE c.id = ?`
+    )
+    .get(result.lastInsertRowid);
+
+  res.status(201).json({ comment });
+});
+
+router.delete('/:postId/comments/:commentId', authenticateToken, (req, res) => {
+  const postId = Number(req.params.postId);
+  const commentId = Number(req.params.commentId);
+  const post = db.prepare('SELECT id, user_id, collaborator_id, collab_status FROM personal_posts WHERE id = ?').get(postId);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+
+  const comment = db.prepare('SELECT id, user_id FROM post_comments WHERE id = ? AND post_id = ?').get(commentId, postId);
+  if (!comment) return res.status(404).json({ error: 'Comment not found' });
+
+  const isPostMod = post.user_id === req.user.id || (post.collaborator_id === req.user.id && post.collab_status === 'accepted');
+  if (comment.user_id !== req.user.id && !isPostMod) {
+    return res.status(403).json({ error: 'Not allowed to delete this comment' });
+  }
+
+  db.prepare('DELETE FROM post_comments WHERE id = ?').run(commentId);
+  res.json({ message: 'Comment deleted' });
+});
 
 // Toggle like on a personal post
 router.post('/:postId/like', authenticateToken, (req, res) => {
@@ -336,6 +500,10 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
       song_start_sec: row.song_start_sec || 0,
       song_duration_sec: row.song_duration_sec || 15,
       media_transform: row.media_transform || '',
+      comments_disabled: row.comments_disabled || 0,
+      mentions_json: row.mentions_json || '',
+      reposted_from_story_id: row.reposted_from_story_id || null,
+      reposted_from_username: row.reposted_from_username || '',
       views_count: row.views_count || 0,
       replies_count: row.replies_count || 0,
       comments_count: row.comments_count || 0,
@@ -345,20 +513,62 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
     });
   }
 
-  res.json({ storyUsers: Array.from(byUser.values()) });
+  const mentionedStories = db
+    .prepare(
+      `SELECT s.*, u.name, u.username, u.avatar_color, u.avatar_url
+       FROM story_mentions sm
+       JOIN stories s ON s.id = sm.story_id
+       JOIN users u ON u.id = s.user_id
+       WHERE sm.mentioned_user_id = ? AND s.user_id != ? AND datetime(s.expires_at) > datetime('now')
+       ORDER BY sm.id DESC`
+    )
+    .all(userId, userId);
+
+  res.json({ storyUsers: Array.from(byUser.values()), mentionedStories });
 });
 
-// Post a story (Public or Close Friends / Private, supports Photo & Video + optional song)
+// Post a story (Public or Close Friends / Private, supports Photo & Video, mentions, repost edits & comments_disabled)
 router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req, res) => {
-  const imageUrl = saveImageFromReq(req, 'story');
+  let imageUrl = saveImageFromReq(req, 'story');
+  let mediaType = detectMediaType(req);
+  let repostedFromStoryId = null;
+  let repostedFromUsername = '';
+
+  const reqRepostId = Number(req.body.repostStoryId) || 0;
+  if (reqRepostId > 0) {
+    const srcStory = db
+      .prepare(
+        `SELECT s.*, u.username AS owner_username
+         FROM stories s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.id = ?`
+      )
+      .get(reqRepostId);
+    if (!srcStory) {
+      return res.status(404).json({ error: 'Original mentioned story not found' });
+    }
+    repostedFromStoryId = srcStory.id;
+    repostedFromUsername = srcStory.owner_username;
+    if (!imageUrl) {
+      imageUrl = srcStory.image_url;
+      mediaType = srcStory.media_type || 'image';
+    }
+  }
+
   if (!imageUrl) {
     return res.status(400).json({ error: 'Photo or video is required for story' });
   }
-  const mediaType = detectMediaType(req);
   const caption = (req.body.caption || '').trim();
   const filter = (req.body.filter || 'original').trim();
   const rawPriv = req.body.isPrivate;
   const isPrivate = rawPriv === true || rawPriv === 'true' || rawPriv === '1' || rawPriv === 1 ? 1 : 0;
+  const commentsDisabled =
+    req.body.commentsDisabled === true ||
+    req.body.commentsDisabled === 'true' ||
+    req.body.commentsDisabled === '1' ||
+    req.body.commentsDisabled === 1
+      ? 1
+      : 0;
   let recipientIds = [];
   if (Array.isArray(req.body.recipientIds)) {
     recipientIds = req.body.recipientIds.map(Number).filter(Boolean);
@@ -376,15 +586,46 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
   const songDurationSec = Math.max(5, Math.min(90, Number(req.body.songDurationSec) || 15));
   const mediaTransform =
     typeof req.body.mediaTransform === 'string'
-      ? req.body.mediaTransform.slice(0, 2000)
+      ? req.body.mediaTransform.slice(0, 3000)
       : req.body.mediaTransform
-      ? JSON.stringify(req.body.mediaTransform).slice(0, 2000)
+      ? JSON.stringify(req.body.mediaTransform).slice(0, 3000)
       : '';
+
+  let parsedMentions = [];
+  if (Array.isArray(req.body.mentions)) {
+    parsedMentions = req.body.mentions;
+  } else if (typeof req.body.mentions === 'string' && req.body.mentions.trim()) {
+    try {
+      const parsed = JSON.parse(req.body.mentions);
+      if (Array.isArray(parsed)) parsedMentions = parsed;
+    } catch {
+      parsedMentions = [];
+    }
+  }
+  const validMentions = [];
+  const seenMentionIds = new Set();
+  for (const m of parsedMentions) {
+    const uid = Number(m?.id || m?.userId);
+    if (!uid || uid === req.user.id || seenMentionIds.has(uid)) continue;
+    const uRow = db.prepare('SELECT id, username, name FROM users WHERE id = ?').get(uid);
+    if (uRow) {
+      seenMentionIds.add(uid);
+      validMentions.push({
+        id: uRow.id,
+        username: uRow.username,
+        name: uRow.name,
+        x: Number(m?.x) || 0,
+        y: Number(m?.y) || 0,
+      });
+    }
+  }
+  const mentionsJson = validMentions.length > 0 ? JSON.stringify(validMentions).slice(0, 2000) : '';
 
   const result = db
     .prepare(
-      `INSERT INTO stories (user_id, image_url, media_type, caption, filter, is_private, song, song_preview_url, song_start_sec, song_duration_sec, media_transform, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+24 hours'))`
+      `INSERT INTO stories
+       (user_id, image_url, media_type, caption, filter, is_private, song, song_preview_url, song_start_sec, song_duration_sec, media_transform, comments_disabled, mentions_json, reposted_from_story_id, reposted_from_username, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+24 hours'))`
     )
     .run(
       req.user.id,
@@ -397,7 +638,11 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
       songPreviewUrl,
       songStartSec,
       songDurationSec,
-      mediaTransform
+      mediaTransform,
+      commentsDisabled,
+      mentionsJson,
+      repostedFromStoryId,
+      repostedFromUsername
     );
 
   const storyId = result.lastInsertRowid;
@@ -408,8 +653,59 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
     }
   }
 
+  if (validMentions.length > 0) {
+    const insertMention = db.prepare(
+      'INSERT OR IGNORE INTO story_mentions (story_id, mentioned_user_id) VALUES (?, ?)'
+    );
+    const ownerUsername = req.user.username || 'friend';
+    for (const m of validMentions) {
+      insertMention.run(storyId, m.id);
+      if (areAcceptedFriends(req.user.id, m.id)) {
+        const label = `Shared @${ownerUsername}'s story (Mentioned you @${m.username})`;
+        const dmRes = db
+          .prepare(
+            `INSERT INTO direct_messages
+             (sender_id, receiver_id, type, content, file_url, file_name, shared_story_id, shared_story_owner_id, shared_story_owner_username)
+             VALUES (?, ?, 'story_share', ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            req.user.id,
+            m.id,
+            label,
+            imageUrl,
+            path.basename(imageUrl || 'story.jpg'),
+            storyId,
+            req.user.id,
+            ownerUsername
+          );
+        const savedDm = db
+          .prepare(
+            `SELECT dm.*, u.name AS sender_name, u.avatar_color AS sender_color, u.avatar_url AS sender_avatar
+             FROM direct_messages dm
+             JOIN users u ON u.id = dm.sender_id
+             WHERE dm.id = ?`
+          )
+          .get(dmRes.lastInsertRowid);
+        const io = req.app.get('io');
+        if (io) io.to(getDmRoomId(req.user.id, m.id)).emit('receive_dm', savedDm);
+      }
+    }
+  }
+
   const story = db.prepare('SELECT * FROM stories WHERE id = ?').get(storyId);
   res.status(201).json({ story });
+});
+
+// Toggle comments off/on on own story
+router.patch('/stories/:storyId/comments-toggle', authenticateToken, (req, res) => {
+  const storyId = Number(req.params.storyId);
+  const story = db.prepare('SELECT id, user_id, comments_disabled FROM stories WHERE id = ?').get(storyId);
+  if (!story) return res.status(404).json({ error: 'Story not found' });
+  if (story.user_id !== req.user.id) return res.status(403).json({ error: 'Not allowed' });
+
+  const next = story.comments_disabled ? 0 : 1;
+  db.prepare('UPDATE stories SET comments_disabled = ? WHERE id = ?').run(next, storyId);
+  res.json({ comments_disabled: next });
 });
 
 // Upload a full audio/song file from user's device for custom Story/Post music
@@ -561,8 +857,11 @@ router.post('/stories/:storyId/comments', authenticateToken, (req, res) => {
   const text = (req.body?.text || '').trim().slice(0, 280);
   if (!text) return res.status(400).json({ error: 'Comment text is required' });
 
-  const story = db.prepare('SELECT id FROM stories WHERE id = ?').get(storyId);
+  const story = db.prepare('SELECT id, comments_disabled FROM stories WHERE id = ?').get(storyId);
   if (!story) return res.status(404).json({ error: 'Story not found' });
+  if (story.comments_disabled === 1) {
+    return res.status(403).json({ error: 'Comments are turned off for this story' });
+  }
 
   const result = db
     .prepare('INSERT INTO story_comments (story_id, user_id, text) VALUES (?, ?, ?)')

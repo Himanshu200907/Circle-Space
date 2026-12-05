@@ -235,6 +235,26 @@ db.exec(`
     FOREIGN KEY(story_id) REFERENCES stories(id) ON DELETE CASCADE,
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS story_mentions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    story_id INTEGER NOT NULL,
+    mentioned_user_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(story_id, mentioned_user_id),
+    FOREIGN KEY(story_id) REFERENCES stories(id) ON DELETE CASCADE,
+    FOREIGN KEY(mentioned_user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS post_comments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY(post_id) REFERENCES personal_posts(id) ON DELETE CASCADE,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
 
 // Safe incremental migrations for existing databases
@@ -287,6 +307,13 @@ const migrations = [
   "ALTER TABLE messages ADD COLUMN shared_story_id INTEGER",
   "ALTER TABLE messages ADD COLUMN shared_story_owner_id INTEGER",
   "ALTER TABLE messages ADD COLUMN shared_story_owner_username TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE stories ADD COLUMN comments_disabled INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE stories ADD COLUMN mentions_json TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE stories ADD COLUMN reposted_from_story_id INTEGER",
+  "ALTER TABLE stories ADD COLUMN reposted_from_username TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE personal_posts ADD COLUMN comments_disabled INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE personal_posts ADD COLUMN collaborator_id INTEGER",
+  "ALTER TABLE personal_posts ADD COLUMN collab_status TEXT NOT NULL DEFAULT 'none'",
 ];
 
 for (const sql of migrations) {

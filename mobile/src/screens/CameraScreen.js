@@ -10,6 +10,8 @@ import {
   Modal,
   Dimensions,
   KeyboardAvoidingView,
+  Pressable,
+  Switch,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
@@ -17,7 +19,7 @@ import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo
 import * as ImagePicker from 'expo-image-picker';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import { Ionicons } from '@expo/vector-icons';
-import { apiFetch } from '../api';
+import { apiFetch, resolveMediaUrl } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import FilteredPhoto, { FilterOverlay, PHOTO_FILTERS } from '../components/FilteredPhoto';
@@ -28,6 +30,7 @@ import {
   STORY_TEXT_STYLES,
   StoryTextBubble,
   CustomColorBar,
+  getOverlayTextStyle,
 } from '../components/StoryOverlayRenderer';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -77,7 +80,12 @@ function getPinchMidpoint(touches) {
   };
 }
 
-export default function CameraScreen({ navigation }) {
+function getPinchAngle(touches) {
+  const [a, b] = touches;
+  return (Math.atan2((b.pageY || 0) - (a.pageY || 0), (b.pageX || 0) - (a.pageX || 0)) * 180) / Math.PI;
+}
+
+export default function CameraScreen({ navigation, route }) {
   const { token } = useAuth();
   const { theme } = useTheme();
   const isFocused = useIsFocused();
@@ -102,9 +110,11 @@ export default function CameraScreen({ navigation }) {
   const [showFiltersStrip, setShowFiltersStrip] = useState(false);
   const [showCaptionInput, setShowCaptionInput] = useState(false);
 
-  // Story by-hand Pinch-to-Zoom & Drag state (for photo/video)
+  // Story by-hand Pinch-to-Zoom, Tilt/Rotate & Drag state (locks automatically after text is added!)
   const [storyScale, setStoryScale] = useState(1);
   const [storyPos, setStoryPos] = useState({ x: 0, y: 0 });
+  const [storyRotation, setStoryRotation] = useState(0);
+  const [photoManualUnlock, setPhotoManualUnlock] = useState(false);
   const canvasGestureRef = useRef({
     mode: 'none',
     startX: 0,
@@ -113,10 +123,13 @@ export default function CameraScreen({ navigation }) {
     baseY: 0,
     startDist: 0,
     baseScale: 1,
+    startAngle: 0,
+    baseRotation: 0,
+    moved: false,
     targetId: null,
   });
 
-  // Instagram-style Story Text Overlays (10 styles, draggable + pinch-resizable!)
+  // Instagram-style Story/Post Text Overlays (20 MS Word + Calligraphy styles, draggable + pinch-resizable + tilt!)
   const [textOverlays, setTextOverlays] = useState([]);
   const [selectedTextId, setSelectedTextId] = useState(null);
   const [textModalOpen, setTextModalOpen] = useState(false);
@@ -124,21 +137,69 @@ export default function CameraScreen({ navigation }) {
   const [draftText, setDraftText] = useState('');
   const [draftStyleId, setDraftStyleId] = useState('classic');
   const [draftColor, setDraftColor] = useState('#FFFFFF');
+  const [draftSpawnPos, setDraftSpawnPos] = useState({ x: 0, y: 0 });
   const stickerTouchRef = useRef({ id: null, startX: 0, startY: 0, baseX: 0, baseY: 0, moved: false });
 
+  // Comments Off, Story Mentions & Mentioned Repost, Post Collaborator
+  const [commentsDisabled, setCommentsDisabled] = useState(false);
+  const [mentions, setMentions] = useState([]); // [{ id, username, name }]
+  const [repostFromStory, setRepostFromStory] = useState(null); // { id, ownerUsername, mediaUrl, mediaType }
+  const [collaborator, setCollaborator] = useState(null); // { id, name, username, avatar_url, avatar_color }
+  const [friendPickerMode, setFriendPickerMode] = useState(null); // 'closeFriends' | 'mention' | 'collab' | null
+
   // Close Friends Picker Modal
-  const [closeFriendsModal, setCloseFriendsModal] = useState(false);
   const [friends, setFriends] = useState([]);
   const [selectedFriends, setSelectedFriends] = useState([]);
   const [posting, setPosting] = useState(false);
 
   useEffect(() => {
-    if (closeFriendsModal && token) {
+    if (friendPickerMode && token) {
       apiFetch('/api/friends', { token })
         .then((d) => setFriends(d.friends || []))
         .catch(() => {});
     }
-  }, [closeFriendsModal, token]);
+  }, [friendPickerMode, token]);
+
+  // Pre-load Story Studio if opened via "Add Mention to Your Story" (independent editable repost!)
+  useEffect(() => {
+    const rp = route?.params?.repostStory;
+    if (rp?.id && rp?.image_url) {
+      setTargetMode('story');
+      setMediaAssets([
+        {
+          uri: resolveMediaUrl(rp.image_url),
+          type: rp.media_type === 'video' ? 'video' : 'image',
+          isRepost: true,
+        },
+      ]);
+      setRepostFromStory({
+        id: rp.id,
+        ownerUsername: rp.ownerUsername,
+        ownerId: rp.ownerId,
+        ownerName: rp.ownerName,
+      });
+      setStoryScale(0.84);
+      setStoryPos({ x: 0, y: 0 });
+      setStoryRotation(0);
+      setPhotoManualUnlock(false);
+      setTextOverlays([
+        {
+          id: `txt_repost_${Date.now()}`,
+          text: `@${rp.ownerUsername}`,
+          styleId: 'cursive',
+          color: '#FDE047',
+          x: 0,
+          y: 135,
+          scale: 0.9,
+          rotation: 0,
+        },
+      ]);
+      if (rp.ownerId && rp.ownerUsername) {
+        setMentions([{ id: rp.ownerId, username: rp.ownerUsername, name: rp.ownerName || rp.ownerUsername }]);
+      }
+      navigation.setParams?.({ repostStory: undefined });
+    }
+  }, [route?.params?.repostStory, navigation]);
 
   const activeFilterObj = PHOTO_FILTERS.find((f) => f.id === filter) || PHOTO_FILTERS[0];
   const hasMedia = mediaAssets.length > 0;
@@ -150,10 +211,16 @@ export default function CameraScreen({ navigation }) {
     setSelectedSong(null);
     setStoryScale(1);
     setStoryPos({ x: 0, y: 0 });
+    setStoryRotation(0);
+    setPhotoManualUnlock(false);
     setTextOverlays([]);
     setSelectedTextId(null);
     setShowFiltersStrip(false);
     setShowCaptionInput(false);
+    setCommentsDisabled(false);
+    setMentions([]);
+    setRepostFromStory(null);
+    setCollaborator(null);
   }
 
   async function handleShutterPress() {
@@ -167,6 +234,8 @@ export default function CameraScreen({ navigation }) {
         if (photo) {
           setStoryScale(1);
           setStoryPos({ x: 0, y: 0 });
+          setStoryRotation(0);
+          setPhotoManualUnlock(false);
           setTextOverlays([]);
           setSelectedTextId(null);
           setMediaAssets([{ ...photo, type: 'image' }]);
@@ -200,6 +269,8 @@ export default function CameraScreen({ navigation }) {
       if (video?.uri) {
         setStoryScale(1);
         setStoryPos({ x: 0, y: 0 });
+        setStoryRotation(0);
+        setPhotoManualUnlock(false);
         setTextOverlays([]);
         setSelectedTextId(null);
         setMediaAssets([{ uri: video.uri, type: 'video', mimeType: 'video/mp4' }]);
@@ -236,6 +307,8 @@ export default function CameraScreen({ navigation }) {
       } else {
         setStoryScale(1);
         setStoryPos({ x: 0, y: 0 });
+        setStoryRotation(0);
+        setPhotoManualUnlock(false);
         setTextOverlays([]);
         setSelectedTextId(null);
         setMediaAssets(allowMulti ? normalized : [normalized[0]]);
@@ -265,6 +338,7 @@ export default function CameraScreen({ navigation }) {
         scale: Number(storyScale.toFixed(2)),
         x: Math.round(storyPos.x),
         y: Math.round(storyPos.y),
+        rotation: Math.round(storyRotation),
         textOverlays: textOverlays.map((t) => ({
           id: t.id,
           text: t.text,
@@ -273,13 +347,29 @@ export default function CameraScreen({ navigation }) {
           x: Math.round(t.x),
           y: Math.round(t.y),
           scale: Number((t.scale || 1).toFixed(2)),
+          rotation: Math.round(t.rotation || 0),
         })),
       });
 
       const isVid = primaryAsset.type === 'video';
       let body;
       let isFormData = false;
-      if (!isVid && primaryAsset.base64) {
+      if (primaryAsset.isRepost && repostFromStory?.id) {
+        body = {
+          repostStoryId: repostFromStory.id,
+          caption,
+          filter,
+          isPrivate,
+          recipientIds: isPrivate ? selectedFriends : [],
+          song: selectedSong?.label || '',
+          songPreviewUrl: selectedSong?.previewUrl || '',
+          songStartSec: selectedSong?.startSec || 0,
+          songDurationSec: selectedSong?.durationSec || 15,
+          mediaTransform: transformJson,
+          commentsDisabled,
+          mentions,
+        };
+      } else if (!isVid && primaryAsset.base64) {
         body = {
           base64: primaryAsset.base64,
           mediaType: 'image',
@@ -292,6 +382,8 @@ export default function CameraScreen({ navigation }) {
           songStartSec: selectedSong?.startSec || 0,
           songDurationSec: selectedSong?.durationSec || 15,
           mediaTransform: transformJson,
+          commentsDisabled,
+          mentions,
         };
       } else {
         isFormData = true;
@@ -311,6 +403,8 @@ export default function CameraScreen({ navigation }) {
         form.append('songStartSec', String(selectedSong?.startSec || 0));
         form.append('songDurationSec', String(selectedSong?.durationSec || 15));
         form.append('mediaTransform', transformJson);
+        form.append('commentsDisabled', String(Boolean(commentsDisabled)));
+        if (mentions.length > 0) form.append('mentions', JSON.stringify(mentions));
         body = form;
       }
 
@@ -321,7 +415,7 @@ export default function CameraScreen({ navigation }) {
         isFormData,
       });
 
-      setCloseFriendsModal(false);
+      setFriendPickerMode(null);
       setSelectedFriends([]);
       resetComposer();
       Alert.alert(
@@ -356,6 +450,10 @@ export default function CameraScreen({ navigation }) {
       form.append('songPreviewUrl', selectedSong?.previewUrl || '');
       form.append('songStartSec', String(selectedSong?.startSec || 0));
       form.append('songDurationSec', String(selectedSong?.durationSec || 15));
+      form.append('commentsDisabled', String(Boolean(commentsDisabled)));
+      if (collaborator?.id) {
+        form.append('collaboratorId', String(collaborator.id));
+      }
       if (textOverlays.length > 0) {
         form.append(
           'mediaTransform',
@@ -368,6 +466,7 @@ export default function CameraScreen({ navigation }) {
               x: Math.round(t.x),
               y: Math.round(t.y),
               scale: Number((t.scale || 1).toFixed(2)),
+              rotation: Math.round(t.rotation || 0),
             })),
           })
         );
@@ -390,12 +489,15 @@ export default function CameraScreen({ navigation }) {
     }
   }
 
-  // Fullscreen Story Studio by-hand 1-finger drag + 2-finger pinch-to-zoom (ZERO scroll!)
+  const imageLocked = !photoManualUnlock && textOverlays.length > 0;
+
+  // Fullscreen Story Studio by-hand 1-finger drag + 2-finger pinch/tilt + tap anywhere to type (Image auto-locks after text is added!)
   function handleCanvasTouchStart(e) {
     const touches = e.nativeEvent.touches || [];
     if (touches.length >= 2) {
       const dist = getPinchDistance(touches);
       const mid = getPinchMidpoint(touches);
+      const angle = getPinchAngle(touches);
       if (selectedTextId) {
         const activeOverlay = textOverlays.find((o) => o.id === selectedTextId);
         if (activeOverlay) {
@@ -404,23 +506,30 @@ export default function CameraScreen({ navigation }) {
             targetId: selectedTextId,
             startDist: Math.max(10, dist),
             baseScale: activeOverlay.scale || 1,
+            startAngle: angle,
+            baseRotation: activeOverlay.rotation || 0,
             startX: mid.x,
             startY: mid.y,
             baseX: activeOverlay.x,
             baseY: activeOverlay.y,
+            moved: true,
           };
           return;
         }
       }
+      if (imageLocked) return;
       canvasGestureRef.current = {
         mode: 'pinch',
         targetId: null,
         startDist: Math.max(10, dist),
         baseScale: storyScale,
+        startAngle: angle,
+        baseRotation: storyRotation,
         startX: mid.x,
         startY: mid.y,
         baseX: storyPos.x,
         baseY: storyPos.y,
+        moved: true,
       };
       return;
     }
@@ -436,6 +545,9 @@ export default function CameraScreen({ navigation }) {
         baseY: storyPos.y,
         startDist: 0,
         baseScale: storyScale,
+        startAngle: 0,
+        baseRotation: storyRotation,
+        moved: false,
       };
     }
   }
@@ -447,24 +559,33 @@ export default function CameraScreen({ navigation }) {
     if (touches.length >= 2) {
       const dist = getPinchDistance(touches);
       const mid = getPinchMidpoint(touches);
+      const angle = getPinchAngle(touches);
       if (g.mode !== 'pinch') {
         const activeOverlay = selectedTextId
           ? textOverlays.find((o) => o.id === selectedTextId)
           : null;
+        if (!activeOverlay && imageLocked) return;
         canvasGestureRef.current = {
           mode: 'pinch',
           targetId: activeOverlay ? activeOverlay.id : null,
           startDist: Math.max(10, dist),
           baseScale: activeOverlay ? activeOverlay.scale || 1 : storyScale,
+          startAngle: angle,
+          baseRotation: activeOverlay ? activeOverlay.rotation || 0 : storyRotation,
           startX: mid.x,
           startY: mid.y,
           baseX: activeOverlay ? activeOverlay.x : storyPos.x,
           baseY: activeOverlay ? activeOverlay.y : storyPos.y,
+          moved: true,
         };
         return;
       }
 
-      const nextScale = Math.max(0.35, Math.min(3.5, g.baseScale * (dist / g.startDist)));
+      const nextScale = Math.max(0.35, Math.min(4.0, g.baseScale * (dist / g.startDist)));
+      let deltaAngle = angle - g.startAngle;
+      if (deltaAngle > 180) deltaAngle -= 360;
+      if (deltaAngle < -180) deltaAngle += 360;
+      const nextRot = Math.round(g.baseRotation + deltaAngle);
       const dx = mid.x - g.startX;
       const dy = mid.y - g.startY;
       if (g.targetId) {
@@ -474,17 +595,19 @@ export default function CameraScreen({ navigation }) {
               ? {
                   ...o,
                   scale: nextScale,
+                  rotation: nextRot,
                   x: Math.max(-160, Math.min(160, g.baseX + dx)),
                   y: Math.max(-260, Math.min(260, g.baseY + dy)),
                 }
               : o
           )
         );
-      } else {
+      } else if (!imageLocked) {
         setStoryScale(nextScale);
+        setStoryRotation(nextRot);
         setStoryPos({
-          x: Math.max(-180, Math.min(180, g.baseX + dx)),
-          y: Math.max(-260, Math.min(260, g.baseY + dy)),
+          x: Math.max(-190, Math.min(190, g.baseX + dx)),
+          y: Math.max(-280, Math.min(280, g.baseY + dy)),
         });
       }
       return;
@@ -493,14 +616,27 @@ export default function CameraScreen({ navigation }) {
     if (touches.length === 1 && g.mode === 'pan') {
       const dx = (touches[0].pageX ?? g.startX) - g.startX;
       const dy = (touches[0].pageY ?? g.startY) - g.startY;
-      setStoryPos({
-        x: Math.max(-180, Math.min(180, g.baseX + dx)),
-        y: Math.max(-260, Math.min(260, g.baseY + dy)),
-      });
+      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
+        g.moved = true;
+      }
+      if (!imageLocked && g.moved) {
+        setStoryPos({
+          x: Math.max(-190, Math.min(190, g.baseX + dx)),
+          y: Math.max(-280, Math.min(280, g.baseY + dy)),
+        });
+      }
     }
   }
 
-  function handleCanvasTouchEnd() {
+  function handleCanvasTouchEnd(e) {
+    const g = canvasGestureRef.current;
+    if (g.mode === 'pan' && !g.moved) {
+      const pageX = e.nativeEvent.pageX ?? SCREEN_WIDTH / 2;
+      const pageY = e.nativeEvent.pageY ?? Dimensions.get('window').height / 2;
+      const relX = Math.max(-130, Math.min(130, Math.round(pageX - SCREEN_WIDTH / 2)));
+      const relY = Math.max(-200, Math.min(200, Math.round(pageY - Dimensions.get('window').height / 2)));
+      openTextEditor(null, { x: relX, y: relY });
+    }
     canvasGestureRef.current.mode = 'none';
   }
 
@@ -561,17 +697,19 @@ export default function CameraScreen({ navigation }) {
     canvasGestureRef.current.mode = 'none';
   }
 
-  function openTextEditor(existing = null) {
+  function openTextEditor(existing = null, spawnPos = null) {
     if (existing) {
       setEditingTextId(existing.id);
       setDraftText(existing.text);
       setDraftStyleId(existing.styleId || 'classic');
       setDraftColor(existing.color || '#FFFFFF');
+      setDraftSpawnPos({ x: existing.x || 0, y: existing.y || 0 });
     } else {
       setEditingTextId(null);
       setDraftText('');
-      setDraftStyleId('classic');
+      setDraftStyleId('calligraphy');
       setDraftColor('#FFFFFF');
+      setDraftSpawnPos(spawnPos || { x: 0, y: 0 });
     }
     setTextModalOpen(true);
   }
@@ -597,6 +735,7 @@ export default function CameraScreen({ navigation }) {
       setSelectedTextId(editingTextId);
     } else {
       const newId = `txt_${Date.now()}`;
+      setPhotoManualUnlock(false);
       setTextOverlays((prev) => [
         ...prev,
         {
@@ -604,9 +743,10 @@ export default function CameraScreen({ navigation }) {
           text: clean,
           styleId: draftStyleId,
           color: draftColor,
-          x: 0,
-          y: 0,
+          x: draftSpawnPos.x || 0,
+          y: draftSpawnPos.y || 0,
           scale: 1,
+          rotation: 0,
         },
       ]);
       setSelectedTextId(newId);
@@ -614,109 +754,203 @@ export default function CameraScreen({ navigation }) {
     setTextModalOpen(false);
   }
 
+  function toggleMentionFriend(friendObj) {
+    setMentions((prev) => {
+      const exists = prev.some((m) => m.id === friendObj.id);
+      if (exists) return prev.filter((m) => m.id !== friendObj.id);
+      return [...prev, { id: friendObj.id, username: friendObj.username, name: friendObj.name }];
+    });
+  }
+
   if (hasMedia) {
     const isStory = targetMode === 'story';
     const isVid = primaryAsset?.type === 'video';
-    const activeStyleObj =
-      STORY_TEXT_STYLES.find((s) => s.id === draftStyleId) || STORY_TEXT_STYLES[0];
+    const liveDraftStyle = getOverlayTextStyle(draftStyleId, draftColor, false);
 
     const renderTextEditorModal = () => (
       <Modal
         visible={textModalOpen}
         transparent
         animationType="fade"
-        onRequestClose={() => setTextModalOpen(false)}
+        onRequestClose={saveTextOverlay}
       >
         <KeyboardAvoidingView style={styles.textEditorBackdrop} behavior="padding">
-          <SafeAreaView style={{ flex: 1, justifyContent: 'space-between', padding: 16 }}>
-            <View style={styles.textEditorTopRow}>
-              <TouchableOpacity onPress={() => setTextModalOpen(false)} style={{ padding: 8 }}>
-                <Text style={{ color: '#fff', fontSize: 15, fontWeight: '600' }}>Cancel</Text>
-              </TouchableOpacity>
+          <Pressable style={{ flex: 1 }} onPress={saveTextOverlay}>
+            <SafeAreaView style={{ flex: 1, justifyContent: 'space-between', padding: 16 }}>
+              <View style={styles.textEditorTopRow} onStartShouldSetResponder={() => true}>
+                <TouchableOpacity onPress={() => setTextModalOpen(false)} style={{ padding: 8 }}>
+                  <Text style={{ color: '#fff', fontSize: 15, fontWeight: '600' }}>Cancel</Text>
+                </TouchableOpacity>
 
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{ gap: 8, paddingHorizontal: 6 }}
-              >
-                {STORY_TEXT_STYLES.map((st) => {
-                  const active = draftStyleId === st.id;
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{ gap: 8, paddingHorizontal: 6 }}
+                >
+                  {STORY_TEXT_STYLES.map((st) => {
+                    const active = draftStyleId === st.id;
+                    return (
+                      <TouchableOpacity
+                        key={st.id}
+                        onPress={() => setDraftStyleId(st.id)}
+                        style={[styles.textStyleChip, active && { backgroundColor: '#fff' }]}
+                      >
+                        <Text
+                          style={{
+                            color: active ? '#111' : '#fff',
+                            fontSize: 13,
+                            fontFamily: st.fontFamily,
+                            fontWeight: st.fontFamily ? undefined : '800',
+                          }}
+                        >
+                          {st.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+
+                <TouchableOpacity onPress={saveTextOverlay} style={styles.textTickBtn}>
+                  <Ionicons name="checkmark" size={20} color="#111" />
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.textEditorCenter}>
+                <View onStartShouldSetResponder={() => true} style={{ width: '92%', alignItems: 'center' }}>
+                  <TextInput
+                    autoFocus
+                    multiline
+                    style={[styles.textEditorInput, liveDraftStyle]}
+                    placeholder="Type text..."
+                    placeholderTextColor="rgba(255,255,255,0.5)"
+                    value={draftText}
+                    onChangeText={setDraftText}
+                  />
+                </View>
+                <Text style={{ color: 'rgba(255,255,255,0.6)', fontSize: 11, marginTop: 10 }}>
+                  Tap ✓ or anywhere outside to place text
+                </Text>
+              </View>
+
+              <View style={{ gap: 6 }} onStartShouldSetResponder={() => true}>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.colorSwatchesRow}
+                >
+                  {STORY_TEXT_COLORS.map((c) => {
+                    const selected = draftColor === c;
+                    return (
+                      <TouchableOpacity
+                        key={c}
+                        onPress={() => setDraftColor(c)}
+                        style={[
+                          styles.colorDot,
+                          { backgroundColor: c },
+                          selected && styles.colorDotActive,
+                        ]}
+                      />
+                    );
+                  })}
+                </ScrollView>
+                <CustomColorBar color={draftColor} onChangeColor={setDraftColor} />
+              </View>
+            </SafeAreaView>
+          </Pressable>
+        </KeyboardAvoidingView>
+      </Modal>
+    );
+
+    const renderFriendPickerModal = () => (
+      <Modal
+        visible={Boolean(friendPickerMode)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setFriendPickerMode(null)}
+      >
+        <View style={styles.sheetBackdrop}>
+          <View style={[styles.sheetCard, { backgroundColor: theme.surface }]}>
+            <Text style={[styles.sheetTitle, { color: theme.ink }]}>
+              {friendPickerMode === 'closeFriends'
+                ? 'Choose Close Friends'
+                : friendPickerMode === 'mention'
+                ? '@ Mention Friends in Story'
+                : 'Invite Post Collaborator'}
+            </Text>
+            <ScrollView style={{ maxHeight: 260, marginBottom: 12 }}>
+              {friends.length === 0 ? (
+                <Text style={{ color: theme.textMuted, fontSize: 13 }}>
+                  No friends added yet. Add friends first!
+                </Text>
+              ) : (
+                friends.map((f) => {
+                  const checked =
+                    friendPickerMode === 'closeFriends'
+                      ? selectedFriends.includes(f.id)
+                      : friendPickerMode === 'mention'
+                      ? mentions.some((m) => m.id === f.id)
+                      : collaborator?.id === f.id;
                   return (
                     <TouchableOpacity
-                      key={st.id}
-                      onPress={() => setDraftStyleId(st.id)}
+                      key={f.id}
                       style={[
-                        styles.textStyleChip,
-                        active && { backgroundColor: '#fff' },
+                        styles.friendPickRow,
+                        {
+                          backgroundColor: checked ? '#DCFCE7' : theme.surfaceMuted,
+                          borderColor: checked ? '#16A34A' : theme.border,
+                        },
                       ]}
+                      onPress={() => {
+                        if (friendPickerMode === 'closeFriends') {
+                          toggleCloseFriend(f.id);
+                        } else if (friendPickerMode === 'mention') {
+                          toggleMentionFriend(f);
+                        } else {
+                          setCollaborator((prev) => (prev?.id === f.id ? null : f));
+                          setFriendPickerMode(null);
+                        }
+                      }}
                     >
-                      <Text
-                        style={{
-                          color: active ? '#111' : '#fff',
-                          fontSize: 12,
-                          fontWeight: '800',
-                          fontFamily: st.fontFamily,
-                        }}
-                      >
-                        {st.label}
-                      </Text>
+                      <Avatar name={f.name} avatarUrl={f.avatar_url} color={f.avatar_color} size={36} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 14 }}>{f.name}</Text>
+                        <Text style={{ color: theme.textMuted, fontSize: 11 }}>@{f.username}</Text>
+                      </View>
+                      <Ionicons
+                        name={checked ? 'checkmark-circle' : 'ellipse-outline'}
+                        size={22}
+                        color={checked ? '#16A34A' : theme.placeholder}
+                      />
                     </TouchableOpacity>
                   );
-                })}
-              </ScrollView>
-
-              <TouchableOpacity onPress={saveTextOverlay} style={styles.textDoneBtn}>
-                <Text style={{ color: '#111', fontWeight: '800', fontSize: 14 }}>Done</Text>
+                })
+              )}
+            </ScrollView>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <TouchableOpacity onPress={() => setFriendPickerMode(null)} style={{ padding: 10 }}>
+                <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Close</Text>
               </TouchableOpacity>
+              {friendPickerMode === 'closeFriends' ? (
+                <TouchableOpacity
+                  style={{ backgroundColor: '#16A34A', paddingHorizontal: 20, paddingVertical: 12, borderRadius: 11 }}
+                  onPress={() => submitStory(true)}
+                  disabled={posting}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>
+                    {posting ? 'Posting...' : `Share (${selectedFriends.length})`}
+                  </Text>
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity
+                  style={{ backgroundColor: theme.accent, paddingHorizontal: 20, paddingVertical: 12, borderRadius: 11 }}
+                  onPress={() => setFriendPickerMode(null)}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>Done</Text>
+                </TouchableOpacity>
+              )}
             </View>
-
-            <View style={styles.textEditorCenter}>
-              <TextInput
-                autoFocus
-                multiline
-                style={[
-                  styles.textEditorInput,
-                  {
-                    color: draftColor,
-                    fontSize: 28 + (activeStyleObj.fontSizeBump || 0),
-                    fontWeight: activeStyleObj.fontWeight || '700',
-                    fontStyle: activeStyleObj.fontStyle || 'normal',
-                    fontFamily: activeStyleObj.fontFamily,
-                    letterSpacing: activeStyleObj.letterSpacing || 0,
-                  },
-                ]}
-                placeholder="Type calligraphy or caption..."
-                placeholderTextColor="rgba(255,255,255,0.45)"
-                value={draftText}
-                onChangeText={setDraftText}
-              />
-            </View>
-
-            <View style={{ gap: 6 }}>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.colorSwatchesRow}
-              >
-                {STORY_TEXT_COLORS.map((c) => {
-                  const selected = draftColor === c;
-                  return (
-                    <TouchableOpacity
-                      key={c}
-                      onPress={() => setDraftColor(c)}
-                      style={[
-                        styles.colorDot,
-                        { backgroundColor: c },
-                        selected && styles.colorDotActive,
-                      ]}
-                    />
-                  );
-                })}
-              </ScrollView>
-              <CustomColorBar color={draftColor} onChangeColor={setDraftColor} />
-            </View>
-          </SafeAreaView>
-        </KeyboardAvoidingView>
+          </View>
+        </View>
       </Modal>
     );
 
@@ -740,6 +974,7 @@ export default function CameraScreen({ navigation }) {
                     { translateX: storyPos.x },
                     { translateY: storyPos.y },
                     { scale: storyScale },
+                    { rotate: `${storyRotation}deg` },
                   ],
                 },
               ]}
@@ -773,6 +1008,7 @@ export default function CameraScreen({ navigation }) {
                         { translateX: ov.x },
                         { translateY: ov.y },
                         { scale: ov.scale || 1 },
+                        { rotate: `${ov.rotation || 0}deg` },
                       ],
                     },
                   ]}
@@ -795,6 +1031,12 @@ export default function CameraScreen({ navigation }) {
                   <Text style={{ color: '#fff', fontWeight: '900', fontSize: 15 }}>Aa</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
+                  onPress={() => setFriendPickerMode('mention')}
+                  style={[styles.igToolCircle, mentions.length > 0 && { backgroundColor: '#2563EB' }]}
+                >
+                  <Ionicons name="at" size={20} color="#fff" />
+                </TouchableOpacity>
+                <TouchableOpacity
                   onPress={() => setSongModal(true)}
                   style={[styles.igToolCircle, selectedSong && { backgroundColor: '#3B82F6' }]}
                 >
@@ -809,10 +1051,14 @@ export default function CameraScreen({ navigation }) {
                   </TouchableOpacity>
                 )}
                 <TouchableOpacity
-                  onPress={() => setShowCaptionInput((v) => !v)}
-                  style={[styles.igToolCircle, showCaptionInput && { backgroundColor: '#3B82F6' }]}
+                  onPress={() => setCommentsDisabled((v) => !v)}
+                  style={[styles.igToolCircle, commentsDisabled && { backgroundColor: '#DC2626' }]}
                 >
-                  <Ionicons name="chatbox-ellipses-outline" size={20} color="#fff" />
+                  <Ionicons
+                    name={commentsDisabled ? 'chatbubble-ellipses-outline' : 'chatbubble-ellipses'}
+                    size={19}
+                    color="#fff"
+                  />
                 </TouchableOpacity>
                 <TouchableOpacity
                   onPress={() => setTargetMode('post')}
@@ -821,6 +1067,42 @@ export default function CameraScreen({ navigation }) {
                   <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>Post</Text>
                 </TouchableOpacity>
               </View>
+            </View>
+
+            {/* Lock/Unlock Photo + Mentions + Comments Off status badges */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'center' }}>
+              {repostFromStory && (
+                <View style={styles.statusTagPill}>
+                  <Ionicons name="repeat" size={12} color="#60A5FA" />
+                  <Text style={styles.statusTagText}>Reposting @{repostFromStory.ownerUsername}</Text>
+                </View>
+              )}
+              {textOverlays.length > 0 && (
+                <TouchableOpacity
+                  onPress={() => setPhotoManualUnlock((v) => !v)}
+                  style={[styles.statusTagPill, !imageLocked && { backgroundColor: 'rgba(37,99,235,0.75)' }]}
+                >
+                  <Ionicons name={imageLocked ? 'lock-closed' : 'lock-open'} size={12} color="#fff" />
+                  <Text style={styles.statusTagText}>
+                    {imageLocked ? 'Photo Locked (Tap to move photo)' : 'Photo Unlocked'}
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {commentsDisabled && (
+                <TouchableOpacity onPress={() => setCommentsDisabled(false)} style={[styles.statusTagPill, { backgroundColor: 'rgba(220,38,38,0.82)' }]}>
+                  <Ionicons name="ban-outline" size={12} color="#fff" />
+                  <Text style={styles.statusTagText}>Comments Off</Text>
+                </TouchableOpacity>
+              )}
+              {mentions.map((m) => (
+                <TouchableOpacity
+                  key={m.id}
+                  onPress={() => toggleMentionFriend(m)}
+                  style={[styles.statusTagPill, { backgroundColor: 'rgba(37,99,235,0.82)' }]}
+                >
+                  <Text style={styles.statusTagText}>@{m.username} ✕</Text>
+                </TouchableOpacity>
+              ))}
             </View>
 
             {/* Floating Music Badge (Tap to re-cut Start/End) */}
@@ -922,7 +1204,7 @@ export default function CameraScreen({ navigation }) {
 
                 <TouchableOpacity
                   style={styles.igCloseFriendsBtn}
-                  onPress={() => setCloseFriendsModal(true)}
+                  onPress={() => setFriendPickerMode('closeFriends')}
                   disabled={posting}
                 >
                   <Ionicons name="star" size={16} color="#fff" />
@@ -942,63 +1224,7 @@ export default function CameraScreen({ navigation }) {
 
           {renderTextEditorModal()}
 
-          {/* Close Friends Picker Modal */}
-          <Modal visible={closeFriendsModal} transparent animationType="slide">
-            <View style={styles.sheetBackdrop}>
-              <View style={[styles.sheetCard, { backgroundColor: theme.surface }]}>
-                <Text style={[styles.sheetTitle, { color: theme.ink }]}>Choose Close Friends</Text>
-                <ScrollView style={{ maxHeight: 260, marginBottom: 12 }}>
-                  {friends.length === 0 ? (
-                    <Text style={{ color: theme.textMuted, fontSize: 13 }}>
-                      No friends added yet. Add friends first!
-                    </Text>
-                  ) : (
-                    friends.map((f) => {
-                      const checked = selectedFriends.includes(f.id);
-                      return (
-                        <TouchableOpacity
-                          key={f.id}
-                          style={[
-                            styles.friendPickRow,
-                            {
-                              backgroundColor: checked ? '#DCFCE7' : theme.surfaceMuted,
-                              borderColor: checked ? '#16A34A' : theme.border,
-                            },
-                          ]}
-                          onPress={() => toggleCloseFriend(f.id)}
-                        >
-                          <Avatar name={f.name} avatarUrl={f.avatar_url} color={f.avatar_color} size={36} />
-                          <View style={{ flex: 1 }}>
-                            <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 14 }}>{f.name}</Text>
-                            <Text style={{ color: theme.textMuted, fontSize: 11 }}>@{f.username}</Text>
-                          </View>
-                          <Ionicons
-                            name={checked ? 'checkmark-circle' : 'ellipse-outline'}
-                            size={22}
-                            color={checked ? '#16A34A' : theme.placeholder}
-                          />
-                        </TouchableOpacity>
-                      );
-                    })
-                  )}
-                </ScrollView>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <TouchableOpacity onPress={() => setCloseFriendsModal(false)} style={{ padding: 10 }}>
-                    <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={{ backgroundColor: '#16A34A', paddingHorizontal: 20, paddingVertical: 12, borderRadius: 11 }}
-                    onPress={() => submitStory(true)}
-                    disabled={posting}
-                  >
-                    <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>
-                      {posting ? 'Posting...' : `Share (${selectedFriends.length})`}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            </View>
-          </Modal>
+          {renderFriendPickerModal()}
         </View>
       );
     }
@@ -1058,6 +1284,7 @@ export default function CameraScreen({ navigation }) {
                                 { translateX: ov.x * 0.85 },
                                 { translateY: ov.y * 0.55 },
                                 { scale: Math.min(1.6, ov.scale || 1) },
+                                { rotate: `${ov.rotation || 0}deg` },
                               ],
                             },
                           ]}
@@ -1193,6 +1420,38 @@ export default function CameraScreen({ navigation }) {
           </TouchableOpacity>
 
           <TouchableOpacity
+            style={[styles.songBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
+            onPress={() => setFriendPickerMode('collab')}
+          >
+            <Ionicons name="people-outline" size={18} color={theme.accent} />
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: collaborator ? theme.ink : theme.textMuted, fontSize: 14, fontWeight: collaborator ? '700' : '500' }}>
+                {collaborator ? `Collaborating with @${collaborator.username}` : 'Invite Collaborator (Co-Post with Friend)...'}
+              </Text>
+            </View>
+            {collaborator ? (
+              <TouchableOpacity onPress={() => setCollaborator(null)}>
+                <Ionicons name="close-circle" size={18} color={theme.textMuted} />
+              </TouchableOpacity>
+            ) : (
+              <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
+            )}
+          </TouchableOpacity>
+
+          <View
+            style={[
+              styles.songBtn,
+              { backgroundColor: theme.surface, borderColor: theme.border, justifyContent: 'space-between' },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Ionicons name="chatbubble-ellipses-outline" size={18} color={commentsDisabled ? '#DC2626' : theme.accent} />
+              <Text style={{ color: theme.ink, fontSize: 14, fontWeight: '600' }}>Turn Off Comments</Text>
+            </View>
+            <Switch value={commentsDisabled} onValueChange={setCommentsDisabled} />
+          </View>
+
+          <TouchableOpacity
             style={[styles.primaryFullBtn, { backgroundColor: theme.primary }]}
             onPress={submitToPost}
             disabled={posting}
@@ -1211,6 +1470,7 @@ export default function CameraScreen({ navigation }) {
         />
 
         {renderTextEditorModal()}
+        {renderFriendPickerModal()}
       </SafeAreaView>
     );
   }
@@ -1571,10 +1831,22 @@ const styles = StyleSheet.create({
   songBtn: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, borderWidth: 1, marginBottom: 14 },
   primaryFullBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 15, borderRadius: 12 },
 
-  textEditorBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.88)' },
+  textEditorBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.48)' },
   textEditorTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  textStyleChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.4)' },
-  textDoneBtn: { backgroundColor: '#fff', paddingHorizontal: 14, paddingVertical: 7, borderRadius: 16 },
+  textStyleChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.4)', backgroundColor: 'rgba(0,0,0,0.35)' },
+  textTickBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+  statusTagPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(0,0,0,0.62)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+  },
+  statusTagText: { color: '#fff', fontSize: 11, fontWeight: '700' },
   textEditorCenter: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   textEditorInput: { fontSize: 28, textAlign: 'center', minWidth: 220, maxWidth: '90%' },
   colorSwatchesRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },

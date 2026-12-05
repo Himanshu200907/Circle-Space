@@ -9,6 +9,10 @@ import {
   RefreshControl,
   Alert,
   Dimensions,
+  Modal,
+  TextInput,
+  KeyboardAvoidingView,
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
@@ -47,12 +51,19 @@ export default function HomeScreen({ navigation }) {
   const { user, token, pendingRequests } = useAuth();
   const { theme } = useTheme();
   const [storyUsers, setStoryUsers] = useState([]);
+  const [mentionedStories, setMentionedStories] = useState([]);
   const [posts, setPosts] = useState([]);
+  const [pendingCollabs, setPendingCollabs] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
 
   const [activeStoryUser, setActiveStoryUser] = useState(null);
   const [inspectUserId, setInspectUserId] = useState(null);
   const [playingPostId, setPlayingPostId] = useState(null);
+  const [commentPost, setCommentPost] = useState(null);
+  const [postComments, setPostComments] = useState([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentDraft, setCommentDraft] = useState('');
+  const [postingComment, setPostingComment] = useState(false);
   const playerRef = useRef(null);
 
   const loadFeed = useCallback(async () => {
@@ -62,7 +73,9 @@ export default function HomeScreen({ navigation }) {
         apiFetch('/api/posts/feed', { token }),
       ]);
       setStoryUsers(stData.storyUsers || []);
+      setMentionedStories(stData.mentionedStories || []);
       setPosts(feedData.posts || []);
+      setPendingCollabs(feedData.pendingCollabs || []);
     } catch (err) {
       console.log('Load home feed error:', err.message);
     }
@@ -183,6 +196,76 @@ export default function HomeScreen({ navigation }) {
     }
   }
 
+  async function respondCollab(postId, action) {
+    try {
+      await apiFetch(`/api/posts/${postId}/collab-respond`, {
+        method: 'POST',
+        token,
+        body: { action },
+      });
+      loadFeed();
+    } catch (err) {
+      Alert.alert('Collab Error', err.message);
+    }
+  }
+
+  async function openPostComments(post) {
+    setCommentPost(post);
+    setCommentDraft('');
+    setCommentsLoading(true);
+    try {
+      const data = await apiFetch(`/api/posts/${post.id}/comments`, { token });
+      setPostComments(data.comments || []);
+    } catch (err) {
+      Alert.alert('Comments Error', err.message);
+    } finally {
+      setCommentsLoading(false);
+    }
+  }
+
+  async function submitPostComment() {
+    const clean = commentDraft.trim();
+    if (!clean || !commentPost) return;
+    try {
+      setPostingComment(true);
+      const data = await apiFetch(`/api/posts/${commentPost.id}/comments`, {
+        method: 'POST',
+        token,
+        body: { text: clean },
+      });
+      if (data?.comment) {
+        setPostComments((prev) => [...prev, data.comment]);
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === commentPost.id ? { ...p, comments_count: (p.comments_count || 0) + 1 } : p
+          )
+        );
+      }
+      setCommentDraft('');
+    } catch (err) {
+      Alert.alert('Comment Error', err.message);
+    } finally {
+      setPostingComment(false);
+    }
+  }
+
+  async function togglePostCommentsDisabled(postId) {
+    try {
+      const data = await apiFetch(`/api/posts/${postId}/comments-toggle`, {
+        method: 'PATCH',
+        token,
+      });
+      setPosts((prev) =>
+        prev.map((p) => (p.id === postId ? { ...p, comments_disabled: data.comments_disabled } : p))
+      );
+      if (commentPost?.id === postId) {
+        setCommentPost((prev) => (prev ? { ...prev, comments_disabled: data.comments_disabled } : null));
+      }
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
   function confirmDeletePost(postId) {
     Alert.alert('Delete Post', 'Are you sure you want to delete this post?', [
       { text: 'Cancel', style: 'cancel' },
@@ -255,6 +338,55 @@ export default function HomeScreen({ navigation }) {
           <Text style={{ color: theme.accentText, fontWeight: '800', fontSize: 12 }}>View</Text>
         </TouchableOpacity>
       )}
+
+      {mentionedStories.map((ms) => (
+        <TouchableOpacity
+          key={`mention_${ms.id}`}
+          style={[styles.notifBar, { backgroundColor: theme.surface, borderColor: '#2563EB' }]}
+          onPress={() =>
+            navigation.navigate('Camera', {
+              repostStory: {
+                id: ms.id,
+                image_url: ms.image_url,
+                media_type: ms.media_type || 'image',
+                ownerId: ms.user_id,
+                ownerUsername: ms.username,
+                ownerName: ms.name,
+              },
+            })
+          }
+        >
+          <Ionicons name="at" size={17} color="#2563EB" />
+          <Text style={[styles.notifText, { color: theme.ink }]} numberOfLines={1}>
+            @{ms.username} mentioned you in their story
+          </Text>
+          <Text style={{ color: '#2563EB', fontWeight: '800', fontSize: 12 }}>Add to Story</Text>
+        </TouchableOpacity>
+      ))}
+
+      {pendingCollabs.map((pc) => (
+        <View
+          key={`collab_${pc.id}`}
+          style={[styles.notifBar, { backgroundColor: theme.surface, borderColor: theme.accent }]}
+        >
+          <Ionicons name="people" size={17} color={theme.accent} />
+          <Text style={[styles.notifText, { color: theme.ink }]} numberOfLines={1}>
+            @{pc.creator_username} invited you to collaborate on a post
+          </Text>
+          <TouchableOpacity
+            onPress={() => respondCollab(pc.id, 'accept')}
+            style={{ backgroundColor: '#16A34A', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 }}
+          >
+            <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>Accept</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => respondCollab(pc.id, 'decline')}
+            style={{ backgroundColor: theme.surfaceMuted, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8 }}
+          >
+            <Text style={{ color: theme.textMuted, fontSize: 11, fontWeight: '700' }}>No</Text>
+          </TouchableOpacity>
+        </View>
+      ))}
     </View>
   );
 
@@ -303,24 +435,66 @@ export default function HomeScreen({ navigation }) {
                 style={styles.creatorRow}
                 onPress={() => item.user_id !== user?.id && setInspectUserId(item.user_id)}
               >
-                <Avatar
-                  name={item.creator_name}
-                  avatarUrl={item.creator_avatar}
-                  color={item.creator_color}
-                  size={38}
-                />
+                {item.collab_user_id ? (
+                  <View style={styles.dualAvatarWrap}>
+                    <Avatar
+                      name={item.creator_name}
+                      avatarUrl={item.creator_avatar}
+                      color={item.creator_color}
+                      size={32}
+                    />
+                    <View style={styles.dualAvatarSecond}>
+                      <Avatar
+                        name={item.collab_name}
+                        avatarUrl={item.collab_avatar}
+                        color={item.collab_color}
+                        size={32}
+                      />
+                    </View>
+                  </View>
+                ) : (
+                  <Avatar
+                    name={item.creator_name}
+                    avatarUrl={item.creator_avatar}
+                    color={item.creator_color}
+                    size={38}
+                  />
+                )}
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.creatorName, { color: theme.ink }]}>{item.creator_name}</Text>
-                  <Text style={{ color: theme.textMuted, fontSize: 11 }}>@{item.creator_username}</Text>
+                  <Text style={[styles.creatorName, { color: theme.ink }]} numberOfLines={1}>
+                    {item.collab_user_id
+                      ? `${item.creator_name} & ${item.collab_name}`
+                      : item.creator_name}
+                  </Text>
+                  <Text style={{ color: theme.textMuted, fontSize: 11 }} numberOfLines={1}>
+                    {item.collab_user_id
+                      ? `@${item.creator_username} & @${item.collab_username}`
+                      : `@${item.creator_username}`}
+                  </Text>
                 </View>
-                {item.user_id === user?.id ? (
-                  <TouchableOpacity
-                    onPress={() => confirmDeletePost(item.id)}
-                    hitSlop={8}
-                    style={{ padding: 6 }}
-                  >
-                    <Ionicons name="trash-outline" size={18} color={theme.danger} />
-                  </TouchableOpacity>
+                {item.user_id === user?.id || item.collab_user_id === user?.id ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <TouchableOpacity
+                      onPress={() => togglePostCommentsDisabled(item.id)}
+                      hitSlop={8}
+                      style={{ padding: 6 }}
+                    >
+                      <Ionicons
+                        name={item.comments_disabled ? 'chatbubble-ellipses-outline' : 'chatbubble-ellipses'}
+                        size={17}
+                        color={item.comments_disabled ? '#DC2626' : theme.textMuted}
+                      />
+                    </TouchableOpacity>
+                    {item.user_id === user?.id && (
+                      <TouchableOpacity
+                        onPress={() => confirmDeletePost(item.id)}
+                        hitSlop={8}
+                        style={{ padding: 6 }}
+                      >
+                        <Ionicons name="trash-outline" size={18} color={theme.danger} />
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 ) : (
                   <View style={[styles.creatorBtn, { backgroundColor: theme.surfaceMuted }]}>
                     <Text style={{ color: theme.inkSoft, fontSize: 11, fontWeight: '700' }}>View</Text>
@@ -403,6 +577,18 @@ export default function HomeScreen({ navigation }) {
                     {item.likes_count || 0}
                   </Text>
                 </TouchableOpacity>
+
+                <TouchableOpacity style={styles.likeBtn} onPress={() => openPostComments(item)}>
+                  <Ionicons
+                    name={item.comments_disabled ? 'ban-outline' : 'chatbubble-outline'}
+                    size={20}
+                    color={item.comments_disabled ? theme.textMuted : theme.ink}
+                  />
+                  <Text style={{ color: item.comments_disabled ? theme.textMuted : theme.ink, fontSize: 13, fontWeight: '700' }}>
+                    {item.comments_disabled ? 'Off' : item.comments_count || 0}
+                  </Text>
+                </TouchableOpacity>
+
                 {item.user_id !== user?.id && (
                   <TouchableOpacity style={styles.likeBtn} onPress={() => setInspectUserId(item.user_id)}>
                     <Ionicons name="person-add-outline" size={19} color={theme.textMuted} />
@@ -437,6 +623,73 @@ export default function HomeScreen({ navigation }) {
           onChanged={loadFeed}
           onMessagePress={(friend) => navigation.navigate('DirectChat', { friend })}
         />
+
+        {/* Feed Post Comments Sheet */}
+        <Modal
+          visible={Boolean(commentPost)}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setCommentPost(null)}
+        >
+          <KeyboardAvoidingView style={styles.sheetBackdrop} behavior="padding">
+            <View style={[styles.sheetCard, { backgroundColor: theme.surface }]}>
+              <View style={styles.sheetHeader}>
+                <Text style={{ color: theme.ink, fontSize: 16, fontWeight: '800' }}>Comments</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                  {(commentPost?.user_id === user?.id || commentPost?.collab_user_id === user?.id) && (
+                    <TouchableOpacity onPress={() => togglePostCommentsDisabled(commentPost.id)}>
+                      <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>
+                        {commentPost?.comments_disabled ? 'Turn On' : 'Turn Off'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity onPress={() => setCommentPost(null)}>
+                    <Ionicons name="close" size={22} color={theme.ink} />
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {commentsLoading ? (
+                <ActivityIndicator size="small" color={theme.accent} style={{ marginVertical: 20 }} />
+              ) : postComments.length === 0 ? (
+                <Text style={{ color: theme.textMuted, textAlign: 'center', marginVertical: 20 }}>
+                  No comments yet.
+                </Text>
+              ) : (
+                <ScrollView style={{ maxHeight: 260 }}>
+                  {postComments.map((c) => (
+                    <View key={c.id} style={styles.commentRow}>
+                      <Avatar name={c.name} avatarUrl={c.avatar_url} color={c.avatar_color} size={32} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>@{c.username}</Text>
+                        <Text style={{ color: theme.inkSoft, fontSize: 13 }}>{c.text}</Text>
+                      </View>
+                    </View>
+                  ))}
+                </ScrollView>
+              )}
+
+              {commentPost?.comments_disabled ? (
+                <Text style={{ color: theme.textMuted, textAlign: 'center', paddingVertical: 12, fontSize: 12, fontWeight: '700' }}>
+                  Comments are turned off for this post.
+                </Text>
+              ) : (
+                <View style={[styles.commentInputRow, { borderColor: theme.border, backgroundColor: theme.surfaceMuted }]}>
+                  <TextInput
+                    style={{ flex: 1, color: theme.ink, fontSize: 14, paddingVertical: 8 }}
+                    placeholder="Write a comment..."
+                    placeholderTextColor={theme.placeholder}
+                    value={commentDraft}
+                    onChangeText={setCommentDraft}
+                  />
+                  <TouchableOpacity onPress={submitPostComment} disabled={postingComment || !commentDraft.trim()}>
+                    <Ionicons name="send" size={18} color={commentDraft.trim() ? theme.accent : theme.placeholder} />
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+          </KeyboardAvoidingView>
+        </Modal>
       </SafeAreaView>
     </ScreenBackground>
   );
@@ -455,6 +708,13 @@ const styles = StyleSheet.create({
   notifText: { flex: 1, fontSize: 12, fontWeight: '600' },
   feedCard: { marginHorizontal: 12, marginTop: 12, borderRadius: 16, borderWidth: 1, overflow: 'hidden' },
   creatorRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 },
+  dualAvatarWrap: { flexDirection: 'row', alignItems: 'center', width: 50 },
+  dualAvatarSecond: { marginLeft: -12, borderWidth: 2, borderColor: '#fff', borderRadius: 18 },
+  sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
+  sheetCard: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 16, paddingBottom: 26 },
+  sheetHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+  commentRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, paddingVertical: 8 },
+  commentInputRow: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 20, borderWidth: 1, paddingHorizontal: 14, marginTop: 10 },
   creatorName: { fontSize: 14, fontWeight: '700' },
   creatorBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
   feedPhoto: { width: '100%', height: 320 },

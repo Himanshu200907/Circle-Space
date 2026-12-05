@@ -251,26 +251,32 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
     const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images', 'videos'],
+      allowsMultipleSelection: true,
+      selectionLimit: 10,
       quality: 1,
       videoMaxDuration: 60,
     });
-    const asset = res.assets?.[0];
-    if (!res.canceled && asset) {
+    if (!res.canceled && res.assets?.length) {
       try {
-        const isVid = asset.type === 'video' || asset.mimeType?.startsWith('video/');
-        const form = new FormData();
-        form.append('type', isVid ? 'video' : 'photo');
-        form.append('file', {
-          uri: toFileUri(asset.uri),
-          name: asset.fileName || (isVid ? `chat_video_${Date.now()}.mp4` : `chat_photo_${Date.now()}.jpg`),
-          type: asset.mimeType || (isVid ? 'video/mp4' : 'image/jpeg'),
-        });
-        await apiFetch(`/api/groups/${groupId}/file`, {
-          method: 'POST',
-          token,
-          body: form,
-          isFormData: true,
-        });
+        for (let i = 0; i < res.assets.length; i++) {
+          const asset = res.assets[i];
+          const isVid = asset.type === 'video' || asset.mimeType?.startsWith('video/');
+          const form = new FormData();
+          form.append('type', isVid ? 'video' : 'photo');
+          form.append('file', {
+            uri: toFileUri(asset.uri),
+            name:
+              asset.fileName ||
+              (isVid ? `chat_video_${Date.now()}_${i}.mp4` : `chat_photo_${Date.now()}_${i}.jpg`),
+            type: asset.mimeType || (isVid ? 'video/mp4' : 'image/jpeg'),
+          });
+          await apiFetch(`/api/groups/${groupId}/file`, {
+            method: 'POST',
+            token,
+            body: form,
+            isFormData: true,
+          });
+        }
       } catch (err) {
         Alert.alert('Gallery Send Error', err.message);
       }
