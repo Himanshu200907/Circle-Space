@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { PanResponder, View } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
 
 export default function SwipeTabWrapper({
   children,
@@ -9,6 +10,9 @@ export default function SwipeTabWrapper({
   enabled = true,
   style,
 }) {
+  const hookNavigation = useNavigation();
+  const nav = navigation || hookNavigation;
+
   const panResponder = useMemo(
     () =>
       PanResponder.create({
@@ -22,13 +26,13 @@ export default function SwipeTabWrapper({
         onPanResponderRelease: (_evt, gs) => {
           if (!enabled) return;
           if (gs.dx < -65 && nextTab) {
-            navigation?.navigate?.(nextTab);
+            nav?.navigate?.(nextTab);
           } else if (gs.dx > 65 && prevTab) {
-            navigation?.navigate?.(prevTab);
+            nav?.navigate?.(prevTab);
           }
         },
       }),
-    [enabled, prevTab, nextTab, navigation]
+    [enabled, prevTab, nextTab, nav]
   );
 
   return (

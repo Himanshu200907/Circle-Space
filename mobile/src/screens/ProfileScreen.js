@@ -48,7 +48,7 @@ function formatJoined(dateStr) {
   return d.toLocaleDateString([], { month: 'long', year: 'numeric' });
 }
 
-export default function ProfileScreen() {
+export default function ProfileScreen({ navigation }) {
   const {
     user,
     token,
