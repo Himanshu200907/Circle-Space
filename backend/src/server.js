@@ -1,5 +1,6 @@
 import express from 'express';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -53,8 +54,47 @@ app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
 
+const downloadsDir = path.join(__dirname, '..', 'downloads');
+fs.mkdirSync(downloadsDir, { recursive: true });
+app.use('/downloads', express.static(downloadsDir));
+
+function getLanIp() {
+  const nets = os.networkInterfaces();
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name] || []) {
+      if (net.family === 'IPv4' && !net.internal) return net.address;
+    }
+  }
+  return 'localhost';
+}
+
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', app: 'CircleSpace API', time: new Date().toISOString() });
+});
+
+app.get('/api/app-download/info', (req, res) => {
+  const files = fs.existsSync(downloadsDir) ? fs.readdirSync(downloadsDir) : [];
+  const apkFile = files.find((f) => f.toLowerCase().endsWith('.apk')) || null;
+  let apkSizeMb = null;
+  if (apkFile) {
+    try {
+      const stat = fs.statSync(path.join(downloadsDir, apkFile));
+      apkSizeMb = Number((stat.size / (1024 * 1024)).toFixed(1));
+    } catch {}
+  }
+  const lanIp = getLanIp();
+  const hostHeader = req.get('host') || `${lanIp}:${PORT}`;
+  const cleanHost = hostHeader.split(':')[0] || lanIp;
+  res.json({
+    appName: 'CircleSpace',
+    version: '1.0.0',
+    apkAvailable: Boolean(apkFile),
+    apkFilename: apkFile,
+    apkUrl: apkFile ? `/downloads/${encodeURIComponent(apkFile)}` : null,
+    apkSizeMb,
+    expoUrl: `exp://${cleanHost === 'localhost' || cleanHost === '127.0.0.1' ? lanIp : cleanHost}:8081`,
+    lanIp,
+  });
 });
 
 app.use('/api/auth', authRoutes);
@@ -66,6 +106,15 @@ app.use('/api/groups', planRoutes);
 app.use('/api/groups', pollRoutes);
 app.use('/api/posts', postRoutes);
 app.use('/api/dm', dmRoutes);
+
+// Optionally serve built web app from ../web/dist so a single backend URL can host both API & Web App
+const webDistDir = path.join(__dirname, '..', '..', 'web', 'dist');
+if (fs.existsSync(webDistDir)) {
+  app.use(express.static(webDistDir));
+  app.get(/^\/(?!api|uploads|downloads|socket\.io).*/, (_req, res) => {
+    res.sendFile(path.join(webDistDir, 'index.html'));
+  });
+}
 
 // Global JSON error handler (catches Multer and unexpected errors cleanly)
 app.use((err, _req, res, _next) => {
