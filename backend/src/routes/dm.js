@@ -95,7 +95,18 @@ function emitDmMessage(req, userId, targetId, message) {
       chatName: message?.sender_name || 'Friend',
       senderId: userId,
       senderName: message?.sender_name || 'Friend',
-      body: message?.type === 'photo' ? 'Sent a photo' : message?.type === 'video' ? 'Sent a video' : message?.type === 'voice' ? 'Sent a voice message' : message?.content || 'New message',
+      body:
+        message?.media_kind === 'gif' || message?.type === 'gif'
+          ? 'Sent a GIF'
+          : message?.media_kind === 'sticker' || message?.type === 'sticker'
+          ? 'Sent a sticker'
+          : message?.type === 'photo'
+          ? 'Sent a photo'
+          : message?.type === 'video'
+          ? 'Sent a video'
+          : message?.type === 'voice'
+          ? 'Sent a voice message'
+          : message?.content || 'New message',
       messageId: message?.id,
     });
   }
@@ -212,7 +223,9 @@ router.get('/conversations', authenticateToken, (req, res) => {
       .get(userId, peer.id, peer.id, userId);
 
     let lastMessage = lastMsg?.content || null;
-    if (lastMsg?.type === 'voice') lastMessage = 'Voice message';
+    if (lastMsg?.type === 'gif') lastMessage = 'GIF';
+    else if (lastMsg?.type === 'sticker') lastMessage = 'Sticker';
+    else if (lastMsg?.type === 'voice') lastMessage = 'Voice message';
     else if (lastMsg?.type === 'photo') lastMessage = 'Photo';
     else if (lastMsg?.type === 'video') lastMessage = 'Video';
     else if (lastMsg?.type === 'story_share') lastMessage = 'Forwarded story';
@@ -451,6 +464,53 @@ router.delete('/:friendId/chat-bg', authenticateToken, (req, res) => {
   const io = req.app.get('io');
   if (io) io.to(getDmRoomId(userId, targetId)).emit('dm_background_updated', { chatBgUrl: '' });
   res.json({ chatBgUrl: '' });
+});
+
+// Send a GIF or Sticker in direct chat
+router.post('/:friendId/media-item', authenticateToken, (req, res) => {
+  const userId = req.user.id;
+  const targetId = Number(req.params.friendId);
+  if (!Number.isSafeInteger(targetId) || targetId <= 0 || targetId === userId) {
+    return res.status(400).json({ error: 'A valid conversation partner is required' });
+  }
+  if (!db.prepare('SELECT id FROM users WHERE id = ?').get(targetId)) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+
+  const { isFriend, sentCount, canSend } = getDmSendState(userId, targetId);
+  if (!canSend) {
+    return res.status(403).json({
+      error: 'You can only send 1 intro message until they accept your friend request.',
+    });
+  }
+
+  const kind = req.body?.kind === 'gif' ? 'gif' : req.body?.kind === 'sticker' ? 'sticker' : '';
+  if (!kind) {
+    return res.status(400).json({ error: 'Valid kind (gif or sticker) is required' });
+  }
+
+  const url = String(req.body?.url || '').trim().slice(0, 500);
+  const title = String(req.body?.title || (kind === 'gif' ? 'GIF' : 'Sticker')).trim().slice(0, 80);
+  const stickerJson = req.body?.sticker ? JSON.stringify(req.body.sticker).slice(0, 2000) : '';
+
+  if (kind === 'gif' && !url) {
+    return res.status(400).json({ error: 'GIF url is required' });
+  }
+  if (kind === 'sticker' && !url && !stickerJson) {
+    return res.status(400).json({ error: 'Sticker payload is required' });
+  }
+
+  const result = db
+    .prepare(
+      `INSERT INTO direct_messages
+       (sender_id, receiver_id, content, type, file_url, file_name, media_kind, sticker_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(userId, targetId, title, kind, url, title, kind, stickerJson);
+
+  const message = getSavedDmMessage(result.lastInsertRowid);
+  emitDmMessage(req, userId, targetId, message);
+  res.status(201).json({ message, isFriend, canSend: isFriend, sentCount: sentCount + 1 });
 });
 
 // Send a direct message (1-time intro allowed before friendship, unlimited after!)

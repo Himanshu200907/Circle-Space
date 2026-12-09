@@ -52,7 +52,16 @@ function emitGroupChatNotification(req, groupId, savedMsg) {
       chatName: grp?.name || 'Group Chat',
       senderId: savedMsg.sender_id,
       senderName: savedMsg.sender_name || 'Member',
-      body: savedMsg.type === 'voice' ? 'Sent a voice message' : savedMsg.file_url ? 'Sent an attachment' : savedMsg.content || 'New message',
+      body:
+        savedMsg.media_kind === 'gif'
+          ? 'Sent a GIF'
+          : savedMsg.media_kind === 'sticker'
+          ? 'Sent a sticker'
+          : savedMsg.type === 'voice'
+          ? 'Sent a voice message'
+          : savedMsg.file_url
+          ? 'Sent an attachment'
+          : savedMsg.content || 'New message',
       messageId: savedMsg.id,
     });
   }
@@ -108,7 +117,7 @@ router.get('/:groupId/messages', authenticateToken, (req, res) => {
   res.json({ messages });
 });
 
-// Live voice burst for "Dive into Old Memories" game (free for all group members during game)
+// Save recorded voice note inside "Dive into Old Memories" game chat (playable on tap, not auto-played)
 router.post('/:groupId/memory-voice', authenticateToken, uploadVoice.single('audio'), (req, res) => {
   const groupId = Number(req.params.groupId);
   if (!ensureGroupMember(groupId, req.user.id)) {
@@ -120,17 +129,76 @@ router.post('/:groupId/memory-voice', authenticateToken, uploadVoice.single('aud
   const voiceUrl = `/uploads/voice/${req.file.filename}`;
   const durationSec = Math.max(1, Number(req.body?.durationSec || 1));
 
+  const voiceMsg = {
+    id: `mv_${Date.now()}_${req.user.id}`,
+    type: 'voice',
+    senderId: req.user.id,
+    senderName: req.user.name,
+    senderUsername: req.user.username,
+    senderColor: req.user.avatar_color,
+    audioUrl: voiceUrl,
+    durationSec,
+    text: `Voice note (${durationSec}s)`,
+    createdAt: new Date().toISOString(),
+  };
+
+  const gamesMap = req.app.get('activeMemoryGames');
+  const game = gamesMap?.get(groupId);
+  if (game) {
+    game.chatMessages.push(voiceMsg);
+    if (game.chatMessages.length > 80) game.chatMessages.shift();
+  }
+
   const io = req.app.get('io');
   if (io) {
-    io.to(`memory_game_${groupId}`).emit('memory_game_voice_clip', {
-      id: `mv_${Date.now()}_${req.user.id}`,
-      senderId: req.user.id,
-      senderName: req.user.name,
-      audioUrl: voiceUrl,
-      durationSec,
-    });
+    io.to(`memory_game_${groupId}`).emit('memory_game_chat_msg', voiceMsg);
   }
-  res.status(201).json({ audioUrl: voiceUrl, durationSec });
+  res.status(201).json({ message: voiceMsg, audioUrl: voiceUrl, durationSec });
+});
+
+// Send a GIF or Sticker in group chat
+router.post('/:groupId/media-item', authenticateToken, (req, res) => {
+  const groupId = Number(req.params.groupId);
+  if (!ensureGroupMember(groupId, req.user.id)) {
+    return res.status(403).json({ error: 'Not a member of this group' });
+  }
+
+  const kind = req.body?.kind === 'gif' ? 'gif' : req.body?.kind === 'sticker' ? 'sticker' : '';
+  if (!kind) {
+    return res.status(400).json({ error: 'Valid kind (gif or sticker) is required' });
+  }
+
+  const url = String(req.body?.url || '').trim().slice(0, 500);
+  const title = String(req.body?.title || (kind === 'gif' ? 'GIF' : 'Sticker')).trim().slice(0, 80);
+  const stickerJson = req.body?.sticker ? JSON.stringify(req.body.sticker).slice(0, 2000) : '';
+
+  if (kind === 'gif' && !url) {
+    return res.status(400).json({ error: 'GIF url is required' });
+  }
+  if (kind === 'sticker' && !url && !stickerJson) {
+    return res.status(400).json({ error: 'Sticker payload is required' });
+  }
+
+  const result = db
+    .prepare(
+      `INSERT INTO messages (group_id, sender_id, type, content, file_url, file_name, media_kind, sticker_json)
+       VALUES (?, ?, 'text', ?, ?, ?, ?, ?)`
+    )
+    .run(groupId, req.user.id, title, url, title, kind, stickerJson);
+
+  const savedMsg = db
+    .prepare(
+      `SELECT m.*, u.name AS sender_name, u.username AS sender_username,
+              u.avatar_color AS sender_color, u.avatar_url AS sender_avatar,
+              u.subscription_tier AS sender_tier
+       FROM messages m
+       JOIN users u ON u.id = m.sender_id
+       WHERE m.id = ?`
+    )
+    .get(result.lastInsertRowid);
+
+  emitGroupChatNotification(req, groupId, savedMsg);
+  res.status(201).json({ message: savedMsg });
 });
 
 // Send a voice message (CircleSpace Pro feature)

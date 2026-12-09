@@ -92,7 +92,7 @@ export function getAllGroupMemories(groupId, viewerId) {
               u.avatar_color AS uploader_color, u.avatar_url AS uploader_avatar
        FROM messages m
        JOIN users u ON u.id = m.sender_id
-       WHERE m.group_id = ? AND m.file_url != '' AND m.shared_story_id IS NULL
+       WHERE m.group_id = ? AND m.file_url != '' AND m.shared_story_id IS NULL AND (m.media_kind IS NULL OR m.media_kind = '')
        ORDER BY m.id DESC`
     )
     .all(groupId)

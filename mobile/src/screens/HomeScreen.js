@@ -30,6 +30,8 @@ import StoryViewerModal from '../components/StoryViewerModal';
 import UserProfileModal from '../components/UserProfileModal';
 import { PostTextOverlays } from '../components/StoryOverlayRenderer';
 import SwipeTabWrapper from '../components/SwipeTabWrapper';
+import StickerGifModal from '../components/StickerGifModal';
+import StickerBubble from '../components/StickerBubble';
 
 function FeedVideoCard({ uri, style }) {
   const player = useVideoPlayer(uri, (p) => {
@@ -65,6 +67,7 @@ export default function HomeScreen({ navigation }) {
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentDraft, setCommentDraft] = useState('');
   const [postingComment, setPostingComment] = useState(false);
+  const [commentGifOpen, setCommentGifOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifLoading, setNotifLoading] = useState(false);
   const [notifData, setNotifData] = useState({
@@ -266,15 +269,16 @@ export default function HomeScreen({ navigation }) {
     }
   }
 
-  async function submitPostComment() {
-    const clean = commentDraft.trim();
-    if (!clean || !commentPost) return;
+  async function submitPostComment(gifUrl = '') {
+    const clean = gifUrl ? '' : commentDraft.trim();
+    const cleanGif = typeof gifUrl === 'string' ? gifUrl.trim() : '';
+    if ((!clean && !cleanGif) || !commentPost) return;
     try {
       setPostingComment(true);
       const data = await apiFetch(`/api/posts/${commentPost.id}/comments`, {
         method: 'POST',
         token,
-        body: { text: clean },
+        body: { text: clean, gifUrl: cleanGif },
       });
       if (data?.comment) {
         setPostComments((prev) => [...prev, data.comment]);
@@ -284,7 +288,7 @@ export default function HomeScreen({ navigation }) {
           )
         );
       }
-      setCommentDraft('');
+      if (!cleanGif) setCommentDraft('');
     } catch (err) {
       Alert.alert('Comment Error', err.message);
     } finally {
@@ -711,9 +715,10 @@ export default function HomeScreen({ navigation }) {
                   {postComments.map((c) => (
                     <View key={c.id} style={styles.commentRow}>
                       <Avatar name={c.name} avatarUrl={c.avatar_url} color={c.avatar_color} size={32} />
-                      <View style={{ flex: 1 }}>
+                      <View style={{ flex: 1, gap: 4 }}>
                         <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>@{c.username}</Text>
-                        <Text style={{ color: theme.inkSoft, fontSize: 13 }}>{c.text}</Text>
+                        {!!c.text && <Text style={{ color: theme.inkSoft, fontSize: 13 }}>{c.text}</Text>}
+                        {!!c.gif_url && <StickerBubble gifUrl={c.gif_url} size={130} />}
                       </View>
                     </View>
                   ))}
@@ -726,6 +731,20 @@ export default function HomeScreen({ navigation }) {
                 </Text>
               ) : (
                 <View style={[styles.commentInputRow, { borderColor: theme.border, backgroundColor: theme.surfaceMuted }]}>
+                  <TouchableOpacity
+                    onPress={() => setCommentGifOpen(true)}
+                    disabled={postingComment}
+                    style={{
+                      backgroundColor: theme.accent + '22',
+                      borderWidth: 1,
+                      borderColor: theme.accent,
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                      borderRadius: 8,
+                    }}
+                  >
+                    <Text style={{ color: theme.accent, fontSize: 11, fontWeight: '900' }}>GIF</Text>
+                  </TouchableOpacity>
                   <TextInput
                     style={{ flex: 1, color: theme.ink, fontSize: 14, paddingVertical: 8 }}
                     placeholder="Write a comment... (@username to tag)"
@@ -733,7 +752,7 @@ export default function HomeScreen({ navigation }) {
                     value={commentDraft}
                     onChangeText={setCommentDraft}
                   />
-                  <TouchableOpacity onPress={submitPostComment} disabled={postingComment || !commentDraft.trim()}>
+                  <TouchableOpacity onPress={() => submitPostComment('')} disabled={postingComment || !commentDraft.trim()}>
                     <Ionicons name="send" size={18} color={commentDraft.trim() ? theme.accent : theme.placeholder} />
                   </TouchableOpacity>
                 </View>
@@ -741,6 +760,15 @@ export default function HomeScreen({ navigation }) {
             </View>
           </KeyboardAvoidingView>
         </Modal>
+
+        {/* Post Comments GIF-Only Picker */}
+        <StickerGifModal
+          gifOnly
+          visible={commentGifOpen}
+          onClose={() => setCommentGifOpen(false)}
+          onSelectGif={(gif) => submitPostComment(gif.url)}
+          token={token}
+        />
 
         {/* Home Notifications Bell Modal (Follow Requests, Mentions, Comment @Tags, Collabs) */}
         <Modal

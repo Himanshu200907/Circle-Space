@@ -286,6 +286,19 @@ db.exec(`
     FOREIGN KEY(target_user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY(actor_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS stickers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    creator_id INTEGER NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    image_url TEXT NOT NULL DEFAULT '',
+    frame_style TEXT NOT NULL DEFAULT 'circle',
+    overlay_text TEXT NOT NULL DEFAULT '',
+    badge_emoji TEXT NOT NULL DEFAULT '',
+    is_shared INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY(creator_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
 
 // Safe incremental migrations for existing databases
@@ -345,6 +358,11 @@ const migrations = [
   "ALTER TABLE personal_posts ADD COLUMN comments_disabled INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE personal_posts ADD COLUMN collaborator_id INTEGER",
   "ALTER TABLE personal_posts ADD COLUMN collab_status TEXT NOT NULL DEFAULT 'none'",
+  "ALTER TABLE messages ADD COLUMN media_kind TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE messages ADD COLUMN sticker_json TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE direct_messages ADD COLUMN media_kind TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE direct_messages ADD COLUMN sticker_json TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE post_comments ADD COLUMN gif_url TEXT NOT NULL DEFAULT ''",
 ];
 
 for (const sql of migrations) {

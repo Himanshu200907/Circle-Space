@@ -422,7 +422,7 @@ router.get('/:postId/comments', authenticateToken, (req, res) => {
 
   const comments = db
     .prepare(
-      `SELECT c.id, c.post_id, c.user_id, c.text, c.created_at,
+      `SELECT c.id, c.post_id, c.user_id, c.text, c.gif_url, c.created_at,
               u.name, u.username, u.avatar_color, u.avatar_url
        FROM post_comments c
        JOIN users u ON u.id = c.user_id
@@ -437,7 +437,15 @@ router.get('/:postId/comments', authenticateToken, (req, res) => {
 router.post('/:postId/comments', authenticateToken, (req, res) => {
   const postId = Number(req.params.postId);
   const text = (req.body?.text || '').trim().slice(0, 300);
-  if (!text) return res.status(400).json({ error: 'Comment text is required' });
+  const rawGifUrl = String(req.body?.gifUrl || '').trim().slice(0, 500);
+  const gifUrl =
+    rawGifUrl && (rawGifUrl.startsWith('https://') || rawGifUrl.startsWith('http://') || rawGifUrl.startsWith('/uploads/'))
+      ? rawGifUrl
+      : '';
+
+  if (!text && !gifUrl) {
+    return res.status(400).json({ error: 'Comment text or GIF is required' });
+  }
 
   const post = db.prepare('SELECT id, comments_disabled FROM personal_posts WHERE id = ?').get(postId);
   if (!post) return res.status(404).json({ error: 'Post not found' });
@@ -446,14 +454,16 @@ router.post('/:postId/comments', authenticateToken, (req, res) => {
   }
 
   const result = db
-    .prepare('INSERT INTO post_comments (post_id, user_id, text) VALUES (?, ?, ?)')
-    .run(postId, req.user.id, text);
+    .prepare('INSERT INTO post_comments (post_id, user_id, text, gif_url) VALUES (?, ?, ?, ?)')
+    .run(postId, req.user.id, text, gifUrl);
 
-  recordCommentTagNotifications(req.user.id, 'post_comment_tag', postId, text);
+  if (text) {
+    recordCommentTagNotifications(req.user.id, 'post_comment_tag', postId, text);
+  }
 
   const comment = db
     .prepare(
-      `SELECT c.id, c.post_id, c.user_id, c.text, c.created_at,
+      `SELECT c.id, c.post_id, c.user_id, c.text, c.gif_url, c.created_at,
               u.name, u.username, u.avatar_color, u.avatar_url
        FROM post_comments c
        JOIN users u ON u.id = c.user_id

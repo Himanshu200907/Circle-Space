@@ -34,6 +34,7 @@ import planRoutes from './routes/plans.js';
 import pollRoutes from './routes/polls.js';
 import postRoutes from './routes/posts.js';
 import dmRoutes, { areAcceptedFriends, getDmRoomId } from './routes/dm.js';
+import stickerRoutes from './routes/stickers.js';
 
 const PORT = process.env.PORT || 4000;
 
@@ -106,11 +107,13 @@ app.use('/api/groups', planRoutes);
 app.use('/api/groups', pollRoutes);
 app.use('/api/posts', postRoutes);
 app.use('/api/dm', dmRoutes);
+app.use('/api', stickerRoutes);
 
 // =========================================================================
 // DIVE INTO OLD MEMORIES — LIVE SYNCHRONIZED GROUP GAME STATE & HELPERS
 // =========================================================================
 const activeMemoryGames = new Map(); // groupId -> game state
+app.set('activeMemoryGames', activeMemoryGames);
 
 function parseSqliteDate(str) {
   if (!str) return null;
@@ -156,6 +159,7 @@ function filterMemoriesByRange(memories, datePreset = 'all', dateFrom = '', date
 
 function serializeMemoryGame(game) {
   if (!game) return null;
+  const memKey = game.currentMemory ? String(game.currentMemory.id) : '';
   return {
     groupId: game.groupId,
     groupName: game.groupName,
@@ -167,9 +171,10 @@ function serializeMemoryGame(game) {
     dateTo: game.dateTo,
     matchingCount: game.matchingCount,
     currentMemory: game.currentMemory,
+    currentReactions: memKey ? game.reactionsByMemory?.[memKey] || [] : [],
     rollNonce: game.rollNonce || 0,
     participants: Array.from(game.participants.values()),
-    chatMessages: game.chatMessages.slice(-50),
+    chatMessages: game.chatMessages.slice(-60),
   };
 }
 
@@ -349,6 +354,7 @@ io.on('connection', (socket) => {
       dateTo,
       matchingCount: pool.length,
       currentMemory: pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : null,
+      reactionsByMemory: {},
       rollNonce: Date.now(),
       participants,
       chatMessages: [
@@ -484,19 +490,107 @@ io.on('connection', (socket) => {
     });
   });
 
+  socket.on('memory_game_react', ({ groupId, memoryId, emoji }) => {
+    const gid = Number(groupId);
+    const game = activeMemoryGames.get(gid);
+    if (!game || !ensureGroupMember(gid, socket.user.id)) return;
+    const targetId = String(memoryId || game.currentMemory?.id || '');
+    const cleanEmoji = String(emoji || '').trim().slice(0, 8);
+    if (!targetId || !cleanEmoji) return;
+
+    if (!game.reactionsByMemory) game.reactionsByMemory = {};
+    const list = Array.isArray(game.reactionsByMemory[targetId])
+      ? game.reactionsByMemory[targetId]
+      : [];
+    const existingIdx = list.findIndex(
+      (r) => Number(r.userId) === Number(socket.user.id) && r.emoji === cleanEmoji
+    );
+    if (existingIdx >= 0) {
+      list.splice(existingIdx, 1);
+    } else {
+      list.push({
+        emoji: cleanEmoji,
+        userId: socket.user.id,
+        userName: socket.user.name,
+      });
+    }
+    game.reactionsByMemory[targetId] = list;
+    io.to(`memory_game_${gid}`).emit('memory_game_state', serializeMemoryGame(game));
+  });
+
+  socket.on('memory_game_transfer_host', ({ groupId, targetUserId }) => {
+    const gid = Number(groupId);
+    const tid = Number(targetUserId);
+    const game = activeMemoryGames.get(gid);
+    if (!game || game.hostId !== socket.user.id) return;
+    const nextHost = game.participants.get(tid);
+    if (!nextHost || tid === game.hostId) return;
+
+    game.hostId = nextHost.id;
+    game.hostName = nextHost.name;
+    game.hostUsername = nextHost.username;
+    game.chatMessages.push({
+      id: `sys_${Date.now()}_${tid}`,
+      system: true,
+      text: `${socket.user.name} passed Host adminship to ${nextHost.name} 👑`,
+      createdAt: new Date().toISOString(),
+    });
+    const serialized = serializeMemoryGame(game);
+    io.to(`memory_game_${gid}`).emit('memory_game_state', serialized);
+    io.to(`group_${gid}`).emit('memory_game_state', serialized);
+  });
+
   socket.on('memory_game_leave', ({ groupId }) => {
     const gid = Number(groupId);
     const game = activeMemoryGames.get(gid);
     if (!game) return;
     socket.leave(`memory_game_${gid}`);
     game.participants.delete(socket.user.id);
-    if (socket.user.id === game.hostId || game.participants.size === 0) {
+
+    if (game.participants.size === 0) {
       activeMemoryGames.delete(gid);
       io.to(`memory_game_${gid}`).emit('memory_game_ended', { groupId: gid });
       io.to(`group_${gid}`).emit('memory_game_state', null);
-    } else {
-      io.to(`memory_game_${gid}`).emit('memory_game_state', serializeMemoryGame(game));
+      return;
     }
+
+    if (socket.user.id === game.hostId) {
+      const nextHost = game.participants.values().next().value;
+      if (nextHost) {
+        game.hostId = nextHost.id;
+        game.hostName = nextHost.name;
+        game.hostUsername = nextHost.username;
+        game.chatMessages.push({
+          id: `sys_${Date.now()}_host`,
+          system: true,
+          text: `${socket.user.name} left — ${nextHost.name} is now Host 👑`,
+          createdAt: new Date().toISOString(),
+        });
+      }
+    } else {
+      game.chatMessages.push({
+        id: `sys_${Date.now()}_${socket.user.id}`,
+        system: true,
+        text: `${socket.user.name} left the memory room.`,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    const serialized = serializeMemoryGame(game);
+    io.to(`memory_game_${gid}`).emit('memory_game_state', serialized);
+    io.to(`group_${gid}`).emit('memory_game_state', serialized);
+  });
+
+  socket.on('memory_game_end', ({ groupId }) => {
+    const gid = Number(groupId);
+    const game = activeMemoryGames.get(gid);
+    if (!game || game.hostId !== socket.user.id) return;
+    activeMemoryGames.delete(gid);
+    io.to(`memory_game_${gid}`).emit('memory_game_ended', {
+      groupId: gid,
+      endedBy: socket.user.name,
+    });
+    io.to(`group_${gid}`).emit('memory_game_state', null);
   });
 });
 

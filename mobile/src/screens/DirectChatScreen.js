@@ -33,6 +33,9 @@ import { useTheme } from '../context/ThemeContext';
 import ScreenBackground from '../components/ScreenBackground';
 import Avatar from '../components/Avatar';
 import StoryViewerModal from '../components/StoryViewerModal';
+import StickerGifModal from '../components/StickerGifModal';
+import StickerBubble, { isGifOrStickerMessage } from '../components/StickerBubble';
+import VoiceRecordingBar from '../components/VoiceRecordingBar';
 import ChatMediaViewerModal, {
   isImageFile,
   isVideoFile,
@@ -64,7 +67,10 @@ export default function DirectChatScreen({ route, navigation }) {
   const [text, setText] = useState('');
   const [chatBgUrl, setChatBgUrl] = useState('');
   const [attachModal, setAttachModal] = useState(false);
+  const [stickerGifOpen, setStickerGifOpen] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [recordLocked, setRecordLocked] = useState(false);
+  const [recordStartMs, setRecordStartMs] = useState(0);
   const [playingId, setPlayingId] = useState(null);
   const [viewerMedia, setViewerMedia] = useState(null);
   const [sharedStoryUser, setSharedStoryUser] = useState(null);
@@ -346,11 +352,25 @@ export default function DirectChatScreen({ route, navigation }) {
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       await audioRecorder.prepareToRecordAsync();
       audioRecorder.record();
-      recordStartRef.current = Date.now();
+      const nowMs = Date.now();
+      recordStartRef.current = nowMs;
+      setRecordStartMs(nowMs);
+      setRecordLocked(false);
       setRecording(true);
     } catch (err) {
       Alert.alert('Recording Error', err.message);
     }
+  }
+
+  async function cancelRecording() {
+    try {
+      await audioRecorder.stop();
+    } catch {}
+    setRecording(false);
+    setRecordLocked(false);
+    try {
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+    } catch {}
   }
 
   async function stopAndSendRecording() {
@@ -360,6 +380,7 @@ export default function DirectChatScreen({ route, navigation }) {
       const uri = audioRecorder.uri;
       const durationSec = Math.max(1, Math.round((Date.now() - recordStartRef.current) / 1000));
       setRecording(false);
+      setRecordLocked(false);
       await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
       if (!uri) return;
 
@@ -375,7 +396,41 @@ export default function DirectChatScreen({ route, navigation }) {
       await sendAttachment(form);
     } catch (err) {
       setRecording(false);
+      setRecordLocked(false);
       Alert.alert('Voice Upload Error', err.message);
+    }
+  }
+
+  async function sendDmGif(gif) {
+    try {
+      const data = await apiFetch(`/api/dm/${friend.id}/media-item`, {
+        method: 'POST',
+        token,
+        body: { kind: 'gif', url: gif.url, title: gif.title || 'GIF' },
+      });
+      appendMessage(data.message);
+      setCanSend(Boolean(data.canSend));
+    } catch (err) {
+      Alert.alert('GIF Error', err.message);
+    }
+  }
+
+  async function sendDmSticker(sticker) {
+    try {
+      const data = await apiFetch(`/api/dm/${friend.id}/media-item`, {
+        method: 'POST',
+        token,
+        body: {
+          kind: 'sticker',
+          url: sticker.image_url || '',
+          title: sticker.title || sticker.overlay_text || 'Sticker',
+          sticker,
+        },
+      });
+      appendMessage(data.message);
+      setCanSend(Boolean(data.canSend));
+    } catch (err) {
+      Alert.alert('Sticker Error', err.message);
     }
   }
 
@@ -573,6 +628,8 @@ export default function DirectChatScreen({ route, navigation }) {
                       accentColor={theme.accent}
                       onPress={() => openSharedStoryItem(item, token, setSharedStoryUser)}
                     />
+                  ) : isGifOrStickerMessage(item) ? (
+                    <StickerBubble item={item} size={150} />
                   ) : item.file_url ? (
                     item.type === 'photo' || isImageFile(item.file_name || item.file_url) ? (
                       <TouchableOpacity
@@ -664,46 +721,61 @@ export default function DirectChatScreen({ route, navigation }) {
               >
                 <Ionicons name="add" size={21} color={isBlendedBg ? '#fff' : theme.inkSoft} />
               </TouchableOpacity>
-              <TouchableOpacity
-                style={[
-                  styles.iconButton,
-                  {
-                    backgroundColor: recording
-                      ? theme.danger
-                      : isBlendedBg
-                      ? 'rgba(255,255,255,0.16)'
-                      : theme.surfaceMuted,
-                  },
-                ]}
-                onPress={recording ? stopAndSendRecording : startRecording}
-              >
-                <Ionicons
-                  name={recording ? 'stop' : 'mic-outline'}
-                  size={19}
-                  color={recording || isBlendedBg ? '#fff' : theme.inkSoft}
+              {recording ? (
+                <VoiceRecordingBar
+                  dark={isBlendedBg}
+                  startTimeMs={recordStartMs}
+                  isLocked={recordLocked}
+                  onToggleLock={() => setRecordLocked((v) => !v)}
+                  onCancel={cancelRecording}
+                  onSend={stopAndSendRecording}
+                  accentColor={theme.primary}
+                  textColor={theme.ink}
+                  mutedColor={theme.textMuted}
+                  surfaceColor={theme.surfaceMuted}
                 />
-              </TouchableOpacity>
-              <TextInput
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: isBlendedBg ? 'rgba(255,255,255,0.18)' : theme.surfaceMuted,
-                    color: isBlendedBg ? '#fff' : theme.ink,
-                  },
-                ]}
-                placeholder={recording ? 'Recording... tap stop' : `Message ${friend.name}...`}
-                placeholderTextColor={isBlendedBg ? 'rgba(255,255,255,0.65)' : theme.placeholder}
-                value={text}
-                onChangeText={setText}
-                editable={!recording}
-              />
-              <TouchableOpacity
-                style={[styles.sendButton, { backgroundColor: theme.primary }, !text.trim() && { opacity: 0.4 }]}
-                onPress={handleSend}
-                disabled={!text.trim()}
-              >
-                <Ionicons name="arrow-up" size={18} color={theme.primaryText || '#fff'} />
-              </TouchableOpacity>
+              ) : (
+                <>
+                  <TouchableOpacity
+                    style={[
+                      styles.iconButton,
+                      { backgroundColor: isBlendedBg ? 'rgba(255,255,255,0.16)' : theme.surfaceMuted },
+                    ]}
+                    onPress={() => setStickerGifOpen(true)}
+                  >
+                    <Ionicons name="happy-outline" size={20} color={isBlendedBg ? '#fff' : theme.inkSoft} />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.iconButton,
+                      { backgroundColor: isBlendedBg ? 'rgba(255,255,255,0.16)' : theme.surfaceMuted },
+                    ]}
+                    onPress={startRecording}
+                  >
+                    <Ionicons name="mic-outline" size={19} color={isBlendedBg ? '#fff' : theme.inkSoft} />
+                  </TouchableOpacity>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: isBlendedBg ? 'rgba(255,255,255,0.18)' : theme.surfaceMuted,
+                        color: isBlendedBg ? '#fff' : theme.ink,
+                      },
+                    ]}
+                    placeholder={`Message ${friend.name}...`}
+                    placeholderTextColor={isBlendedBg ? 'rgba(255,255,255,0.65)' : theme.placeholder}
+                    value={text}
+                    onChangeText={setText}
+                  />
+                  <TouchableOpacity
+                    style={[styles.sendButton, { backgroundColor: theme.primary }, !text.trim() && { opacity: 0.4 }]}
+                    onPress={handleSend}
+                    disabled={!text.trim()}
+                  >
+                    <Ionicons name="arrow-up" size={18} color={theme.primaryText || '#fff'} />
+                  </TouchableOpacity>
+                </>
+              )}
             </View>
           ) : (
             <View
@@ -763,6 +835,14 @@ export default function DirectChatScreen({ route, navigation }) {
           storyUser={sharedStoryUser}
           visible={Boolean(sharedStoryUser)}
           onClose={() => setSharedStoryUser(null)}
+        />
+
+        <StickerGifModal
+          visible={stickerGifOpen}
+          onClose={() => setStickerGifOpen(false)}
+          onSelectGif={sendDmGif}
+          onSelectSticker={sendDmSticker}
+          token={token}
         />
       </View>
     </ScreenBackground>

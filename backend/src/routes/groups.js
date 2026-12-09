@@ -278,6 +278,47 @@ router.post('/:groupId/members', authenticateToken, (req, res) => {
   res.status(201).json({ message: 'Friend added to group!' });
 });
 
+// Promote or change a group member's role (any group admin can make every member an admin)
+router.patch('/:groupId/members/:userId/role', authenticateToken, (req, res) => {
+  const groupId = Number(req.params.groupId);
+  const targetUserId = Number(req.params.userId);
+  const role = req.body?.role === 'member' ? 'member' : 'admin';
+
+  const myMembership = ensureGroupMember(groupId, req.user.id);
+  if (!myMembership) {
+    return res.status(403).json({ error: 'Not a group member' });
+  }
+  if (myMembership.role !== 'admin') {
+    return res.status(403).json({ error: 'Only group admin can change member roles' });
+  }
+
+  const targetMembership = ensureGroupMember(groupId, targetUserId);
+  if (!targetMembership) {
+    return res.status(404).json({ error: 'Member not found in this group' });
+  }
+
+  if (role === 'member' && targetMembership.role === 'admin') {
+    const adminCount = db
+      .prepare("SELECT COUNT(*) AS cnt FROM group_members WHERE group_id = ? AND role = 'admin'")
+      .get(groupId).cnt;
+    if (adminCount <= 1) {
+      return res.status(400).json({ error: 'Group must have at least one admin' });
+    }
+  }
+
+  db.prepare('UPDATE group_members SET role = ? WHERE group_id = ? AND user_id = ?').run(
+    role,
+    groupId,
+    targetUserId
+  );
+
+  res.json({
+    message: role === 'admin' ? 'Member is now a Group Admin' : 'Admin role removed',
+    userId: targetUserId,
+    role,
+  });
+});
+
 // Remove member (admin) or leave group (self)
 router.delete('/:groupId/members/:userId', authenticateToken, (req, res) => {
   const groupId = Number(req.params.groupId);

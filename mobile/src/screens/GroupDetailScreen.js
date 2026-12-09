@@ -40,6 +40,9 @@ import Avatar from '../components/Avatar';
 import UserProfileModal from '../components/UserProfileModal';
 import StoryViewerModal from '../components/StoryViewerModal';
 import MemoryGameModal from '../components/MemoryGameModal';
+import StickerGifModal from '../components/StickerGifModal';
+import StickerBubble, { isGifOrStickerMessage } from '../components/StickerBubble';
+import VoiceRecordingBar from '../components/VoiceRecordingBar';
 import ChatMediaViewerModal, {
   isImageFile,
   isVideoFile,
@@ -174,16 +177,19 @@ export default function GroupDetailScreen({ route, navigation }) {
   const [gamesPopupVisible, setGamesPopupVisible] = useState(false);
   const [memoryGameModalVisible, setMemoryGameModalVisible] = useState(false);
   const [memoryGameState, setMemoryGameState] = useState(null);
-  const [incomingGameVoiceClip, setIncomingGameVoiceClip] = useState(null);
   const autoJoinedRef = useRef(false);
   const photoSections = useMemo(() => buildPhotoSections(photos), [photos]);
 
-  // Voice recording & playback
+  // Voice recording (with Lock & Cancel) & playback
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [recording, setRecording] = useState(false);
+  const [recordLocked, setRecordLocked] = useState(false);
+  const [recordStartMs, setRecordStartMs] = useState(0);
   const [playingId, setPlayingId] = useState(null);
   const playerRef = useRef(null);
   const recordStartRef = useRef(0);
+  const [stickerGifOpen, setStickerGifOpen] = useState(false);
+  const [memberActionTarget, setMemberActionTarget] = useState(null);
 
   // Plan & Poll modals
   const [planModal, setPlanModal] = useState(false);
@@ -286,6 +292,10 @@ export default function GroupDetailScreen({ route, navigation }) {
     });
 
     socket.on('memory_game_state', (state) => {
+      if (state === null) {
+        setMemoryGameState(null);
+        return;
+      }
       if (state && Number(state.groupId) === Number(groupId)) {
         setMemoryGameState(state);
       }
@@ -305,19 +315,18 @@ export default function GroupDetailScreen({ route, navigation }) {
         if (exists) return prev;
         return {
           ...prev,
-          chatMessages: [...(prev.chatMessages || []).slice(-49), msg],
+          chatMessages: [...(prev.chatMessages || []).slice(-59), msg],
         };
       });
-    });
-
-    socket.on('memory_game_voice_clip', (clip) => {
-      if (clip) setIncomingGameVoiceClip(clip);
     });
 
     socket.on('memory_game_ended', (payload) => {
       if (payload && Number(payload.groupId) === Number(groupId)) {
         setMemoryGameState(null);
         setMemoryGameModalVisible(false);
+        if (payload.endedBy && payload.endedBy !== user?.name) {
+          Alert.alert('Game Ended', `${payload.endedBy} ended Dive into Old Memories.`);
+        }
       }
     });
 
@@ -457,11 +466,25 @@ export default function GroupDetailScreen({ route, navigation }) {
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       await audioRecorder.prepareToRecordAsync();
       audioRecorder.record();
-      recordStartRef.current = Date.now();
+      const nowMs = Date.now();
+      recordStartRef.current = nowMs;
+      setRecordStartMs(nowMs);
+      setRecordLocked(false);
       setRecording(true);
     } catch (err) {
       Alert.alert('Recording Error', err.message);
     }
+  }
+
+  async function cancelRecording() {
+    try {
+      await audioRecorder.stop();
+    } catch {}
+    setRecording(false);
+    setRecordLocked(false);
+    try {
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+    } catch {}
   }
 
   async function stopAndSendRecording() {
@@ -471,6 +494,8 @@ export default function GroupDetailScreen({ route, navigation }) {
       let uri = audioRecorder.uri;
       const durationSec = Math.max(1, Math.round((Date.now() - recordStartRef.current) / 1000));
       setRecording(false);
+      setRecordLocked(false);
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
 
       if (!uri) return;
       if (!uri.startsWith('file://') && !uri.startsWith('content://')) {
@@ -492,7 +517,52 @@ export default function GroupDetailScreen({ route, navigation }) {
       });
     } catch (err) {
       setRecording(false);
+      setRecordLocked(false);
       Alert.alert('Voice Upload Error', err.message);
+    }
+  }
+
+  async function sendGroupGif(gif) {
+    try {
+      await apiFetch(`/api/groups/${groupId}/media-item`, {
+        method: 'POST',
+        token,
+        body: { kind: 'gif', url: gif.url, title: gif.title || 'GIF' },
+      });
+    } catch (err) {
+      Alert.alert('GIF Error', err.message);
+    }
+  }
+
+  async function sendGroupSticker(sticker) {
+    try {
+      await apiFetch(`/api/groups/${groupId}/media-item`, {
+        method: 'POST',
+        token,
+        body: {
+          kind: 'sticker',
+          url: sticker.image_url || '',
+          title: sticker.title || sticker.overlay_text || 'Sticker',
+          sticker,
+        },
+      });
+    } catch (err) {
+      Alert.alert('Sticker Error', err.message);
+    }
+  }
+
+  async function updateMemberRole(targetMember, nextRole) {
+    try {
+      const data = await apiFetch(`/api/groups/${groupId}/members/${targetMember.id}/role`, {
+        method: 'PATCH',
+        token,
+        body: { role: nextRole },
+      });
+      setMemberActionTarget(null);
+      Alert.alert('Updated', data.message || `Updated ${targetMember.name} role`);
+      loadAll();
+    } catch (err) {
+      Alert.alert('Role Update Error', err.message);
     }
   }
 
@@ -1072,6 +1142,8 @@ export default function GroupDetailScreen({ route, navigation }) {
                       accentColor={theme.accent}
                       onPress={() => openSharedStoryItem(item, token, setSharedStoryUser)}
                     />
+                  ) : isGifOrStickerMessage(item) ? (
+                    <StickerBubble item={item} size={150} />
                   ) : item.file_url ? (
                     item.type === 'photo' || isImageFile(item.file_name || item.file_url) ? (
                       <TouchableOpacity
@@ -1184,52 +1256,68 @@ export default function GroupDetailScreen({ route, navigation }) {
               <Ionicons name="add" size={21} color={isBlendedBg ? '#fff' : theme.inkSoft} />
             </TouchableOpacity>
 
-            <TouchableOpacity
-              style={[
-                styles.iconActionBtn,
-                {
-                  backgroundColor: recording
-                    ? theme.danger
-                    : isBlendedBg
-                    ? 'rgba(255,255,255,0.16)'
-                    : theme.surfaceMuted,
-                },
-              ]}
-              onPress={recording ? stopAndSendRecording : startRecording}
-            >
-              <Ionicons
-                name={recording ? 'stop' : 'mic-outline'}
-                size={19}
-                color={recording || isBlendedBg ? '#fff' : theme.inkSoft}
+            {recording ? (
+              <VoiceRecordingBar
+                dark={isBlendedBg}
+                startTimeMs={recordStartMs}
+                isLocked={recordLocked}
+                onToggleLock={() => setRecordLocked((v) => !v)}
+                onCancel={cancelRecording}
+                onSend={stopAndSendRecording}
+                accentColor={theme.accent}
+                textColor={theme.ink}
+                mutedColor={theme.textMuted}
+                surfaceColor={theme.surfaceMuted}
               />
-            </TouchableOpacity>
+            ) : (
+              <>
+                <TouchableOpacity
+                  style={[
+                    styles.iconActionBtn,
+                    { backgroundColor: isBlendedBg ? 'rgba(255,255,255,0.16)' : theme.surfaceMuted },
+                  ]}
+                  onPress={() => setStickerGifOpen(true)}
+                >
+                  <Ionicons name="happy-outline" size={20} color={isBlendedBg ? '#fff' : theme.inkSoft} />
+                </TouchableOpacity>
 
-            <TextInput
-              style={[
-                styles.chatInput,
-                {
-                  backgroundColor: isBlendedBg ? 'rgba(255,255,255,0.18)' : theme.surfaceMuted,
-                  color: isBlendedBg ? '#fff' : theme.ink,
-                },
-              ]}
-              placeholder={recording ? 'Recording... tap stop' : 'Message...'}
-              placeholderTextColor={isBlendedBg ? 'rgba(255,255,255,0.65)' : theme.placeholder}
-              value={msgText}
-              onChangeText={setMsgText}
-              editable={!recording}
-            />
+                <TouchableOpacity
+                  style={[
+                    styles.iconActionBtn,
+                    { backgroundColor: isBlendedBg ? 'rgba(255,255,255,0.16)' : theme.surfaceMuted },
+                  ]}
+                  onPress={startRecording}
+                >
+                  <Ionicons name="mic-outline" size={19} color={isBlendedBg ? '#fff' : theme.inkSoft} />
+                </TouchableOpacity>
 
-            <TouchableOpacity
-              style={[
-                styles.sendBtn,
-                { backgroundColor: theme.accent },
-                !msgText.trim() && { opacity: 0.45 },
-              ]}
-              onPress={handleSendText}
-              disabled={!msgText.trim()}
-            >
-              <Ionicons name="arrow-up" size={18} color="#fff" />
-            </TouchableOpacity>
+                <TextInput
+                  style={[
+                    styles.chatInput,
+                    {
+                      backgroundColor: isBlendedBg ? 'rgba(255,255,255,0.18)' : theme.surfaceMuted,
+                      color: isBlendedBg ? '#fff' : theme.ink,
+                    },
+                  ]}
+                  placeholder="Message..."
+                  placeholderTextColor={isBlendedBg ? 'rgba(255,255,255,0.65)' : theme.placeholder}
+                  value={msgText}
+                  onChangeText={setMsgText}
+                />
+
+                <TouchableOpacity
+                  style={[
+                    styles.sendBtn,
+                    { backgroundColor: theme.accent },
+                    !msgText.trim() && { opacity: 0.45 },
+                  ]}
+                  onPress={handleSendText}
+                  disabled={!msgText.trim()}
+                >
+                  <Ionicons name="arrow-up" size={18} color="#fff" />
+                </TouchableOpacity>
+              </>
+            )}
           </View>
         </View>
       )}
@@ -1559,16 +1647,28 @@ export default function GroupDetailScreen({ route, navigation }) {
             </Text>
           </TouchableOpacity>
 
+          {myRole === 'admin' && (
+            <Text style={{ color: theme.textMuted, fontSize: 11.5, marginBottom: 8 }}>
+              Admin tip: Tap any member below to make them a Group Admin or manage options.
+            </Text>
+          )}
+
           {members.map((m) => (
             <TouchableOpacity
               key={m.id}
               style={[styles.memberRow, { backgroundColor: theme.surface, borderColor: theme.border }]}
-              onPress={() => setInspectUserId(m.id)}
+              onPress={() => {
+                if (myRole === 'admin' && m.id !== user.id) {
+                  setMemberActionTarget(m);
+                } else {
+                  setInspectUserId(m.id);
+                }
+              }}
             >
               <Avatar name={m.name} avatarUrl={m.avatar_url} color={m.avatar_color} size={40} />
               <View style={{ flex: 1 }}>
                 <Text style={{ color: theme.ink, fontWeight: '600', fontSize: 15 }}>
-                  {m.name} {m.role === 'admin' ? '• Admin' : ''}
+                  {m.name} {m.role === 'admin' ? '• Admin 👑' : ''}
                 </Text>
                 <Text style={{ color: theme.textMuted, fontSize: 12 }}>@{m.username}</Text>
               </View>
@@ -2063,6 +2163,94 @@ export default function GroupDetailScreen({ route, navigation }) {
         </TouchableOpacity>
       </Modal>
 
+      {/* Admin Member Actions Modal (Make Group Admin / View Profile / Remove) */}
+      <Modal
+        visible={Boolean(memberActionTarget)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setMemberActionTarget(null)}
+      >
+        <TouchableOpacity
+          activeOpacity={1}
+          style={styles.sheetBackdrop}
+          onPress={() => setMemberActionTarget(null)}
+        >
+          <View style={[styles.sheetCard, { backgroundColor: theme.surface, paddingBottom: Math.max(insets.bottom, 22), gap: 10 }]}>
+            <Text style={[styles.modalTitle, { color: theme.ink, marginBottom: 2 }]}>
+              {memberActionTarget?.name} (@{memberActionTarget?.username})
+            </Text>
+            <Text style={{ color: theme.textMuted, fontSize: 12, marginBottom: 4 }}>
+              Current role: {memberActionTarget?.role === 'admin' ? 'Group Admin 👑' : 'Member'}
+            </Text>
+
+            {memberActionTarget?.role !== 'admin' ? (
+              <TouchableOpacity
+                style={[styles.memberRow, { backgroundColor: theme.accent + '18', borderColor: theme.accent }]}
+                onPress={() => updateMemberRole(memberActionTarget, 'admin')}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <Ionicons name="shield-checkmark" size={20} color={theme.accent} />
+                  <Text style={{ color: theme.ink, fontWeight: '800', fontSize: 15 }}>
+                    Make Group Admin
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={theme.accent} />
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                style={[styles.memberRow, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
+                onPress={() => updateMemberRole(memberActionTarget, 'member')}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <Ionicons name="shield-outline" size={20} color={theme.inkSoft} />
+                  <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 15 }}>
+                    Dismiss as Admin
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />
+              </TouchableOpacity>
+            )}
+
+            <TouchableOpacity
+              style={[styles.memberRow, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}
+              onPress={() => {
+                const uid = memberActionTarget?.id;
+                setMemberActionTarget(null);
+                if (uid) setInspectUserId(uid);
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <Ionicons name="person-outline" size={20} color={theme.inkSoft} />
+                <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 15 }}>View Profile</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={theme.textMuted} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.memberRow, { backgroundColor: theme.danger + '14', borderColor: theme.danger + '55' }]}
+              onPress={() => {
+                const uid = memberActionTarget?.id;
+                setMemberActionTarget(null);
+                if (uid) removeOrLeave(uid);
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <Ionicons name="person-remove-outline" size={20} color={theme.danger} />
+                <Text style={{ color: theme.danger, fontWeight: '700', fontSize: 15 }}>Remove from Group</Text>
+              </View>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+
+      <StickerGifModal
+        visible={stickerGifOpen}
+        onClose={() => setStickerGifOpen(false)}
+        onSelectGif={sendGroupGif}
+        onSelectSticker={sendGroupSticker}
+        token={token}
+      />
+
       <MemoryGameModal
         visible={memoryGameModalVisible}
         groupId={groupId}
@@ -2071,8 +2259,6 @@ export default function GroupDetailScreen({ route, navigation }) {
         token={token}
         socketRef={socketRef}
         gameState={memoryGameState}
-        incomingVoiceClip={incomingGameVoiceClip}
-        onClearIncomingVoice={() => setIncomingGameVoiceClip(null)}
         onClose={() => {
           socketRef.current?.emit('memory_game_leave', { groupId });
           setMemoryGameModalVisible(false);
