@@ -23,7 +23,7 @@ import { apiFetch, resolveMediaUrl } from '../api';
 import { useAuth } from '../context/AuthContext';
 import Avatar from './Avatar';
 import FilteredPhoto from './FilteredPhoto';
-import { StoryTextBubble } from './StoryOverlayRenderer';
+import { StoryTextBubble, StoryMusicSticker } from './StoryOverlayRenderer';
 
 const PHOTO_DURATION_MS = 5000;
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -157,9 +157,10 @@ export default function StoryViewerModal({
   const [deleting, setDeleting] = useState(false);
   const [deletedIds, setDeletedIds] = useState([]);
 
-  // Owner Insights (Seen + Private DM Replies)
+  // Owner Insights (Seen + Liked vs Only Watched + Private DM Replies)
   const [insightsOpen, setInsightsOpen] = useState(false);
   const [insightsTab, setInsightsTab] = useState('viewers');
+  const [viewersFilter, setViewersFilter] = useState('all'); // 'all' | 'liked' | 'watched'
   const [insightsLoading, setInsightsLoading] = useState(false);
   const [viewers, setViewers] = useState([]);
   const [dmReplies, setDmReplies] = useState([]);
@@ -792,17 +793,26 @@ export default function StoryViewerModal({
     }
   }
 
-  async function sendReaction(emoji) {
+  async function sendReaction(emoji, toggle = false) {
     if (!current) return;
-    setReactionOverride((prev) => ({ ...prev, [current.id]: emoji }));
-    showToast(`Reacted ${emoji} (sent to DM)`);
+    const prevEmoji =
+      reactionOverride[current.id] !== undefined
+        ? reactionOverride[current.id]
+        : current.my_reaction || '';
+    const optimisticNext = toggle && prevEmoji === emoji ? '' : emoji;
+    setReactionOverride((prev) => ({ ...prev, [current.id]: optimisticNext }));
+    showToast(optimisticNext ? `Liked story ${optimisticNext}` : 'Like removed');
     try {
-      await apiFetch(`/api/posts/stories/${current.id}/react`, {
+      const res = await apiFetch(`/api/posts/stories/${current.id}/react`, {
         method: 'POST',
         token,
-        body: { emoji },
+        body: { emoji, toggle },
       });
+      if (res && res.emoji !== undefined) {
+        setReactionOverride((prev) => ({ ...prev, [current.id]: res.emoji }));
+      }
     } catch (err) {
+      setReactionOverride((prev) => ({ ...prev, [current.id]: prevEmoji }));
       Alert.alert('Reaction Error', err.message);
     }
   }
@@ -984,9 +994,10 @@ export default function StoryViewerModal({
             </View>
           </View>
 
-          {(!!current.song || !!current.reposted_from_username) && (
+          {((!!current.song && (!tf?.musicSticker || tf.musicSticker.cardStyle === 'music_only')) ||
+            !!current.reposted_from_username) && (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginHorizontal: 14, marginBottom: 8 }}>
-              {!!current.song && (
+              {!!current.song && (!tf?.musicSticker || tf.musicSticker.cardStyle === 'music_only') && (
                 <View style={[styles.songBar, { marginHorizontal: 0, marginBottom: 0 }]}>
                   <Ionicons name="musical-notes" size={14} color="#fff" />
                   <Text style={styles.songBarText} numberOfLines={1}>
@@ -1030,6 +1041,25 @@ export default function StoryViewerModal({
                 />
               )}
             </View>
+
+            {/* Creator's Movable Music Card / Pill Sticker */}
+            {tf?.musicSticker && tf.musicSticker.cardStyle !== 'music_only' && (
+              <View
+                pointerEvents="none"
+                style={{
+                  position: 'absolute',
+                  alignSelf: 'center',
+                  transform: [
+                    { translateX: Number(tf.musicSticker.x || 0) },
+                    { translateY: Number(tf.musicSticker.y || 0) },
+                    { scale: Number(tf.musicSticker.scale || 1) },
+                    { rotate: `${Number(tf.musicSticker.rotation || 0)}deg` },
+                  ],
+                }}
+              >
+                <StoryMusicSticker musicSticker={tf.musicSticker} />
+              </View>
+            )}
 
             {/* Creator's Styled Text Overlays */}
             {Array.isArray(tf?.textOverlays) &&
@@ -1121,12 +1151,12 @@ export default function StoryViewerModal({
           ) : (
             <View style={styles.viewerFooter}>
               <View style={styles.reactionRow}>
-                {STORY_REACTIONS.map((emoji) => {
+                {['😂', '😮', '🔥', '👏'].map((emoji) => {
                   const chosen = activeReaction === emoji;
                   return (
                     <TouchableOpacity
                       key={emoji}
-                      onPress={() => sendReaction(emoji)}
+                      onPress={() => sendReaction(emoji, true)}
                       style={[styles.emojiChip, chosen && styles.emojiChipActive]}
                     >
                       <Text style={{ fontSize: 18 }}>{emoji}</Text>
@@ -1145,6 +1175,25 @@ export default function StoryViewerModal({
               </View>
 
               <View style={styles.replyRow}>
+                <TouchableOpacity
+                  onPress={() => sendReaction('❤️', true)}
+                  style={{
+                    width: 42,
+                    height: 42,
+                    borderRadius: 21,
+                    backgroundColor: activeReaction === '❤️' ? 'rgba(239, 68, 68, 0.28)' : 'rgba(255,255,255,0.14)',
+                    borderWidth: 1,
+                    borderColor: activeReaction === '❤️' ? '#EF4444' : 'rgba(255,255,255,0.22)',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Ionicons
+                    name={activeReaction === '❤️' ? 'heart' : 'heart-outline'}
+                    size={21}
+                    color={activeReaction === '❤️' ? '#EF4444' : '#fff'}
+                  />
+                </TouchableOpacity>
                 <TextInput
                   style={styles.replyInput}
                   placeholder={`Reply privately to ${storyUser.name.split(' ')[0]} (DM)...`}
@@ -1278,20 +1327,79 @@ export default function StoryViewerModal({
                   viewers.length === 0 ? (
                     <Text style={styles.emptyViewers}>No one has viewed this story yet.</Text>
                   ) : (
-                    <ScrollView style={{ maxHeight: 320 }}>
-                      {viewers.map((v) => (
-                        <View key={v.id} style={styles.viewerRow}>
-                          <Avatar name={v.name} avatarUrl={v.avatar_url} color={v.avatar_color} size={38} />
-                          <View style={{ flex: 1 }}>
-                            <Text style={styles.viewerName}>{v.name}</Text>
-                            <Text style={styles.viewerSub}>
-                              @{v.username} • {formatViewedTime(v.viewed_at)}
-                            </Text>
-                          </View>
-                          {!!v.reaction_emoji && <Text style={{ fontSize: 20 }}>{v.reaction_emoji}</Text>}
-                        </View>
-                      ))}
-                    </ScrollView>
+                    <>
+                      <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10 }}>
+                        {[
+                          { id: 'all', label: `All Seen (${viewers.length})` },
+                          {
+                            id: 'liked',
+                            label: `❤️ Liked (${viewers.filter((v) => Boolean(v.reaction_emoji)).length})`,
+                          },
+                          {
+                            id: 'watched',
+                            label: `👁️ Just Watched (${viewers.filter((v) => !v.reaction_emoji).length})`,
+                          },
+                        ].map((f) => {
+                          const active = viewersFilter === f.id;
+                          return (
+                            <TouchableOpacity
+                              key={f.id}
+                              onPress={() => setViewersFilter(f.id)}
+                              style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                                borderRadius: 14,
+                                backgroundColor: active ? '#6366F1' : 'rgba(255,255,255,0.1)',
+                              }}
+                            >
+                              <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>{f.label}</Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                      <ScrollView style={{ maxHeight: 300 }}>
+                        {viewers
+                          .filter((v) =>
+                            viewersFilter === 'liked'
+                              ? Boolean(v.reaction_emoji)
+                              : viewersFilter === 'watched'
+                              ? !v.reaction_emoji
+                              : true
+                          )
+                          .sort((a, b) => Number(Boolean(b.reaction_emoji)) - Number(Boolean(a.reaction_emoji)))
+                          .map((v) => (
+                            <View key={v.id} style={styles.viewerRow}>
+                              <Avatar name={v.name} avatarUrl={v.avatar_url} color={v.avatar_color} size={38} />
+                              <View style={{ flex: 1 }}>
+                                <Text style={styles.viewerName}>{v.name}</Text>
+                                <Text style={styles.viewerSub}>
+                                  @{v.username} • {formatViewedTime(v.viewed_at)}
+                                </Text>
+                              </View>
+                              {v.reaction_emoji ? (
+                                <View
+                                  style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                    backgroundColor: 'rgba(239,68,68,0.22)',
+                                    paddingHorizontal: 9,
+                                    paddingVertical: 4,
+                                    borderRadius: 12,
+                                  }}
+                                >
+                                  <Text style={{ fontSize: 15 }}>{v.reaction_emoji}</Text>
+                                  <Text style={{ color: '#FCA5A5', fontSize: 10, fontWeight: '800' }}>Liked</Text>
+                                </View>
+                              ) : (
+                                <Text style={{ color: 'rgba(255,255,255,0.45)', fontSize: 11, fontWeight: '600' }}>
+                                  Watched
+                                </Text>
+                              )}
+                            </View>
+                          ))}
+                      </ScrollView>
+                    </>
                   )
                 ) : dmReplies.length === 0 ? (
                   <Text style={styles.emptyViewers}>No private DM replies yet.</Text>

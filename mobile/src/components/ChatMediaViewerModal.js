@@ -8,11 +8,15 @@ import {
   StyleSheet,
   Alert,
   Dimensions,
+  ScrollView,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiFetch, resolveMediaUrl } from '../api';
+import FilteredPhoto from './FilteredPhoto';
+import Avatar from './Avatar';
+import { PostTextOverlays } from './StoryOverlayRenderer';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
@@ -58,6 +62,212 @@ export async function openSharedStoryItem(item, token, onResolved) {
   } catch (err) {
     Alert.alert('Cannot Open Story', err.message || 'This story cannot be viewed.');
   }
+}
+
+export function isSharedPostItem(item) {
+  return Boolean(item?.shared_post_id) || item?.media_kind === 'post_share' || item?.type === 'post_share';
+}
+
+export function isSharedProfileItem(item) {
+  return (
+    Boolean(item?.shared_profile_id) ||
+    item?.media_kind === 'profile_share' ||
+    item?.type === 'profile_share'
+  );
+}
+
+export async function openSharedPostItem(item, token, onResolved, onPrivateDenied) {
+  if (!item?.shared_post_id) return;
+  try {
+    const data = await apiFetch(`/api/posts/${item.shared_post_id}/view`, { token });
+    if (data?.post) {
+      onResolved?.(data.post);
+    } else {
+      Alert.alert('Post Unavailable', 'Could not load this post.');
+    }
+  } catch (err) {
+    if (onPrivateDenied && item?.shared_story_owner_id) {
+      Alert.alert('Private Post', err.message, [
+        { text: 'OK', style: 'cancel' },
+        { text: 'View Profile', onPress: () => onPrivateDenied(item.shared_story_owner_id) },
+      ]);
+    } else {
+      Alert.alert('Cannot View Post', err.message || 'This post is from a private account.');
+    }
+  }
+}
+
+export function SharedPostChatCard({ item, isMe, onPress, accentColor }) {
+  const handle = item?.shared_story_owner_username || 'friend';
+  const thumbUrl = item?.file_url ? resolveMediaUrl(item.file_url) : '';
+  const isVid = isVideoFile(item?.file_name || item?.file_url);
+
+  return (
+    <TouchableOpacity
+      activeOpacity={0.88}
+      onPress={onPress}
+      style={[
+        styles.storyCard,
+        {
+          borderColor: isMe ? 'rgba(255,255,255,0.28)' : 'rgba(148,163,184,0.35)',
+          backgroundColor: isMe ? 'rgba(0,0,0,0.22)' : 'rgba(15,23,42,0.06)',
+        },
+      ]}
+    >
+      <View style={styles.storyCardHeader}>
+        <Ionicons name="albums" size={14} color={isMe ? '#FDE047' : accentColor || '#2563EB'} />
+        <Text
+          style={{
+            color: isMe ? '#fff' : '#0F172A',
+            fontSize: 12,
+            fontWeight: '800',
+            flex: 1,
+          }}
+          numberOfLines={1}
+        >
+          @{handle}'s Post
+        </Text>
+      </View>
+
+      {!!thumbUrl && !isVid ? (
+        <Image source={{ uri: thumbUrl }} style={styles.storyThumb} resizeMode="cover" />
+      ) : (
+        <View style={[styles.storyThumb, styles.videoStoryThumb]}>
+          <Ionicons name={isVid ? 'videocam' : 'document-text'} size={32} color="#fff" />
+        </View>
+      )}
+
+      {!!item?.content && (
+        <Text
+          style={{
+            color: isMe ? 'rgba(255,255,255,0.88)' : '#334155',
+            fontSize: 11,
+            fontWeight: '600',
+            marginTop: 4,
+          }}
+          numberOfLines={2}
+        >
+          {item.content}
+        </Text>
+      )}
+
+      <View style={styles.tapBadge}>
+        <Ionicons name="open-outline" size={12} color="#fff" />
+        <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>Tap to view post</Text>
+      </View>
+    </TouchableOpacity>
+  );
+}
+
+export function SharedProfileChatCard({ item, isMe, onPress, accentColor }) {
+  const uname = item?.shared_profile_username || 'user';
+  const displayName = item?.file_name || `@${uname}`;
+  return (
+    <TouchableOpacity
+      activeOpacity={0.88}
+      onPress={onPress}
+      style={[
+        styles.storyCard,
+        {
+          borderColor: isMe ? 'rgba(255,255,255,0.28)' : 'rgba(148,163,184,0.35)',
+          backgroundColor: isMe ? 'rgba(0,0,0,0.22)' : 'rgba(15,23,42,0.06)',
+        },
+      ]}
+    >
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <Avatar
+          name={displayName}
+          avatarUrl={item?.file_url}
+          color={accentColor || '#6366F1'}
+          size={36}
+        />
+        <View style={{ flex: 1 }}>
+          <Text style={{ color: isMe ? '#fff' : '#0F172A', fontSize: 13, fontWeight: '800' }} numberOfLines={1}>
+            {displayName}
+          </Text>
+          <Text style={{ color: isMe ? 'rgba(255,255,255,0.75)' : '#64748B', fontSize: 11 }} numberOfLines={1}>
+            @{uname}
+          </Text>
+        </View>
+      </View>
+      <View style={styles.tapBadge}>
+        <Ionicons name="person-circle-outline" size={13} color="#fff" />
+        <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>View Profile</Text>
+      </View>
+    </TouchableOpacity>
+  );
+}
+
+export function SharedPostViewerModal({ post, onClose, onInspectProfile }) {
+  if (!post) return null;
+  const mediaList =
+    post.media_items?.length > 0
+      ? post.media_items
+      : post.image_url
+      ? [{ url: post.image_url, mediaType: post.media_type || 'image' }]
+      : [];
+
+  return (
+    <Modal visible={Boolean(post)} transparent animationType="fade" onRequestClose={onClose}>
+      <SafeAreaView style={styles.backdrop}>
+        <View style={styles.topBar}>
+          <TouchableOpacity
+            onPress={() => {
+              const uid = post.user_id;
+              onClose();
+              if (uid) onInspectProfile?.(uid);
+            }}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}
+          >
+            <Avatar
+              name={post.creator_name || 'User'}
+              avatarUrl={post.creator_avatar}
+              color={post.creator_color || '#6366F1'}
+              size={34}
+            />
+            <Text style={styles.title} numberOfLines={1}>
+              @{post.creator_username}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+            <Ionicons name="close" size={24} color="#fff" />
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.center}>
+          {mediaList.length > 0 ? (
+            <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false} style={{ maxHeight: SCREEN_HEIGHT * 0.68 }}>
+              {mediaList.map((m, idx) => (
+                <View key={`${m.url}_${idx}`} style={{ width: SCREEN_WIDTH, height: SCREEN_HEIGHT * 0.65, position: 'relative' }}>
+                  {m.mediaType === 'video' ? (
+                    <FullscreenVideoContent uri={resolveMediaUrl(m.url)} />
+                  ) : (
+                    <FilteredPhoto
+                      uri={resolveMediaUrl(m.url)}
+                      filter={post.filter || 'original'}
+                      style={styles.fullMedia}
+                      resizeMode="contain"
+                    />
+                  )}
+                  {idx === 0 && <PostTextOverlays mediaTransform={post.media_transform} />}
+                </View>
+              ))}
+            </ScrollView>
+          ) : null}
+          {!!post.song && (
+            <Text style={{ color: '#FDE047', fontSize: 13, fontWeight: '700', marginTop: 10 }}>
+              🎵 {post.song}
+            </Text>
+          )}
+          {!!post.caption && (
+            <Text style={{ color: '#fff', fontSize: 14, marginTop: 8, paddingHorizontal: 18, textAlign: 'center' }}>
+              {post.caption}
+            </Text>
+          )}
+        </View>
+      </SafeAreaView>
+    </Modal>
+  );
 }
 
 export function SharedStoryChatCard({ item, isMe, onPress, accentColor }) {

@@ -6,7 +6,9 @@ import {
   StyleSheet,
   Platform,
   PanResponder,
+  Image,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import Svg, { Defs, LinearGradient, Stop, Rect } from 'react-native-svg';
 
 const MONO_SYS = Platform.select({
@@ -210,6 +212,64 @@ export function CustomColorBar({ color, onChangeColor }) {
   );
 }
 
+export function StoryMusicSticker({ musicSticker, compact = false }) {
+  if (!musicSticker || musicSticker.cardStyle === 'music_only') return null;
+
+  const isCard = musicSticker.cardStyle === 'card';
+  const title = musicSticker.title || 'Song';
+  const artist = musicSticker.artist || 'Artist';
+  const artwork = musicSticker.artwork || '';
+
+  if (isCard) {
+    const boxSize = compact ? 76 : 112;
+    return (
+      <View style={[musicStyles.squareCard, { width: boxSize + 18 }]}>
+        {artwork ? (
+          <Image source={{ uri: artwork }} style={{ width: boxSize, height: boxSize, borderRadius: 12 }} />
+        ) : (
+          <View style={[musicStyles.artFallback, { width: boxSize, height: boxSize, borderRadius: 12 }]}>
+            <Ionicons name="musical-notes" size={compact ? 24 : 34} color="#fff" />
+          </View>
+        )}
+        <Text style={[musicStyles.cardTitle, compact && { fontSize: 11 }]} numberOfLines={1}>
+          {title}
+        </Text>
+        <Text style={[musicStyles.cardArtist, compact && { fontSize: 9.5 }]} numberOfLines={1}>
+          {artist}
+        </Text>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[musicStyles.pillCard, compact && { width: 175, padding: 6 }]}>
+      {artwork ? (
+        <Image
+          source={{ uri: artwork }}
+          style={{ width: compact ? 30 : 40, height: compact ? 30 : 40, borderRadius: 8 }}
+        />
+      ) : (
+        <View
+          style={[
+            musicStyles.artFallback,
+            { width: compact ? 30 : 40, height: compact ? 30 : 40, borderRadius: 8 },
+          ]}
+        >
+          <Ionicons name="musical-notes" size={compact ? 14 : 18} color="#fff" />
+        </View>
+      )}
+      <View style={{ flex: 1 }}>
+        <Text style={[musicStyles.pillTitle, compact && { fontSize: 11 }]} numberOfLines={1}>
+          {title}
+        </Text>
+        <Text style={[musicStyles.pillArtist, compact && { fontSize: 9.5 }]} numberOfLines={1}>
+          {artist}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
 export function StoryTextBubble({ overlay, compact = false }) {
   if (!overlay?.text) return null;
   const styleObj = getOverlayTextStyle(overlay.styleId, overlay.color || '#FFFFFF', compact, overlay.hasBg);
@@ -225,7 +285,8 @@ export function PostTextOverlays({ mediaTransform }) {
     return null;
   }
   const overlays = Array.isArray(parsed?.textOverlays) ? parsed.textOverlays : [];
-  if (!overlays.length) return null;
+  const musicSticker = parsed?.musicSticker || null;
+  if (!overlays.length && (!musicSticker || musicSticker.cardStyle === 'music_only')) return null;
 
   return (
     <View pointerEvents="none" style={styles.postOverlayStage}>
@@ -245,9 +306,68 @@ export function PostTextOverlays({ mediaTransform }) {
           <StoryTextBubble overlay={ov} compact />
         </View>
       ))}
+      {musicSticker && musicSticker.cardStyle !== 'music_only' && (
+        <View
+          style={{
+            position: 'absolute',
+            transform: [
+              { translateX: (musicSticker.x || 0) * 0.85 },
+              { translateY: (musicSticker.y || 0) * 0.55 },
+              { scale: Math.min(1.4, musicSticker.scale || 1) },
+              { rotate: `${Number(musicSticker.rotation || 0)}deg` },
+            ],
+          }}
+        >
+          <StoryMusicSticker musicSticker={musicSticker} compact />
+        </View>
+      )}
     </View>
   );
 }
+
+const musicStyles = StyleSheet.create({
+  squareCard: {
+    alignItems: 'center',
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    padding: 9,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.28)',
+  },
+  artFallback: {
+    backgroundColor: '#1E293B',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardTitle: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '800',
+    marginTop: 6,
+    textAlign: 'center',
+  },
+  cardArtist: {
+    color: 'rgba(255,255,255,0.75)',
+    fontSize: 11,
+    textAlign: 'center',
+  },
+  pillCard: {
+    width: 220,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    backgroundColor: 'rgba(255,255,255,0.94)',
+    padding: 8,
+    borderRadius: 14,
+    elevation: 4,
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  pillTitle: { color: '#0F172A', fontSize: 13, fontWeight: '800' },
+  pillArtist: { color: '#475569', fontSize: 11, fontWeight: '600' },
+});
 
 const styles = StyleSheet.create({
   postOverlayStage: {

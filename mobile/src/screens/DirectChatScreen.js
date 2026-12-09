@@ -36,12 +36,19 @@ import StoryViewerModal from '../components/StoryViewerModal';
 import StickerGifModal from '../components/StickerGifModal';
 import StickerBubble, { isGifOrStickerMessage } from '../components/StickerBubble';
 import VoiceRecordingBar from '../components/VoiceRecordingBar';
+import UserProfileModal from '../components/UserProfileModal';
 import ChatMediaViewerModal, {
   isImageFile,
   isVideoFile,
   isSharedStoryItem,
+  isSharedPostItem,
+  isSharedProfileItem,
   openSharedStoryItem,
+  openSharedPostItem,
   SharedStoryChatCard,
+  SharedPostChatCard,
+  SharedProfileChatCard,
+  SharedPostViewerModal,
 } from '../components/ChatMediaViewerModal';
 
 function formatTime(dateStr) {
@@ -74,6 +81,8 @@ export default function DirectChatScreen({ route, navigation }) {
   const [playingId, setPlayingId] = useState(null);
   const [viewerMedia, setViewerMedia] = useState(null);
   const [sharedStoryUser, setSharedStoryUser] = useState(null);
+  const [sharedPostView, setSharedPostView] = useState(null);
+  const [inspectProfileId, setInspectProfileId] = useState(null);
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const recordStartRef = useRef(0);
   const playerRef = useRef(null);
@@ -628,6 +637,24 @@ export default function DirectChatScreen({ route, navigation }) {
                       accentColor={theme.accent}
                       onPress={() => openSharedStoryItem(item, token, setSharedStoryUser)}
                     />
+                  ) : isSharedPostItem(item) ? (
+                    <SharedPostChatCard
+                      item={item}
+                      isMe={isMe}
+                      accentColor={theme.accent}
+                      onPress={() =>
+                        openSharedPostItem(item, token, setSharedPostView, setInspectProfileId)
+                      }
+                    />
+                  ) : isSharedProfileItem(item) ? (
+                    <SharedProfileChatCard
+                      item={item}
+                      isMe={isMe}
+                      accentColor={theme.accent}
+                      onPress={() =>
+                        item?.shared_profile_id && setInspectProfileId(item.shared_profile_id)
+                      }
+                    />
                   ) : isGifOrStickerMessage(item) ? (
                     <StickerBubble item={item} size={150} />
                   ) : item.file_url ? (
@@ -835,6 +862,19 @@ export default function DirectChatScreen({ route, navigation }) {
           storyUser={sharedStoryUser}
           visible={Boolean(sharedStoryUser)}
           onClose={() => setSharedStoryUser(null)}
+        />
+
+        <SharedPostViewerModal
+          post={sharedPostView}
+          onClose={() => setSharedPostView(null)}
+          onInspectProfile={(uid) => setInspectProfileId(uid)}
+        />
+
+        <UserProfileModal
+          userId={inspectProfileId}
+          visible={Boolean(inspectProfileId)}
+          onClose={() => setInspectProfileId(null)}
+          onMessagePress={(peer) => navigation.replace('DirectChat', { friend: peer })}
         />
 
         <StickerGifModal

@@ -47,8 +47,14 @@ import ChatMediaViewerModal, {
   isImageFile,
   isVideoFile,
   isSharedStoryItem,
+  isSharedPostItem,
+  isSharedProfileItem,
   openSharedStoryItem,
+  openSharedPostItem,
   SharedStoryChatCard,
+  SharedPostChatCard,
+  SharedProfileChatCard,
+  SharedPostViewerModal,
 } from '../components/ChatMediaViewerModal';
 
 const REACTION_EMOJIS = ['❤️', '🔥', '😂', '👍'];
@@ -213,6 +219,7 @@ export default function GroupDetailScreen({ route, navigation }) {
   const [inspectUserId, setInspectUserId] = useState(null);
   const [viewerMedia, setViewerMedia] = useState(null);
   const [sharedStoryUser, setSharedStoryUser] = useState(null);
+  const [sharedPostView, setSharedPostView] = useState(null);
 
   const socketRef = useRef(null);
   const flatListRef = useRef(null);
@@ -1141,6 +1148,24 @@ export default function GroupDetailScreen({ route, navigation }) {
                       isMe={isMe}
                       accentColor={theme.accent}
                       onPress={() => openSharedStoryItem(item, token, setSharedStoryUser)}
+                    />
+                  ) : isSharedPostItem(item) ? (
+                    <SharedPostChatCard
+                      item={item}
+                      isMe={isMe}
+                      accentColor={theme.accent}
+                      onPress={() =>
+                        openSharedPostItem(item, token, setSharedPostView, setInspectUserId)
+                      }
+                    />
+                  ) : isSharedProfileItem(item) ? (
+                    <SharedProfileChatCard
+                      item={item}
+                      isMe={isMe}
+                      accentColor={theme.accent}
+                      onPress={() =>
+                        item?.shared_profile_id && setInspectUserId(item.shared_profile_id)
+                      }
                     />
                   ) : isGifOrStickerMessage(item) ? (
                     <StickerBubble item={item} size={150} />
@@ -2074,6 +2099,12 @@ export default function GroupDetailScreen({ route, navigation }) {
         storyUser={sharedStoryUser}
         visible={Boolean(sharedStoryUser)}
         onClose={() => setSharedStoryUser(null)}
+      />
+
+      <SharedPostViewerModal
+        post={sharedPostView}
+        onClose={() => setSharedPostView(null)}
+        onInspectProfile={(uid) => setInspectUserId(uid)}
       />
 
       {/* Games Popup Modal */}

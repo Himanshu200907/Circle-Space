@@ -57,6 +57,10 @@ function emitGroupChatNotification(req, groupId, savedMsg) {
           ? 'Sent a GIF'
           : savedMsg.media_kind === 'sticker'
           ? 'Sent a sticker'
+          : savedMsg.media_kind === 'post_share'
+          ? 'Shared a post'
+          : savedMsg.media_kind === 'profile_share'
+          ? 'Shared a profile'
           : savedMsg.type === 'voice'
           ? 'Sent a voice message'
           : savedMsg.file_url

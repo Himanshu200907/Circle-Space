@@ -323,7 +323,7 @@ router.post(
     const song = (req.body.song || '').trim().slice(0, 80);
     const songPreviewUrl = (req.body.songPreviewUrl || '').trim().slice(0, 400);
     const songStartSec = Math.max(0, Math.min(1800, Number(req.body.songStartSec) || 0));
-    const songDurationSec = Math.max(5, Math.min(90, Number(req.body.songDurationSec) || 15));
+    const songDurationSec = Math.max(5, Math.min(300, Number(req.body.songDurationSec) || 15));
     const mediaTransform =
       typeof req.body.mediaTransform === 'string'
         ? req.body.mediaTransform.slice(0, 4000)
@@ -414,22 +414,66 @@ router.patch('/:postId/comments-toggle', authenticateToken, (req, res) => {
   res.json({ comments_disabled: next });
 });
 
+// Helper to enrich post comment rows with likes, author badge, author like, & reply target
+function formatPostCommentRow(c, viewerId, post) {
+  const authorIds = [post.user_id];
+  if (post.collab_status === 'accepted' && post.collaborator_id) {
+    authorIds.push(post.collaborator_id);
+  }
+  const likesCount = db
+    .prepare('SELECT COUNT(*) AS cnt FROM post_comment_likes WHERE comment_id = ?')
+    .get(c.id).cnt;
+  const likedByMe = db
+    .prepare('SELECT 1 FROM post_comment_likes WHERE comment_id = ? AND user_id = ?')
+    .get(c.id, viewerId)
+    ? 1
+    : 0;
+  const placeholders = authorIds.map(() => '?').join(',');
+  const likedByAuthor = db
+    .prepare(`SELECT 1 FROM post_comment_likes WHERE comment_id = ? AND user_id IN (${placeholders}) LIMIT 1`)
+    .get(c.id, ...authorIds)
+    ? 1
+    : 0;
+  let replyToUsername = '';
+  if (c.parent_comment_id) {
+    const parentRow = db
+      .prepare(
+        `SELECT u.username FROM post_comments pc
+         JOIN users u ON u.id = pc.user_id
+         WHERE pc.id = ?`
+      )
+      .get(c.parent_comment_id);
+    if (parentRow) replyToUsername = parentRow.username;
+  }
+  return {
+    ...c,
+    likes_count: likesCount,
+    liked_by_me: likedByMe,
+    is_author: authorIds.includes(c.user_id) ? 1 : 0,
+    liked_by_author: likedByAuthor,
+    reply_to_username: replyToUsername,
+  };
+}
+
 // Post public comments
 router.get('/:postId/comments', authenticateToken, (req, res) => {
   const postId = Number(req.params.postId);
-  const post = db.prepare('SELECT id, comments_disabled FROM personal_posts WHERE id = ?').get(postId);
+  const post = db
+    .prepare('SELECT id, user_id, collaborator_id, collab_status, comments_disabled FROM personal_posts WHERE id = ?')
+    .get(postId);
   if (!post) return res.status(404).json({ error: 'Post not found' });
 
   const comments = db
     .prepare(
-      `SELECT c.id, c.post_id, c.user_id, c.text, c.gif_url, c.created_at,
+      `SELECT c.id, c.post_id, c.user_id, c.text, c.gif_url, c.parent_comment_id, c.created_at,
               u.name, u.username, u.avatar_color, u.avatar_url
        FROM post_comments c
        JOIN users u ON u.id = c.user_id
        WHERE c.post_id = ?
        ORDER BY c.id ASC`
     )
-    .all(postId);
+    .all(postId)
+    .map((c) => formatPostCommentRow(c, req.user.id, post));
 
   res.json({ comments, comments_disabled: post.comments_disabled || 0 });
 });
@@ -442,28 +486,38 @@ router.post('/:postId/comments', authenticateToken, (req, res) => {
     rawGifUrl && (rawGifUrl.startsWith('https://') || rawGifUrl.startsWith('http://') || rawGifUrl.startsWith('/uploads/'))
       ? rawGifUrl
       : '';
+  let parentCommentId = Number(req.body?.parentCommentId) || null;
 
   if (!text && !gifUrl) {
     return res.status(400).json({ error: 'Comment text or GIF is required' });
   }
 
-  const post = db.prepare('SELECT id, comments_disabled FROM personal_posts WHERE id = ?').get(postId);
+  const post = db
+    .prepare('SELECT id, user_id, collaborator_id, collab_status, comments_disabled FROM personal_posts WHERE id = ?')
+    .get(postId);
   if (!post) return res.status(404).json({ error: 'Post not found' });
   if (post.comments_disabled === 1) {
     return res.status(403).json({ error: 'Comments are turned off for this post' });
   }
 
+  if (parentCommentId) {
+    const validParent = db
+      .prepare('SELECT id FROM post_comments WHERE id = ? AND post_id = ?')
+      .get(parentCommentId, postId);
+    if (!validParent) parentCommentId = null;
+  }
+
   const result = db
-    .prepare('INSERT INTO post_comments (post_id, user_id, text, gif_url) VALUES (?, ?, ?, ?)')
-    .run(postId, req.user.id, text, gifUrl);
+    .prepare('INSERT INTO post_comments (post_id, user_id, text, gif_url, parent_comment_id) VALUES (?, ?, ?, ?, ?)')
+    .run(postId, req.user.id, text, gifUrl, parentCommentId);
 
   if (text) {
     recordCommentTagNotifications(req.user.id, 'post_comment_tag', postId, text);
   }
 
-  const comment = db
+  const rawComment = db
     .prepare(
-      `SELECT c.id, c.post_id, c.user_id, c.text, c.gif_url, c.created_at,
+      `SELECT c.id, c.post_id, c.user_id, c.text, c.gif_url, c.parent_comment_id, c.created_at,
               u.name, u.username, u.avatar_color, u.avatar_url
        FROM post_comments c
        JOIN users u ON u.id = c.user_id
@@ -471,7 +525,47 @@ router.post('/:postId/comments', authenticateToken, (req, res) => {
     )
     .get(result.lastInsertRowid);
 
-  res.status(201).json({ comment });
+  res.status(201).json({ comment: formatPostCommentRow(rawComment, req.user.id, post) });
+});
+
+// Like / unlike a comment (highlights "Liked by author" when post creator likes!)
+router.post('/comments/:commentId/like', authenticateToken, (req, res) => {
+  const commentId = Number(req.params.commentId);
+  const cRow = db
+    .prepare(
+      `SELECT c.id, c.post_id, p.user_id AS post_owner_id, p.collaborator_id, p.collab_status
+       FROM post_comments c
+       JOIN personal_posts p ON p.id = c.post_id
+       WHERE c.id = ?`
+    )
+    .get(commentId);
+  if (!cRow) return res.status(404).json({ error: 'Comment not found' });
+
+  const existing = db
+    .prepare('SELECT id FROM post_comment_likes WHERE comment_id = ? AND user_id = ?')
+    .get(commentId, req.user.id);
+  let liked;
+  if (existing) {
+    db.prepare('DELETE FROM post_comment_likes WHERE id = ?').run(existing.id);
+    liked = false;
+  } else {
+    db.prepare('INSERT INTO post_comment_likes (comment_id, user_id) VALUES (?, ?)').run(commentId, req.user.id);
+    liked = true;
+  }
+
+  const likesCount = db
+    .prepare('SELECT COUNT(*) AS cnt FROM post_comment_likes WHERE comment_id = ?')
+    .get(commentId).cnt;
+  const authorIds = [cRow.post_owner_id];
+  if (cRow.collab_status === 'accepted' && cRow.collaborator_id) authorIds.push(cRow.collaborator_id);
+  const placeholders = authorIds.map(() => '?').join(',');
+  const likedByAuthor = db
+    .prepare(`SELECT 1 FROM post_comment_likes WHERE comment_id = ? AND user_id IN (${placeholders}) LIMIT 1`)
+    .get(commentId, ...authorIds)
+    ? 1
+    : 0;
+
+  res.json({ liked, likesCount, likedByAuthor });
 });
 
 router.delete('/:postId/comments/:commentId', authenticateToken, (req, res) => {
@@ -522,6 +616,208 @@ router.delete('/:postId', authenticateToken, (req, res) => {
     removeUploadedFile(item.url);
   }
   res.json({ message: 'Post deleted' });
+});
+
+// Delete 1 or multiple particular photos/videos from a multi-media post without deleting the rest
+router.patch('/:postId/media', authenticateToken, (req, res) => {
+  const postId = Number(req.params.postId);
+  const post = db.prepare('SELECT * FROM personal_posts WHERE id = ?').get(postId);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+  if (post.user_id !== req.user.id) return res.status(403).json({ error: 'Not allowed' });
+
+  const currentItems = parseMediaItems(post);
+  if (currentItems.length === 0) {
+    return res.status(400).json({ error: 'Post has no media items to delete' });
+  }
+
+  const removeIndices = new Set(
+    Array.isArray(req.body?.removeIndices) ? req.body.removeIndices.map(Number) : []
+  );
+  const removeUrls = new Set(
+    Array.isArray(req.body?.removeUrls) ? req.body.removeUrls.map(String) : []
+  );
+
+  if (removeIndices.size === 0 && removeUrls.size === 0) {
+    return res.status(400).json({ error: 'Select at least 1 photo/video to delete' });
+  }
+
+  const remaining = [];
+  const removed = [];
+  currentItems.forEach((item, idx) => {
+    if (removeIndices.has(idx) || removeUrls.has(item.url)) {
+      removed.push(item);
+    } else {
+      remaining.push(item);
+    }
+  });
+
+  if (removed.length === 0) {
+    return res.status(400).json({ error: 'No matching items found to remove' });
+  }
+
+  if (remaining.length === 0) {
+    db.prepare('DELETE FROM personal_posts WHERE id = ?').run(postId);
+    removeUploadedFile(post.image_url);
+    for (const item of removed) removeUploadedFile(item.url);
+    return res.json({ deletedPost: true, message: 'All photos removed; post deleted.' });
+  }
+
+  const nextImageUrl = remaining[0].url;
+  const nextMediaType = remaining[0].mediaType || 'image';
+  const nextJson = JSON.stringify(remaining);
+
+  db.prepare(
+    'UPDATE personal_posts SET image_url = ?, media_type = ?, media_items_json = ? WHERE id = ?'
+  ).run(nextImageUrl, nextMediaType, nextJson, postId);
+
+  for (const item of removed) {
+    removeUploadedFile(item.url);
+  }
+
+  const updatedRow = db
+    .prepare(
+      `SELECT p.*, u.name AS creator_name, u.username AS creator_username,
+              u.avatar_color AS creator_color, u.avatar_url AS creator_avatar,
+              cu.id AS collab_user_id, cu.name AS collab_name, cu.username AS collab_username,
+              cu.avatar_color AS collab_color, cu.avatar_url AS collab_avatar,
+              (SELECT COUNT(*) FROM post_likes WHERE post_id = p.id) AS likes_count,
+              (SELECT COUNT(*) FROM post_comments WHERE post_id = p.id) AS comments_count,
+              EXISTS(SELECT 1 FROM post_likes WHERE post_id = p.id AND user_id = ?) AS liked_by_me
+       FROM personal_posts p
+       JOIN users u ON u.id = p.user_id
+       LEFT JOIN users cu ON cu.id = p.collaborator_id AND p.collab_status = 'accepted'
+       WHERE p.id = ?`
+    )
+    .get(req.user.id, postId);
+
+  res.json({
+    deletedPost: false,
+    removedCount: removed.length,
+    post: formatPostRow(updatedRow),
+  });
+});
+
+// View a shared or single post with strict public vs private account enforcement
+router.get('/:postId/view', authenticateToken, (req, res) => {
+  const postId = Number(req.params.postId);
+  const viewerId = req.user.id;
+  const row = db
+    .prepare(
+      `SELECT p.*, u.name AS creator_name, u.username AS creator_username,
+              u.avatar_color AS creator_color, u.avatar_url AS creator_avatar,
+              u.is_public AS owner_is_public,
+              cu.id AS collab_user_id, cu.name AS collab_name, cu.username AS collab_username,
+              cu.avatar_color AS collab_color, cu.avatar_url AS collab_avatar,
+              (SELECT COUNT(*) FROM post_likes WHERE post_id = p.id) AS likes_count,
+              (SELECT COUNT(*) FROM post_comments WHERE post_id = p.id) AS comments_count,
+              EXISTS(SELECT 1 FROM post_likes WHERE post_id = p.id AND user_id = ?) AS liked_by_me
+       FROM personal_posts p
+       JOIN users u ON u.id = p.user_id
+       LEFT JOIN users cu ON cu.id = p.collaborator_id AND p.collab_status = 'accepted'
+       WHERE p.id = ?`
+    )
+    .get(viewerId, postId);
+
+  if (!row) {
+    return res.status(404).json({ error: 'This post is no longer available.' });
+  }
+
+  const isOwnerOrCollab =
+    row.user_id === viewerId || (row.collaborator_id === viewerId && row.collab_status === 'accepted');
+  const isFriend = areAcceptedFriends(viewerId, row.user_id);
+
+  if (!row.owner_is_public && !isOwnerOrCollab && !isFriend) {
+    return res.status(403).json({
+      privateAccount: true,
+      ownerId: row.user_id,
+      ownerUsername: row.creator_username,
+      ownerName: row.creator_name,
+      error: `This account is private. Follow @${row.creator_username} to view this post.`,
+    });
+  }
+
+  res.json({ post: formatPostRow(row) });
+});
+
+// Share / forward any post to a DM or Group Chat
+router.post('/:postId/share', authenticateToken, (req, res) => {
+  const postId = Number(req.params.postId);
+  const { targetType, targetId, note = '' } = req.body;
+  const tid = Number(targetId);
+
+  if (!['dm', 'group'].includes(targetType) || !tid) {
+    return res.status(400).json({ error: 'Valid targetType (dm/group) and targetId are required' });
+  }
+
+  const post = db
+    .prepare(
+      `SELECT p.*, u.username AS owner_username, u.name AS owner_name, u.is_public AS owner_is_public
+       FROM personal_posts p
+       JOIN users u ON u.id = p.user_id
+       WHERE p.id = ?`
+    )
+    .get(postId);
+  if (!post) return res.status(404).json({ error: 'Post not found' });
+
+  const cleanNote = String(note || '').trim().slice(0, 140);
+  const label = cleanNote
+    ? `Shared @${post.owner_username}'s post: ${cleanNote}`
+    : `Shared @${post.owner_username}'s post`;
+  const thumbUrl = post.image_url || '';
+  const fileName = thumbUrl ? path.basename(thumbUrl) : 'post.jpg';
+
+  if (targetType === 'dm') {
+    if (!areAcceptedFriends(req.user.id, tid) && tid !== req.user.id) {
+      return res.status(403).json({ error: 'You can only share posts with accepted friends' });
+    }
+    const result = db
+      .prepare(
+        `INSERT INTO direct_messages
+         (sender_id, receiver_id, type, content, file_url, file_name, media_kind, shared_post_id, shared_story_owner_id, shared_story_owner_username)
+         VALUES (?, ?, 'post_share', ?, ?, ?, 'post_share', ?, ?, ?)`
+      )
+      .run(req.user.id, tid, label, thumbUrl, fileName, post.id, post.user_id, post.owner_username);
+
+    const savedMsg = db
+      .prepare(
+        `SELECT dm.*, u.name AS sender_name, u.avatar_color AS sender_color, u.avatar_url AS sender_avatar
+         FROM direct_messages dm
+         JOIN users u ON u.id = dm.sender_id
+         WHERE dm.id = ?`
+      )
+      .get(result.lastInsertRowid);
+
+    const io = req.app.get('io');
+    if (io) io.to(getDmRoomId(req.user.id, tid)).emit('receive_dm', savedMsg);
+    return res.status(201).json({ message: 'Post shared to DM!', dm: savedMsg });
+  }
+
+  if (!ensureGroupMember(tid, req.user.id)) {
+    return res.status(403).json({ error: 'Not a member of this group' });
+  }
+
+  const result = db
+    .prepare(
+      `INSERT INTO messages
+       (group_id, sender_id, type, content, file_url, file_name, media_kind, shared_post_id, shared_story_owner_id, shared_story_owner_username)
+       VALUES (?, ?, 'text', ?, ?, ?, 'post_share', ?, ?, ?)`
+    )
+    .run(tid, req.user.id, label, thumbUrl, fileName, post.id, post.user_id, post.owner_username);
+
+  const savedMsg = db
+    .prepare(
+      `SELECT m.*, u.name AS sender_name, u.username AS sender_username,
+              u.avatar_color AS sender_color, u.avatar_url AS sender_avatar,
+              u.subscription_tier AS sender_tier
+       FROM messages m
+       JOIN users u ON u.id = m.sender_id
+       WHERE m.id = ?`
+    )
+    .get(result.lastInsertRowid);
+
+  const io = req.app.get('io');
+  if (io) io.to(`group_${tid}`).emit('receive_message', savedMsg);
+  return res.status(201).json({ message: 'Post shared to group!', groupMessage: savedMsg });
 });
 
 // Delete own story
@@ -680,7 +976,7 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
   const song = (req.body.song || '').trim().slice(0, 80);
   const songPreviewUrl = (req.body.songPreviewUrl || '').trim().slice(0, 400);
   const songStartSec = Math.max(0, Math.min(1800, Number(req.body.songStartSec) || 0));
-  const songDurationSec = Math.max(5, Math.min(90, Number(req.body.songDurationSec) || 15));
+  const songDurationSec = Math.max(5, Math.min(300, Number(req.body.songDurationSec) || 15));
   const mediaTransform =
     typeof req.body.mediaTransform === 'string'
       ? req.body.mediaTransform.slice(0, 3000)
@@ -963,12 +1259,29 @@ function dispatchStoryDm(req, senderId, receiverId, content) {
   return savedMsg;
 }
 
-// React to a story with an emoji (records reaction + notifies owner in DM)
+// React / Like a story with an emoji (supports toggle on/off and auto-records story view)
 router.post('/stories/:storyId/react', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
   const emoji = (req.body?.emoji || '❤️').trim().slice(0, 12);
+  const toggle = Boolean(req.body?.toggle);
   const story = db.prepare('SELECT id, user_id FROM stories WHERE id = ?').get(storyId);
   if (!story) return res.status(404).json({ error: 'Story not found' });
+
+  if (story.user_id !== req.user.id) {
+    db.prepare('INSERT OR IGNORE INTO story_views (story_id, viewer_id) VALUES (?, ?)').run(
+      storyId,
+      req.user.id
+    );
+  }
+
+  const existing = db
+    .prepare('SELECT id, emoji FROM story_reactions WHERE story_id = ? AND user_id = ?')
+    .get(storyId, req.user.id);
+
+  if (toggle && existing && existing.emoji === emoji) {
+    db.prepare('DELETE FROM story_reactions WHERE id = ?').run(existing.id);
+    return res.json({ emoji: '', liked: false, message: 'Like removed' });
+  }
 
   db.prepare(
     `INSERT INTO story_reactions (story_id, user_id, emoji)
@@ -980,7 +1293,7 @@ router.post('/stories/:storyId/react', authenticateToken, (req, res) => {
     dispatchStoryDm(req, req.user.id, story.user_id, `Reacted ${emoji} to your story`);
   }
 
-  res.json({ emoji, message: 'Reaction sent!' });
+  res.json({ emoji, liked: true, message: 'Reaction sent!' });
 });
 
 // Reply to a story with text (saves to story_replies + sends directly to owner's DM)

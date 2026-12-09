@@ -26,7 +26,7 @@ const OFFLINE_FALLBACK = [
   { id: 't3', title: 'Husn', artist: 'Anuv Jain', previewUrl: '', artwork: '', durationSec: 30, isFull: false },
 ];
 
-const DURATION_OPTIONS = [15, 20, 30, 45, 60];
+const PHOTO_DURATION_OPTIONS = [10, 15, 20, 30];
 
 const WAVE_HEIGHTS = [
   12, 22, 16, 30, 24, 34, 18, 28, 36, 26, 14, 32, 28, 20, 36, 30, 16, 26, 34, 24,
@@ -70,6 +70,8 @@ export default function SongPickerModal({
   onSelect,
   allowTrim = true,
   activeFilter = 'original',
+  isVideo = false,
+  videoDurationSec = 0,
 }) {
   const { token } = useAuth();
   const { theme } = useTheme();
@@ -132,16 +134,18 @@ export default function SongPickerModal({
     try {
       setLoading(true);
       const audiusUrl = searchTerm
-        ? `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(searchTerm)}&app_name=CircleSpace`
-        : `https://api.audius.co/v1/tracks/trending?app_name=CircleSpace&limit=25`;
+        ? `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(searchTerm)}&app_name=CircleSpace&limit=28`
+        : `https://api.audius.co/v1/tracks/trending?app_name=CircleSpace&limit=28`;
 
       const [audiusRes, itunesRes] = await Promise.allSettled([
         fetch(audiusUrl).then((r) => r.json()),
         searchTerm
           ? fetch(
-              `https://itunes.apple.com/search?term=${encodeURIComponent(searchTerm)}&media=music&limit=10`
+              `https://itunes.apple.com/search?term=${encodeURIComponent(searchTerm)}&media=music&limit=20`
             ).then((r) => r.json())
-          : Promise.resolve({ results: [] }),
+          : fetch(
+              `https://itunes.apple.com/search?term=${encodeURIComponent('top hits bollywood pop')}&media=music&limit=12`
+            ).then((r) => r.json()),
       ]);
 
       const combined = [];
@@ -150,7 +154,7 @@ export default function SongPickerModal({
         for (const t of audiusRes.value.data) {
           if (!t?.id || !t?.title) continue;
           const dur = Math.round(Number(t.duration || 180));
-          // Filter out multi-hour DJ mixes/podcasts (>10 min) so normal 2-5 min songs stay cleanly editable!
+          // Keep normal full songs (20s - 10min) cleanly editable
           if (dur < 20 || dur > 600) continue;
           combined.push({
             id: `aud_${t.id}`,
@@ -161,7 +165,7 @@ export default function SongPickerModal({
             durationSec: dur,
             isFull: dur > 35,
           });
-          if (combined.length >= 18) break;
+          if (combined.length >= 25) break;
         }
       }
 
@@ -360,11 +364,18 @@ export default function SongPickerModal({
 
   function handleChooseSong(song) {
     stopAudio();
-    const total = Math.max(15, Math.min(600, song.durationSec || 30));
-    const initLen = Math.min(20, total);
+    const total = Math.max(10, Math.min(600, song.durationSec || 30));
+    const initLen =
+      isVideo && videoDurationSec > 0
+        ? Math.max(5, Math.min(total, Math.round(videoDurationSec)))
+        : Math.min(30, total);
     if (!allowTrim) {
       onSelect({
         label: `${song.title} — ${song.artist}`,
+        title: song.title,
+        artist: song.artist,
+        artwork: song.artwork || '',
+        cardStyle,
         previewUrl: song.previewUrl || '',
         startSec: 0,
         durationSec: initLen,
@@ -407,8 +418,14 @@ export default function SongPickerModal({
   }
 
   function cycleClipDuration() {
-    const allowed = DURATION_OPTIONS.filter((d) => d <= trackTotalSec);
-    const list = allowed.length ? allowed : [trackTotalSec];
+    if (isVideo && videoDurationSec > 0) {
+      const synced = Math.max(5, Math.min(trackTotalSec, Math.round(videoDurationSec)));
+      slideWindow(startSec, synced, true);
+      Alert.alert('Synced to Video', `Music matches your video length (${synced}s).`);
+      return;
+    }
+    const allowed = PHOTO_DURATION_OPTIONS.filter((d) => d <= trackTotalSec);
+    const list = allowed.length ? allowed : [Math.min(30, trackTotalSec)];
     const idx = list.indexOf(clipSec);
     const nextLen = list[(idx + 1) % list.length];
     slideWindow(startSec, nextLen, true);
@@ -419,6 +436,10 @@ export default function SongPickerModal({
     stopAudio();
     onSelect({
       label: `${editingSong.title} — ${editingSong.artist}`,
+      title: editingSong.title,
+      artist: editingSong.artist,
+      artwork: editingSong.artwork || '',
+      cardStyle,
       previewUrl: editingSong.previewUrl || '',
       startSec,
       durationSec: clipSec,
@@ -467,7 +488,7 @@ export default function SongPickerModal({
                 <Ionicons name="search-outline" size={18} color={theme.accent} />
                 <TextInput
                   style={[styles.searchInput, { color: theme.ink }]}
-                  placeholder="Search songs (3–5 min tracks & previews)..."
+                  placeholder="Search songs (Audius full tracks & global previews)..."
                   placeholderTextColor={theme.placeholder}
                   value={query}
                   onChangeText={handleSearchChange}
@@ -478,6 +499,12 @@ export default function SongPickerModal({
                   </TouchableOpacity>
                 )}
               </View>
+
+              <Text style={{ color: theme.textMuted, fontSize: 10.5, marginBottom: 8 }}>
+                {isVideo && videoDurationSec > 0
+                  ? `Video mode: Music syncs for your full video (${videoDurationSec}s).`
+                  : 'Photo mode: Up to 30s clip. Green = Full track; Apple hits = 30s preview; or pick any MP3 below.'}
+              </Text>
 
               <TouchableOpacity
                 style={[styles.deviceSongBtn, { backgroundColor: theme.accentSoft, borderColor: theme.accent }]}
@@ -558,7 +585,7 @@ export default function SongPickerModal({
                                 fontWeight: '700',
                               }}
                             >
-                              {formatSec(item.durationSec)}
+                              {item.isFull ? `Full · ${formatSec(item.durationSec)}` : `${formatSec(item.durationSec)} Preview`}
                             </Text>
                           </View>
                         </View>

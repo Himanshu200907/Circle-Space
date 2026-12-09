@@ -1,6 +1,8 @@
 import express from 'express';
 import db from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
+import { ensureGroupMember } from './groups.js';
+import { areAcceptedFriends, getDmRoomId } from './dm.js';
 
 const router = express.Router();
 
@@ -209,6 +211,20 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
     .prepare('SELECT COUNT(*) AS c FROM direct_messages WHERE sender_id = ? AND receiver_id = ?')
     .get(req.user.id, targetId).c;
 
+  const friendsCount = db
+    .prepare(
+      `SELECT COUNT(*) AS c FROM friendships
+       WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'`
+    )
+    .get(targetId, targetId).c;
+
+  const postsCount = db
+    .prepare(
+      `SELECT COUNT(*) AS c FROM personal_posts
+       WHERE user_id = ? OR (collaborator_id = ? AND collab_status = 'accepted')`
+    )
+    .get(targetId, targetId).c;
+
   res.json({
     user: {
       ...target,
@@ -218,8 +234,87 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
       posts,
       stories,
       dmSentCount,
+      friendsCount,
+      postsCount,
     },
   });
+});
+
+// Share ANY user's profile (public OR private, without even following!) to DM or Group Chat
+router.post('/user/:targetUserId/share', authenticateToken, (req, res) => {
+  const targetUserId = Number(req.params.targetUserId);
+  const { targetType, targetId, note = '' } = req.body;
+  const tid = Number(targetId);
+
+  if (!['dm', 'group'].includes(targetType) || !tid) {
+    return res.status(400).json({ error: 'Valid targetType (dm/group) and targetId are required' });
+  }
+
+  const targetUser = db
+    .prepare('SELECT id, name, username, avatar_url, avatar_color, is_public FROM users WHERE id = ?')
+    .get(targetUserId);
+  if (!targetUser) {
+    return res.status(404).json({ error: 'Profile not found' });
+  }
+
+  const cleanNote = String(note || '').trim().slice(0, 140);
+  const label = cleanNote
+    ? `Shared @${targetUser.username}'s profile: ${cleanNote}`
+    : `Shared @${targetUser.username}'s profile (${targetUser.name})`;
+  const avatarUrl = targetUser.avatar_url || '';
+
+  if (targetType === 'dm') {
+    if (!areAcceptedFriends(req.user.id, tid) && tid !== req.user.id) {
+      return res.status(403).json({ error: 'You can only share into chats with friends' });
+    }
+    const result = db
+      .prepare(
+        `INSERT INTO direct_messages
+         (sender_id, receiver_id, type, content, file_url, file_name, media_kind, shared_profile_id, shared_profile_username)
+         VALUES (?, ?, 'profile_share', ?, ?, ?, 'profile_share', ?, ?)`
+      )
+      .run(req.user.id, tid, label, avatarUrl, targetUser.name, targetUser.id, targetUser.username);
+
+    const savedMsg = db
+      .prepare(
+        `SELECT dm.*, u.name AS sender_name, u.avatar_color AS sender_color, u.avatar_url AS sender_avatar
+         FROM direct_messages dm
+         JOIN users u ON u.id = dm.sender_id
+         WHERE dm.id = ?`
+      )
+      .get(result.lastInsertRowid);
+
+    const io = req.app.get('io');
+    if (io) io.to(getDmRoomId(req.user.id, tid)).emit('receive_dm', savedMsg);
+    return res.status(201).json({ message: 'Profile shared to DM!', dm: savedMsg });
+  }
+
+  if (!ensureGroupMember(tid, req.user.id)) {
+    return res.status(403).json({ error: 'Not a member of this group' });
+  }
+
+  const result = db
+    .prepare(
+      `INSERT INTO messages
+       (group_id, sender_id, type, content, file_url, file_name, media_kind, shared_profile_id, shared_profile_username)
+       VALUES (?, ?, 'text', ?, ?, ?, 'profile_share', ?, ?)`
+    )
+    .run(tid, req.user.id, label, avatarUrl, targetUser.name, targetUser.id, targetUser.username);
+
+  const savedMsg = db
+    .prepare(
+      `SELECT m.*, u.name AS sender_name, u.username AS sender_username,
+              u.avatar_color AS sender_color, u.avatar_url AS sender_avatar,
+              u.subscription_tier AS sender_tier
+       FROM messages m
+       JOIN users u ON u.id = m.sender_id
+       WHERE m.id = ?`
+    )
+    .get(result.lastInsertRowid);
+
+  const io = req.app.get('io');
+  if (io) io.to(`group_${tid}`).emit('receive_message', savedMsg);
+  return res.status(201).json({ message: 'Profile shared to group!', groupMessage: savedMsg });
 });
 
 // Send a friend request in-app

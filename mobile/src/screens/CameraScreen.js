@@ -17,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useIsFocused } from '@react-navigation/native';
 import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
+import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import { Ionicons } from '@expo/vector-icons';
 import { apiFetch, resolveMediaUrl } from '../api';
@@ -30,17 +31,25 @@ import {
   STORY_TEXT_COLORS,
   STORY_TEXT_STYLES,
   StoryTextBubble,
+  StoryMusicSticker,
   CustomColorBar,
   getOverlayTextStyle,
 } from '../components/StoryOverlayRenderer';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
-function CapturedVideoPreview({ uri, style }) {
+function CapturedVideoPreview({ uri, style, onDuration }) {
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
     p.play();
   });
+  useEffect(() => {
+    if (!player || !onDuration) return undefined;
+    const sub = player.addListener('statusChange', () => {
+      if (player.duration > 0) onDuration(Math.round(player.duration));
+    });
+    return () => sub.remove();
+  }, [player, onDuration]);
   return (
     <VideoView
       player={player}
@@ -52,11 +61,18 @@ function CapturedVideoPreview({ uri, style }) {
   );
 }
 
-function PostVideoPreview({ uri, style }) {
+function PostVideoPreview({ uri, style, onDuration }) {
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
     p.play();
   });
+  useEffect(() => {
+    if (!player || !onDuration) return undefined;
+    const sub = player.addListener('statusChange', () => {
+      if (player.duration > 0) onDuration(Math.round(player.duration));
+    });
+    return () => sub.remove();
+  }, [player, onDuration]);
   return (
     <VideoView
       player={player}
@@ -101,11 +117,18 @@ export default function CameraScreen({ navigation, route }) {
   const [recording, setRecording] = useState(false);
   const [filter, setFilter] = useState('original');
 
-  // Captured media array (Story uses 1 item; Post supports multiple photos & videos)
+  // Captured media array (Story uses 1 item; Post supports continuous camera + gallery up to 10 items)
   const [mediaAssets, setMediaAssets] = useState([]);
+  const [appendCameraCapture, setAppendCameraCapture] = useState(false);
+  const [measuredVideoSec, setMeasuredVideoSec] = useState(0);
   const [caption, setCaption] = useState('');
-  const [selectedSong, setSelectedSong] = useState(null); // { label, previewUrl, startSec, durationSec }
+  const [selectedSong, setSelectedSong] = useState(null); // { label, title, artist, artwork, cardStyle, previewUrl, startSec, durationSec }
+  const [musicSticker, setMusicSticker] = useState(null); // { title, artist, artwork, cardStyle, x, y, scale, rotation }
+  const [editorAudioMuted, setEditorAudioMuted] = useState(false);
   const [songModal, setSongModal] = useState(false);
+  const editorAudioPlayerRef = useRef(null);
+  const editorAudioLoopRef = useRef(null);
+  const editorAudioNonceRef = useRef(0);
 
   // Fullscreen Story Studio tool toggles
   const [showFiltersStrip, setShowFiltersStrip] = useState(false);
@@ -213,13 +236,112 @@ export default function CameraScreen({ navigation, route }) {
   }, [route?.params?.repostStory, navigation]);
 
   const activeFilterObj = PHOTO_FILTERS.find((f) => f.id === filter) || PHOTO_FILTERS[0];
-  const hasMedia = mediaAssets.length > 0;
+  const hasMedia = mediaAssets.length > 0 && !appendCameraCapture;
   const primaryAsset = mediaAssets[0] || null;
+  const effectiveVideoDurationSec =
+    measuredVideoSec ||
+    (primaryAsset?.duration ? Math.round(Number(primaryAsset.duration) / 1000) : 0);
+
+  function stopEditorSong() {
+    editorAudioNonceRef.current += 1;
+    if (editorAudioLoopRef.current) {
+      clearInterval(editorAudioLoopRef.current);
+      editorAudioLoopRef.current = null;
+    }
+    if (editorAudioPlayerRef.current) {
+      try {
+        editorAudioPlayerRef.current.pause();
+        editorAudioPlayerRef.current.remove();
+      } catch {}
+      editorAudioPlayerRef.current = null;
+    }
+  }
+
+  // Keep selected song playing & looping continuously while editing Story or Post (like Instagram!)
+  useEffect(() => {
+    stopEditorSong();
+    if (!hasMedia || !isFocused || songModal || editorAudioMuted || !selectedSong?.previewUrl) {
+      return undefined;
+    }
+
+    const myNonce = editorAudioNonceRef.current;
+    const startSec = Math.max(0, Number(selectedSong.startSec || 0));
+    const clipLen = Math.max(5, Number(selectedSong.durationSec || 30));
+
+    (async () => {
+      try {
+        await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+        if (editorAudioNonceRef.current !== myNonce) return;
+        const player = createAudioPlayer(resolveMediaUrl(selectedSong.previewUrl));
+        if (editorAudioNonceRef.current !== myNonce) {
+          try {
+            player.pause();
+            player.remove();
+          } catch {}
+          return;
+        }
+        editorAudioPlayerRef.current = player;
+        if (startSec > 0 && typeof player.seekTo === 'function') {
+          player.seekTo(startSec);
+        }
+        player.play();
+
+        editorAudioLoopRef.current = setInterval(() => {
+          if (editorAudioNonceRef.current !== myNonce) return;
+          const totalDur = Number(player.duration || 0);
+          const safeEnd = totalDur > 2 ? Math.min(totalDur - 0.35, startSec + clipLen) : startSec + clipLen;
+          const cur = Number(player.currentTime || 0);
+          if (cur >= safeEnd) {
+            if (typeof player.seekTo === 'function') player.seekTo(startSec);
+            player.play();
+          }
+        }, 250);
+      } catch {}
+    })();
+
+    return () => {
+      stopEditorSong();
+    };
+  }, [hasMedia, isFocused, songModal, editorAudioMuted, selectedSong]);
+
+  function handleSelectSong(song) {
+    setSelectedSong(song);
+    setEditorAudioMuted(false);
+    if (!song || song.cardStyle === 'music_only') {
+      setMusicSticker(null);
+    } else {
+      setMusicSticker((prev) => ({
+        title: song.title || song.label || 'Song',
+        artist: song.artist || '',
+        artwork: song.artwork || '',
+        cardStyle: song.cardStyle || 'pill',
+        x: prev?.x ?? 0,
+        y: prev?.y ?? -115,
+        scale: prev?.scale ?? 1,
+        rotation: prev?.rotation ?? 0,
+      }));
+    }
+  }
+
+  function removeMediaSlideAt(idx) {
+    setMediaAssets((prev) => {
+      const next = prev.filter((_, i) => i !== idx);
+      if (next.length === 0) {
+        setTimeout(() => resetComposer(), 0);
+      }
+      return next;
+    });
+  }
 
   function resetComposer() {
+    stopEditorSong();
     setMediaAssets([]);
+    setAppendCameraCapture(false);
+    setMeasuredVideoSec(0);
     setCaption('');
     setSelectedSong(null);
+    setMusicSticker(null);
+    setEditorAudioMuted(false);
     setStoryScale(1);
     setStoryPos({ x: 0, y: 0 });
     setStoryRotation(0);
@@ -243,13 +365,19 @@ export default function CameraScreen({ navigation, route }) {
           base64: false,
         });
         if (photo) {
-          setStoryScale(1);
-          setStoryPos({ x: 0, y: 0 });
-          setStoryRotation(0);
-          setPhotoManualUnlock(false);
-          setTextOverlays([]);
-          setSelectedTextId(null);
-          setMediaAssets([{ ...photo, type: 'image' }]);
+          if (appendCameraCapture) {
+            setMediaAssets((prev) => [...prev, { ...photo, type: 'image' }].slice(0, 10));
+            setAppendCameraCapture(false);
+          } else {
+            setMeasuredVideoSec(0);
+            setStoryScale(1);
+            setStoryPos({ x: 0, y: 0 });
+            setStoryRotation(0);
+            setPhotoManualUnlock(false);
+            setTextOverlays([]);
+            setSelectedTextId(null);
+            setMediaAssets([{ ...photo, type: 'image' }]);
+          }
         }
       } catch (err) {
         Alert.alert('Camera Error', err.message);
@@ -278,13 +406,19 @@ export default function CameraScreen({ navigation, route }) {
       setRecording(true);
       const video = await cameraRef.current.recordAsync({ maxDuration: 60 });
       if (video?.uri) {
-        setStoryScale(1);
-        setStoryPos({ x: 0, y: 0 });
-        setStoryRotation(0);
-        setPhotoManualUnlock(false);
-        setTextOverlays([]);
-        setSelectedTextId(null);
-        setMediaAssets([{ uri: video.uri, type: 'video', mimeType: 'video/mp4' }]);
+        if (appendCameraCapture) {
+          setMediaAssets((prev) => [...prev, { uri: video.uri, type: 'video', mimeType: 'video/mp4' }].slice(0, 10));
+          setAppendCameraCapture(false);
+        } else {
+          setMeasuredVideoSec(0);
+          setStoryScale(1);
+          setStoryPos({ x: 0, y: 0 });
+          setStoryRotation(0);
+          setPhotoManualUnlock(false);
+          setTextOverlays([]);
+          setSelectedTextId(null);
+          setMediaAssets([{ uri: video.uri, type: 'video', mimeType: 'video/mp4' }]);
+        }
       }
     } catch (err) {
       Alert.alert('Video Error', err.message);
@@ -350,6 +484,15 @@ export default function CameraScreen({ navigation, route }) {
         x: Math.round(storyPos.x),
         y: Math.round(storyPos.y),
         rotation: Math.round(storyRotation),
+        musicSticker: musicSticker
+          ? {
+              ...musicSticker,
+              x: Math.round(musicSticker.x || 0),
+              y: Math.round(musicSticker.y || 0),
+              scale: Number((musicSticker.scale || 1).toFixed(2)),
+              rotation: Math.round(musicSticker.rotation || 0),
+            }
+          : null,
         textOverlays: textOverlays.map((t) => ({
           id: t.id,
           text: t.text,
@@ -465,10 +608,19 @@ export default function CameraScreen({ navigation, route }) {
       if (collaborator?.id) {
         form.append('collaboratorId', String(collaborator.id));
       }
-      if (textOverlays.length > 0) {
+      if (textOverlays.length > 0 || musicSticker) {
         form.append(
           'mediaTransform',
           JSON.stringify({
+            musicSticker: musicSticker
+              ? {
+                  ...musicSticker,
+                  x: Math.round(musicSticker.x || 0),
+                  y: Math.round(musicSticker.y || 0),
+                  scale: Number((musicSticker.scale || 1).toFixed(2)),
+                  rotation: Math.round(musicSticker.rotation || 0),
+                }
+              : null,
             textOverlays: textOverlays.map((t) => ({
               id: t.id,
               text: t.text,
@@ -509,6 +661,22 @@ export default function CameraScreen({ navigation, route }) {
       const dist = getPinchDistance(touches);
       const mid = getPinchMidpoint(touches);
       const angle = getPinchAngle(touches);
+      if (selectedTextId === '__music__' && musicSticker) {
+        canvasGestureRef.current = {
+          mode: 'pinch',
+          targetId: '__music__',
+          startDist: Math.max(10, dist),
+          baseScale: musicSticker.scale || 1,
+          startAngle: angle,
+          baseRotation: musicSticker.rotation || 0,
+          startX: mid.x,
+          startY: mid.y,
+          baseX: musicSticker.x || 0,
+          baseY: musicSticker.y || 0,
+          moved: true,
+        };
+        return;
+      }
       if (selectedTextId) {
         const activeOverlay = textOverlays.find((o) => o.id === selectedTextId);
         if (activeOverlay) {
@@ -572,9 +740,12 @@ export default function CameraScreen({ navigation, route }) {
       const mid = getPinchMidpoint(touches);
       const angle = getPinchAngle(touches);
       if (g.mode !== 'pinch') {
-        const activeOverlay = selectedTextId
-          ? textOverlays.find((o) => o.id === selectedTextId)
-          : null;
+        const activeOverlay =
+          selectedTextId === '__music__' && musicSticker
+            ? { id: '__music__', ...musicSticker }
+            : selectedTextId
+            ? textOverlays.find((o) => o.id === selectedTextId)
+            : null;
         if (!activeOverlay && imageLocked) return;
         canvasGestureRef.current = {
           mode: 'pinch',
@@ -599,7 +770,19 @@ export default function CameraScreen({ navigation, route }) {
       const nextRot = Math.round(g.baseRotation + deltaAngle);
       const dx = mid.x - g.startX;
       const dy = mid.y - g.startY;
-      if (g.targetId) {
+      if (g.targetId === '__music__') {
+        setMusicSticker((prev) =>
+          prev
+            ? {
+                ...prev,
+                scale: nextScale,
+                rotation: nextRot,
+                x: Math.max(-160, Math.min(160, g.baseX + dx)),
+                y: Math.max(-260, Math.min(260, g.baseY + dy)),
+              }
+            : prev
+        );
+      } else if (g.targetId) {
         setTextOverlays((prev) =>
           prev.map((o) =>
             o.id === g.targetId
@@ -692,6 +875,18 @@ export default function CameraScreen({ navigation, route }) {
       st.moved = true;
     }
     if (st.moved) {
+      if (st.id === '__music__') {
+        setMusicSticker((prev) =>
+          prev
+            ? {
+                ...prev,
+                x: Math.max(-160, Math.min(160, st.baseX + dx)),
+                y: Math.max(-260, Math.min(260, st.baseY + dy)),
+              }
+            : prev
+        );
+        return;
+      }
       setTextOverlays((prev) =>
         prev.map((o) =>
           o.id === st.id
@@ -722,7 +917,13 @@ export default function CameraScreen({ navigation, route }) {
       Date.now() - (st.startTime || 0) < 350;
 
     if (isCleanTap && st.wasAlreadySelected) {
-      openTextEditor(overlay);
+      if (overlay.id === '__music__') {
+        setMusicSticker((prev) =>
+          prev ? { ...prev, cardStyle: prev.cardStyle === 'card' ? 'pill' : 'card' } : prev
+        );
+      } else {
+        openTextEditor(overlay);
+      }
     } else {
       setSelectedTextId(overlay.id);
     }
@@ -1055,7 +1256,11 @@ export default function CameraScreen({ navigation, route }) {
               ]}
             >
               {isVid ? (
-                <CapturedVideoPreview uri={primaryAsset.uri} style={{ width: '100%', height: '100%' }} />
+                <CapturedVideoPreview
+                  uri={primaryAsset.uri}
+                  style={{ width: '100%', height: '100%' }}
+                  onDuration={setMeasuredVideoSec}
+                />
               ) : (
                 <FilteredPhoto
                   uri={primaryAsset.uri}
@@ -1065,6 +1270,29 @@ export default function CameraScreen({ navigation, route }) {
                 />
               )}
             </View>
+
+            {/* Draggable & 2-Finger Pinchable Song Card / Pill Sticker (when mode != music_only) */}
+            {musicSticker && musicSticker.cardStyle !== 'music_only' && (
+              <View
+                onTouchStart={(e) => onStickerTouchStart(e, { id: '__music__', ...musicSticker })}
+                onTouchMove={onStickerTouchMove}
+                onTouchEnd={(e) => onStickerTouchEnd(e, { id: '__music__', ...musicSticker })}
+                style={[
+                  styles.stickerSlot,
+                  selectedTextId === '__music__' && styles.stickerSelectedRing,
+                  {
+                    transform: [
+                      { translateX: musicSticker.x || 0 },
+                      { translateY: musicSticker.y || 0 },
+                      { scale: musicSticker.scale || 1 },
+                      { rotate: `${musicSticker.rotation || 0}deg` },
+                    ],
+                  },
+                ]}
+              >
+                <StoryMusicSticker musicSticker={musicSticker} />
+              </View>
+            )}
 
             {/* Draggable & 2-Finger Pinchable Text Stickers */}
             {textOverlays.map((ov) => {
@@ -1171,7 +1399,7 @@ export default function CameraScreen({ navigation, route }) {
               )}
             </View>
 
-            {/* Floating Music Badge (Tap to re-cut Start/End) */}
+            {/* Floating Music Badge (Tap to re-cut, toggle mute, or delete) */}
             {selectedSong && (
               <View style={styles.igSongPill}>
                 <TouchableOpacity
@@ -1183,28 +1411,65 @@ export default function CameraScreen({ navigation, route }) {
                     {selectedSong.label} ({selectedSong.startSec}s–{selectedSong.startSec + selectedSong.durationSec}s)
                   </Text>
                 </TouchableOpacity>
-                <TouchableOpacity onPress={() => setSelectedSong(null)} style={{ paddingLeft: 6 }}>
+                {!!selectedSong.previewUrl && (
+                  <TouchableOpacity
+                    onPress={() => setEditorAudioMuted((v) => !v)}
+                    style={{ paddingLeft: 8 }}
+                  >
+                    <Ionicons
+                      name={editorAudioMuted ? 'volume-mute' : 'volume-high'}
+                      size={16}
+                      color="#FDE047"
+                    />
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  onPress={() => {
+                    setSelectedSong(null);
+                    setMusicSticker(null);
+                  }}
+                  style={{ paddingLeft: 6 }}
+                >
                   <Ionicons name="close-circle" size={16} color="rgba(255,255,255,0.75)" />
                 </TouchableOpacity>
               </View>
             )}
 
-            {/* Quick Edit / Delete pill for selected Text Sticker */}
+            {/* Quick Edit / Delete pill for selected Text or Music Sticker */}
             {selectedTextId && (
               <View style={styles.igSelectedTextBar}>
                 <TouchableOpacity
                   style={styles.selToolBtn}
                   onPress={() => {
+                    if (selectedTextId === '__music__') {
+                      setMusicSticker((prev) =>
+                        prev ? { ...prev, cardStyle: prev.cardStyle === 'card' ? 'pill' : 'card' } : prev
+                      );
+                      return;
+                    }
                     const found = textOverlays.find((o) => o.id === selectedTextId);
                     if (found) openTextEditor(found);
                   }}
                 >
                   <Ionicons name="create-outline" size={14} color="#fff" />
-                  <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>Edit Text</Text>
+                  <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>
+                    {selectedTextId === '__music__' ? 'Switch Box/Bar' : 'Edit Text'}
+                  </Text>
                 </TouchableOpacity>
+                {selectedTextId === '__music__' && (
+                  <TouchableOpacity style={styles.selToolBtn} onPress={() => setSongModal(true)}>
+                    <Ionicons name="musical-notes" size={14} color="#60A5FA" />
+                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>Change</Text>
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity
                   style={[styles.selToolBtn, { backgroundColor: '#DC2626' }]}
                   onPress={() => {
+                    if (selectedTextId === '__music__') {
+                      setMusicSticker(null);
+                      setSelectedTextId(null);
+                      return;
+                    }
                     setTextOverlays((prev) => prev.filter((o) => o.id !== selectedTextId));
                     setSelectedTextId(null);
                   }}
@@ -1285,8 +1550,10 @@ export default function CameraScreen({ navigation, route }) {
           <SongPickerModal
             visible={songModal}
             onClose={() => setSongModal(false)}
-            onSelect={setSelectedSong}
+            onSelect={handleSelectSong}
             activeFilter={filter}
+            isVideo={isVid}
+            videoDurationSec={effectiveVideoDurationSec}
           />
 
           {renderTextEditorModal()}
@@ -1331,12 +1598,37 @@ export default function CameraScreen({ navigation, route }) {
               {mediaAssets.map((asset, idx) => (
                 <View key={`${asset.uri}_${idx}`} style={styles.carouselSlide}>
                   {asset.type === 'video' ? (
-                    <PostVideoPreview uri={asset.uri} style={styles.capturedPreview} />
+                    <PostVideoPreview
+                      uri={asset.uri}
+                      style={styles.capturedPreview}
+                      onDuration={idx === 0 ? setMeasuredVideoSec : undefined}
+                    />
                   ) : (
                     <FilteredPhoto uri={asset.uri} filter={filter} style={styles.capturedPreview} />
                   )}
                   {idx === 0 && (
                     <View pointerEvents="box-none" style={styles.postStickerStage}>
+                      {musicSticker && musicSticker.cardStyle !== 'music_only' && (
+                        <View
+                          onTouchStart={(e) => onStickerTouchStart(e, { id: '__music__', ...musicSticker })}
+                          onTouchMove={onStickerTouchMove}
+                          onTouchEnd={(e) => onStickerTouchEnd(e, { id: '__music__', ...musicSticker })}
+                          style={[
+                            styles.stickerSlot,
+                            selectedTextId === '__music__' && styles.stickerSelectedRing,
+                            {
+                              transform: [
+                                { translateX: (musicSticker.x || 0) * 0.85 },
+                                { translateY: (musicSticker.y || 0) * 0.55 },
+                                { scale: Math.min(1.4, musicSticker.scale || 1) },
+                                { rotate: `${musicSticker.rotation || 0}deg` },
+                              ],
+                            },
+                          ]}
+                        >
+                          <StoryMusicSticker musicSticker={musicSticker} compact />
+                        </View>
+                      )}
                       {textOverlays.map((ov) => (
                         <View
                           key={ov.id}
@@ -1366,19 +1658,30 @@ export default function CameraScreen({ navigation, route }) {
                       {idx + 1} / {mediaAssets.length}
                     </Text>
                   </View>
-                  {mediaAssets.length > 1 && (
-                    <TouchableOpacity
-                      style={styles.removeSlideBtn}
-                      onPress={() => setMediaAssets((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      <Ionicons name="close" size={16} color="#fff" />
-                    </TouchableOpacity>
-                  )}
+                  <TouchableOpacity
+                    style={styles.removeSlideBtn}
+                    onPress={() => removeMediaSlideAt(idx)}
+                  >
+                    <Ionicons name="close" size={16} color="#fff" />
+                  </TouchableOpacity>
                 </View>
               ))}
             </ScrollView>
 
             <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+              <TouchableOpacity
+                style={[styles.addMoreBtn, { flex: 1, marginTop: 0, backgroundColor: theme.surface, borderColor: theme.border }]}
+                onPress={() => {
+                  setTargetMode('post');
+                  setAppendCameraCapture(true);
+                }}
+              >
+                <Ionicons name="camera-outline" size={17} color={theme.accent} />
+                <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>
+                  + Camera
+                </Text>
+              </TouchableOpacity>
+
               <TouchableOpacity
                 style={[styles.addMoreBtn, { flex: 1, marginTop: 0, backgroundColor: theme.surface, borderColor: theme.border }]}
                 onPress={() => pickFromGallery(true)}
@@ -1395,7 +1698,7 @@ export default function CameraScreen({ navigation, route }) {
               >
                 <Text style={{ color: theme.accent, fontWeight: '900', fontSize: 14 }}>Aa</Text>
                 <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>
-                  Add Text / Calligraphy
+                  Add Text
                 </Text>
               </TouchableOpacity>
             </View>
@@ -1478,9 +1781,20 @@ export default function CameraScreen({ navigation, route }) {
               )}
             </View>
             {selectedSong ? (
-              <TouchableOpacity onPress={() => setSelectedSong(null)}>
-                <Ionicons name="close-circle" size={18} color={theme.textMuted} />
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                {!!selectedSong.previewUrl && (
+                  <TouchableOpacity onPress={() => setEditorAudioMuted((v) => !v)}>
+                    <Ionicons
+                      name={editorAudioMuted ? 'volume-mute' : 'volume-high'}
+                      size={18}
+                      color={theme.accent}
+                    />
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity onPress={() => { setSelectedSong(null); setMusicSticker(null); }}>
+                  <Ionicons name="close-circle" size={18} color={theme.textMuted} />
+                </TouchableOpacity>
+              </View>
             ) : (
               <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
             )}
@@ -1533,8 +1847,10 @@ export default function CameraScreen({ navigation, route }) {
         <SongPickerModal
           visible={songModal}
           onClose={() => setSongModal(false)}
-          onSelect={setSelectedSong}
+          onSelect={handleSelectSong}
           activeFilter={filter}
+          isVideo={isVid}
+          videoDurationSec={effectiveVideoDurationSec}
         />
 
         {renderTextEditorModal()}
@@ -1591,16 +1907,27 @@ export default function CameraScreen({ navigation, route }) {
       {captureMode === 'picture' && <FilterOverlay filter={filter} />}
 
       <SafeAreaView edges={['top']} style={styles.camTopBar}>
-        <TouchableOpacity
-          style={styles.camPillBtn}
-          onPress={() => setFlash((f) => (f === 'off' ? 'on' : 'off'))}
-        >
-          <Ionicons name={flash === 'on' ? 'flash' : 'flash-off'} size={20} color="#fff" />
-        </TouchableOpacity>
+        {appendCameraCapture ? (
+          <TouchableOpacity
+            style={styles.camPillBtn}
+            onPress={() => setAppendCameraCapture(false)}
+          >
+            <Ionicons name="arrow-back" size={20} color="#fff" />
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity
+            style={styles.camPillBtn}
+            onPress={() => setFlash((f) => (f === 'off' ? 'on' : 'off'))}
+          >
+            <Ionicons name={flash === 'on' ? 'flash' : 'flash-off'} size={20} color="#fff" />
+          </TouchableOpacity>
+        )}
         <View style={styles.camTitleBadge}>
           <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>
             {recording
               ? '● Recording...'
+              : appendCameraCapture
+              ? `POST SHOT #${mediaAssets.length + 1} • ${captureMode === 'video' ? 'Video' : activeFilterObj.label}`
               : `${targetMode === 'story' ? 'STORY' : 'POST'} • ${captureMode === 'video' ? 'Video' : activeFilterObj.label}`}
           </Text>
         </View>

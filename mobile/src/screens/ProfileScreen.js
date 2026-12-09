@@ -30,6 +30,8 @@ import QRShareModal from '../components/QRShareModal';
 import SongPickerModal from '../components/SongPickerModal';
 import { PostTextOverlays } from '../components/StoryOverlayRenderer';
 import SwipeTabWrapper from '../components/SwipeTabWrapper';
+import ShareTargetModal from '../components/ShareTargetModal';
+import PostPartialDeleteModal from '../components/PostPartialDeleteModal';
 
 const TILE_SIZE = (Dimensions.get('window').width - 40) / 3;
 
@@ -79,6 +81,8 @@ export default function ProfileScreen({ navigation }) {
   const [newPostSong, setNewPostSong] = useState(null);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [songPickerTarget, setSongPickerTarget] = useState(null); // 'profile' | 'post' | null
+  const [partialDeletePost, setPartialDeletePost] = useState(null);
+  const [sharePostTarget, setSharePostTarget] = useState(null);
 
   const [editModal, setEditModal] = useState(false);
   const [themesModal, setThemesModal] = useState(false);
@@ -250,15 +254,71 @@ export default function ProfileScreen({ navigation }) {
     }
   }
 
-  function handleDeletePost(postId) {
+  async function handleCameraForPersonalPost(append = true) {
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Permission needed', 'Allow camera access to click photos.');
+      return;
+    }
+    const res = await ImagePicker.launchCameraAsync({
+      mediaTypes: ['images'],
+      quality: 0.85,
+    });
+    if (!res.canceled && res.assets?.[0]) {
+      const normalized = { ...res.assets[0], type: 'image' };
+      if (append && addPostModal) {
+        setNewPostAssets((prev) => [...prev, normalized].slice(0, 10));
+      } else {
+        setNewPostAssets([normalized]);
+        setNewPostFilter('original');
+        setNewPostCaption('');
+        setNewPostSong(null);
+        setAddPostModal(true);
+      }
+    }
+  }
+
+  function handleDeletePost(postObj) {
+    if (!postObj?.id) return;
+    const hasMulti = (postObj.media_items?.length || 0) > 1;
+    if (hasMulti) {
+      Alert.alert(
+        'Delete Post Options',
+        `This post has ${postObj.media_items.length} photos/videos. What would you like to delete?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Delete Particular Photo(s)',
+            onPress: () => {
+              setPreviewPost(null);
+              setPartialDeletePost(postObj);
+            },
+          },
+          {
+            text: 'Delete Whole Post',
+            style: 'destructive',
+            onPress: async () => {
+              try {
+                await apiFetch(`/api/posts/${postObj.id}`, { method: 'DELETE', token });
+                setPreviewPost(null);
+                loadMyContent();
+              } catch (err) {
+                Alert.alert('Error', err.message);
+              }
+            },
+          },
+        ]
+      );
+      return;
+    }
     Alert.alert('Delete Post', 'Delete this post permanently?', [
       { text: 'Cancel', style: 'cancel' },
       {
-        text: 'Delete',
+        text: 'Delete Whole Post',
         style: 'destructive',
         onPress: async () => {
           try {
-            await apiFetch(`/api/posts/${postId}`, { method: 'DELETE', token });
+            await apiFetch(`/api/posts/${postObj.id}`, { method: 'DELETE', token });
             setPreviewPost(null);
             loadMyContent();
           } catch (err) {
@@ -471,7 +531,7 @@ export default function ProfileScreen({ navigation }) {
                 <TouchableOpacity
                   key={p.id}
                   onPress={() => setPreviewPost(p)}
-                  onLongPress={() => handleDeletePost(p.id)}
+                  onLongPress={() => handleDeletePost(p)}
                   style={styles.postTile}
                 >
                   {p.image_url ? (
@@ -738,26 +798,34 @@ export default function ProfileScreen({ navigation }) {
                           style={{ width: 220, height: 185, borderRadius: 12 }}
                         />
                       )}
-                      {newPostAssets.length > 1 && (
-                        <TouchableOpacity
-                          onPress={() => setNewPostAssets((prev) => prev.filter((_, i) => i !== idx))}
-                          style={{ position: 'absolute', top: 6, right: 6, backgroundColor: 'rgba(0,0,0,0.7)', borderRadius: 12, padding: 4 }}
-                        >
-                          <Ionicons name="close" size={14} color="#fff" />
-                        </TouchableOpacity>
-                      )}
+                      <TouchableOpacity
+                        onPress={() => {
+                          setNewPostAssets((prev) => {
+                            const next = prev.filter((_, i) => i !== idx);
+                            if (next.length === 0) setAddPostModal(false);
+                            return next;
+                          });
+                        }}
+                        style={{ position: 'absolute', top: 6, right: 6, backgroundColor: 'rgba(0,0,0,0.7)', borderRadius: 12, padding: 4 }}
+                      >
+                        <Ionicons name="close" size={14} color="#fff" />
+                      </TouchableOpacity>
                     </View>
                   ))}
                 </ScrollView>
               )}
-              <TouchableOpacity
-                onPress={() => handleAddPersonalPost(true)}
-                style={{ alignSelf: 'flex-start', marginBottom: 10 }}
-              >
-                <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>
-                  + Add more photos / videos ({newPostAssets.length}/10)
-                </Text>
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, marginBottom: 10 }}>
+                <TouchableOpacity onPress={() => handleCameraForPersonalPost(true)}>
+                  <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>
+                    + Camera
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => handleAddPersonalPost(true)}>
+                  <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700' }}>
+                    + Gallery ({newPostAssets.length}/10)
+                  </Text>
+                </TouchableOpacity>
+              </View>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
                 {PHOTO_FILTERS.map((f) => (
                   <TouchableOpacity
@@ -1002,12 +1070,25 @@ export default function ProfileScreen({ navigation }) {
                     {previewPost.caption}
                   </Text>
                 )}
-                <TouchableOpacity
-                  style={{ marginTop: 18, backgroundColor: theme.danger, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 20 }}
-                  onPress={() => handleDeletePost(previewPost.id)}
-                >
-                  <Text style={{ color: '#fff', fontWeight: '700' }}>Delete Post</Text>
-                </TouchableOpacity>
+                <View style={{ flexDirection: 'row', gap: 12, marginTop: 18 }}>
+                  <TouchableOpacity
+                    style={{ backgroundColor: theme.accent, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 20, flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                    onPress={() => {
+                      const target = previewPost;
+                      setPreviewPost(null);
+                      setSharePostTarget(target);
+                    }}
+                  >
+                    <Ionicons name="paper-plane-outline" size={16} color="#fff" />
+                    <Text style={{ color: '#fff', fontWeight: '700' }}>Share Post</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={{ backgroundColor: theme.danger, paddingHorizontal: 18, paddingVertical: 10, borderRadius: 20 }}
+                    onPress={() => handleDeletePost(previewPost)}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '700' }}>Delete Options</Text>
+                  </TouchableOpacity>
+                </View>
               </>
             )}
           </View>
@@ -1215,6 +1296,12 @@ export default function ProfileScreen({ navigation }) {
         <SongPickerModal
           visible={Boolean(songPickerTarget)}
           allowTrim={songPickerTarget === 'post'}
+          isVideo={songPickerTarget === 'post' && newPostAssets[0]?.type === 'video'}
+          videoDurationSec={
+            songPickerTarget === 'post' && newPostAssets[0]?.duration
+              ? Math.round(Number(newPostAssets[0].duration) / 1000)
+              : 0
+          }
           onClose={() => setSongPickerTarget(null)}
           onSelect={(song) => {
             if (songPickerTarget === 'profile') {
@@ -1223,6 +1310,27 @@ export default function ProfileScreen({ navigation }) {
             } else {
               setNewPostSong(song);
             }
+          }}
+        />
+
+        <PostPartialDeleteModal
+          post={partialDeletePost}
+          visible={Boolean(partialDeletePost)}
+          token={token}
+          onClose={() => setPartialDeletePost(null)}
+          onUpdated={() => loadMyContent()}
+        />
+
+        <ShareTargetModal
+          visible={Boolean(sharePostTarget)}
+          onClose={() => setSharePostTarget(null)}
+          title="Share Post"
+          onSendToTarget={async (targetType, targetId, note) => {
+            await apiFetch(`/api/posts/${sharePostTarget.id}/share`, {
+              method: 'POST',
+              token,
+              body: { targetType, targetId, note },
+            });
           }}
         />
         </SafeAreaView>

@@ -299,6 +299,16 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     FOREIGN KEY(creator_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS post_comment_likes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    comment_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(comment_id, user_id),
+    FOREIGN KEY(comment_id) REFERENCES post_comments(id) ON DELETE CASCADE,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
 
 // Safe incremental migrations for existing databases
@@ -363,6 +373,13 @@ const migrations = [
   "ALTER TABLE direct_messages ADD COLUMN media_kind TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE direct_messages ADD COLUMN sticker_json TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE post_comments ADD COLUMN gif_url TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE post_comments ADD COLUMN parent_comment_id INTEGER",
+  "ALTER TABLE messages ADD COLUMN shared_post_id INTEGER",
+  "ALTER TABLE messages ADD COLUMN shared_profile_id INTEGER",
+  "ALTER TABLE messages ADD COLUMN shared_profile_username TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE direct_messages ADD COLUMN shared_post_id INTEGER",
+  "ALTER TABLE direct_messages ADD COLUMN shared_profile_id INTEGER",
+  "ALTER TABLE direct_messages ADD COLUMN shared_profile_username TEXT NOT NULL DEFAULT ''",
 ];
 
 for (const sql of migrations) {

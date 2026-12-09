@@ -100,6 +100,10 @@ function emitDmMessage(req, userId, targetId, message) {
           ? 'Sent a GIF'
           : message?.media_kind === 'sticker' || message?.type === 'sticker'
           ? 'Sent a sticker'
+          : message?.media_kind === 'post_share' || message?.type === 'post_share'
+          ? 'Shared a post'
+          : message?.media_kind === 'profile_share' || message?.type === 'profile_share'
+          ? 'Shared a profile'
           : message?.type === 'photo'
           ? 'Sent a photo'
           : message?.type === 'video'
@@ -225,6 +229,8 @@ router.get('/conversations', authenticateToken, (req, res) => {
     let lastMessage = lastMsg?.content || null;
     if (lastMsg?.type === 'gif') lastMessage = 'GIF';
     else if (lastMsg?.type === 'sticker') lastMessage = 'Sticker';
+    else if (lastMsg?.type === 'post_share') lastMessage = 'Shared a post';
+    else if (lastMsg?.type === 'profile_share') lastMessage = 'Shared a profile';
     else if (lastMsg?.type === 'voice') lastMessage = 'Voice message';
     else if (lastMsg?.type === 'photo') lastMessage = 'Photo';
     else if (lastMsg?.type === 'video') lastMessage = 'Video';

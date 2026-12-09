@@ -15,7 +15,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import { VideoView, useVideoPlayer } from 'expo-video';
@@ -32,6 +32,8 @@ import { PostTextOverlays } from '../components/StoryOverlayRenderer';
 import SwipeTabWrapper from '../components/SwipeTabWrapper';
 import StickerGifModal from '../components/StickerGifModal';
 import StickerBubble from '../components/StickerBubble';
+import ShareTargetModal from '../components/ShareTargetModal';
+import PostPartialDeleteModal from '../components/PostPartialDeleteModal';
 
 function FeedVideoCard({ uri, style }) {
   const player = useVideoPlayer(uri, (p) => {
@@ -53,6 +55,7 @@ const FEED_SLIDE_WIDTH = Dimensions.get('window').width - 26;
 export default function HomeScreen({ navigation }) {
   const { user, token, pendingRequests, notifBadgeCount, fetchNotifications } = useAuth();
   const { theme } = useTheme();
+  const isFocused = useIsFocused();
   const [storyUsers, setStoryUsers] = useState([]);
   const [mentionedStories, setMentionedStories] = useState([]);
   const [posts, setPosts] = useState([]);
@@ -62,12 +65,17 @@ export default function HomeScreen({ navigation }) {
   const [activeStoryUser, setActiveStoryUser] = useState(null);
   const [inspectUserId, setInspectUserId] = useState(null);
   const [playingPostId, setPlayingPostId] = useState(null);
+  const [activeVisiblePostId, setActiveVisiblePostId] = useState(null);
+  const [feedMuted, setFeedMuted] = useState(false);
   const [commentPost, setCommentPost] = useState(null);
   const [postComments, setPostComments] = useState([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentDraft, setCommentDraft] = useState('');
+  const [replyToComment, setReplyToComment] = useState(null);
   const [postingComment, setPostingComment] = useState(false);
   const [commentGifOpen, setCommentGifOpen] = useState(false);
+  const [sharePostTarget, setSharePostTarget] = useState(null);
+  const [partialDeletePost, setPartialDeletePost] = useState(null);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifLoading, setNotifLoading] = useState(false);
   const [notifData, setNotifData] = useState({
@@ -77,6 +85,14 @@ export default function HomeScreen({ navigation }) {
     collabInvites: [],
   });
   const playerRef = useRef(null);
+  const songLoopRef = useRef(null);
+  const musicNonceRef = useRef(0);
+  const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 60 }).current;
+  const onViewableItemsChanged = useRef(({ viewableItems }) => {
+    if (viewableItems?.length > 0) {
+      setActiveVisiblePostId(viewableItems[0]?.item?.id || null);
+    }
+  }).current;
 
   const loadFeed = useCallback(async () => {
     try {
@@ -133,59 +149,94 @@ export default function HomeScreen({ navigation }) {
     };
   }, []);
 
+  const stopFeedMusic = useCallback(() => {
+    musicNonceRef.current += 1;
+    if (songLoopRef.current) {
+      clearInterval(songLoopRef.current);
+      songLoopRef.current = null;
+    }
+    if (playerRef.current) {
+      try {
+        playerRef.current.pause();
+      } catch {}
+      try {
+        playerRef.current.remove();
+      } catch {}
+      playerRef.current = null;
+    }
+    setPlayingPostId(null);
+  }, []);
+
+  // Automatically start the visible post's song and stop when scrolling away (like Instagram Reels/Feed!)
+  useEffect(() => {
+    stopFeedMusic();
+    if (!isFocused || feedMuted || activeStoryUser || inspectUserId || !posts.length) {
+      return undefined;
+    }
+
+    const currentPost =
+      posts.find((p) => p.id === activeVisiblePostId) || (activeVisiblePostId == null ? posts[0] : null);
+    if (!currentPost?.song_preview_url) {
+      return undefined;
+    }
+
+    const myNonce = musicNonceRef.current;
+    const startSec = Math.max(0, Number(currentPost.song_start_sec || 0));
+    const clipLen = Math.max(5, Number(currentPost.song_duration_sec || 30));
+
+    (async () => {
+      try {
+        await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+        if (musicNonceRef.current !== myNonce) return;
+        const player = createAudioPlayer(resolveMediaUrl(currentPost.song_preview_url));
+        if (musicNonceRef.current !== myNonce) {
+          try {
+            player.pause();
+            player.remove();
+          } catch {}
+          return;
+        }
+        playerRef.current = player;
+        setPlayingPostId(currentPost.id);
+        if (startSec > 0 && typeof player.seekTo === 'function') {
+          player.seekTo(startSec);
+        }
+        player.play();
+
+        songLoopRef.current = setInterval(() => {
+          if (musicNonceRef.current !== myNonce) return;
+          const totalDur = Number(player.duration || 0);
+          const safeEnd = totalDur > 2 ? Math.min(totalDur - 0.35, startSec + clipLen) : startSec + clipLen;
+          const cur = Number(player.currentTime || 0);
+          if (cur >= safeEnd) {
+            if (typeof player.seekTo === 'function') player.seekTo(startSec);
+            player.play();
+          }
+        }, 260);
+      } catch {
+        if (musicNonceRef.current === myNonce) setPlayingPostId(null);
+      }
+    })();
+
+    return () => {
+      stopFeedMusic();
+    };
+  }, [activeVisiblePostId, posts, isFocused, feedMuted, activeStoryUser, inspectUserId, stopFeedMusic]);
+
   async function onRefresh() {
     setRefreshing(true);
     await loadFeed();
     setRefreshing(false);
   }
 
-  async function togglePostSong(post) {
+  function togglePostSong(post) {
     if (!post.song_preview_url) return;
-    if (playingPostId === post.id) {
-      if (playerRef.current) {
-        try {
-          playerRef.current.pause();
-        } catch {
-          // ignore
-        }
-        try {
-          playerRef.current.remove();
-        } catch {
-          // ignore
-        }
-        playerRef.current = null;
-      }
-      setPlayingPostId(null);
-      return;
-    }
-    try {
-      if (playerRef.current) {
-        try {
-          playerRef.current.pause();
-        } catch {
-          // ignore
-        }
-        try {
-          playerRef.current.remove();
-        } catch {
-          // ignore
-        }
-        playerRef.current = null;
-      }
-      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
-      const player = createAudioPlayer(resolveMediaUrl(post.song_preview_url));
-      playerRef.current = player;
-      setPlayingPostId(post.id);
-      const startSec = Number(post.song_start_sec || 0);
-      if (startSec > 0 && typeof player.seekTo === 'function') {
-        player.seekTo(startSec);
-      }
-      player.addListener('playbackStatusUpdate', (st) => {
-        if (st.didJustFinish) setPlayingPostId(null);
-      });
-      player.play();
-    } catch {
-      setPlayingPostId(null);
+    if (playingPostId === post.id && !feedMuted) {
+      setFeedMuted(true);
+      stopFeedMusic();
+    } else {
+      setFeedMuted(false);
+      setActiveVisiblePostId(post.id);
     }
   }
 
@@ -258,6 +309,7 @@ export default function HomeScreen({ navigation }) {
   async function openPostComments(post) {
     setCommentPost(post);
     setCommentDraft('');
+    setReplyToComment(null);
     setCommentsLoading(true);
     try {
       const data = await apiFetch(`/api/posts/${post.id}/comments`, { token });
@@ -278,7 +330,11 @@ export default function HomeScreen({ navigation }) {
       const data = await apiFetch(`/api/posts/${commentPost.id}/comments`, {
         method: 'POST',
         token,
-        body: { text: clean, gifUrl: cleanGif },
+        body: {
+          text: clean,
+          gifUrl: cleanGif,
+          parentCommentId: replyToComment?.id || null,
+        },
       });
       if (data?.comment) {
         setPostComments((prev) => [...prev, data.comment]);
@@ -289,10 +345,34 @@ export default function HomeScreen({ navigation }) {
         );
       }
       if (!cleanGif) setCommentDraft('');
+      setReplyToComment(null);
     } catch (err) {
       Alert.alert('Comment Error', err.message);
     } finally {
       setPostingComment(false);
+    }
+  }
+
+  async function toggleCommentLike(commentId) {
+    try {
+      const res = await apiFetch(`/api/posts/comments/${commentId}/like`, {
+        method: 'POST',
+        token,
+      });
+      setPostComments((prev) =>
+        prev.map((c) =>
+          c.id === commentId
+            ? {
+                ...c,
+                liked_by_me: res.liked ? 1 : 0,
+                likes_count: res.likesCount,
+                liked_by_author: res.likedByAuthor,
+              }
+            : c
+        )
+      );
+    } catch (err) {
+      Alert.alert('Like Error', err.message);
     }
   }
 
@@ -313,16 +393,44 @@ export default function HomeScreen({ navigation }) {
     }
   }
 
-  function confirmDeletePost(postId) {
-    Alert.alert('Delete Post', 'Are you sure you want to delete this post?', [
+  function confirmDeletePost(postObj) {
+    if (!postObj?.id) return;
+    const hasMulti = (postObj.media_items?.length || 0) > 1;
+    if (hasMulti) {
+      Alert.alert(
+        'Delete Post Options',
+        `This post has ${postObj.media_items.length} photos/videos. What would you like to delete?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Delete Particular Photo(s)',
+            onPress: () => setPartialDeletePost(postObj),
+          },
+          {
+            text: 'Delete Whole Post',
+            style: 'destructive',
+            onPress: async () => {
+              try {
+                await apiFetch(`/api/posts/${postObj.id}`, { method: 'DELETE', token });
+                setPosts((prev) => prev.filter((p) => p.id !== postObj.id));
+              } catch (err) {
+                Alert.alert('Error', err.message);
+              }
+            },
+          },
+        ]
+      );
+      return;
+    }
+    Alert.alert('Delete Post', 'Delete this post permanently?', [
       { text: 'Cancel', style: 'cancel' },
       {
-        text: 'Delete',
+        text: 'Delete Whole Post',
         style: 'destructive',
         onPress: async () => {
           try {
-            await apiFetch(`/api/posts/${postId}`, { method: 'DELETE', token });
-            setPosts((prev) => prev.filter((p) => p.id !== postId));
+            await apiFetch(`/api/posts/${postObj.id}`, { method: 'DELETE', token });
+            setPosts((prev) => prev.filter((p) => p.id !== postObj.id));
           } catch (err) {
             Alert.alert('Error', err.message);
           }
@@ -467,6 +575,8 @@ export default function HomeScreen({ navigation }) {
           data={posts}
           keyExtractor={(item) => String(item.id)}
           ListHeaderComponent={storiesHeader}
+          viewabilityConfig={viewabilityConfig}
+          onViewableItemsChanged={onViewableItemsChanged}
           contentContainerStyle={{ paddingBottom: 28 }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.accent} />}
           ListEmptyComponent={
@@ -542,7 +652,7 @@ export default function HomeScreen({ navigation }) {
                     </TouchableOpacity>
                     {item.user_id === user?.id && (
                       <TouchableOpacity
-                        onPress={() => confirmDeletePost(item.id)}
+                        onPress={() => confirmDeletePost(item)}
                         hitSlop={8}
                         style={{ padding: 6 }}
                       >
@@ -644,10 +754,15 @@ export default function HomeScreen({ navigation }) {
                   </Text>
                 </TouchableOpacity>
 
+                <TouchableOpacity style={styles.likeBtn} onPress={() => setSharePostTarget(item)}>
+                  <Ionicons name="paper-plane-outline" size={20} color={theme.ink} />
+                  <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>Share</Text>
+                </TouchableOpacity>
+
                 {item.user_id !== user?.id && (
                   <TouchableOpacity style={styles.likeBtn} onPress={() => setInspectUserId(item.user_id)}>
-                    <Ionicons name="person-add-outline" size={19} color={theme.textMuted} />
-                    <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600' }}>Creator</Text>
+                    <Ionicons name="person-circle-outline" size={19} color={theme.textMuted} />
+                    <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600' }}>Profile</Text>
                   </TouchableOpacity>
                 )}
               </View>
@@ -711,17 +826,88 @@ export default function HomeScreen({ navigation }) {
                   No comments yet.
                 </Text>
               ) : (
-                <ScrollView style={{ maxHeight: 260 }}>
-                  {postComments.map((c) => (
-                    <View key={c.id} style={styles.commentRow}>
-                      <Avatar name={c.name} avatarUrl={c.avatar_url} color={c.avatar_color} size={32} />
-                      <View style={{ flex: 1, gap: 4 }}>
-                        <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>@{c.username}</Text>
-                        {!!c.text && <Text style={{ color: theme.inkSoft, fontSize: 13 }}>{c.text}</Text>}
-                        {!!c.gif_url && <StickerBubble gifUrl={c.gif_url} size={130} />}
+                <ScrollView style={{ maxHeight: 280 }}>
+                  {(() => {
+                    const topLevel = postComments.filter((c) => !c.parent_comment_id);
+                    const repliesByParent = {};
+                    for (const c of postComments) {
+                      if (c.parent_comment_id) {
+                        if (!repliesByParent[c.parent_comment_id]) repliesByParent[c.parent_comment_id] = [];
+                        repliesByParent[c.parent_comment_id].push(c);
+                      }
+                    }
+                    const ordered = [];
+                    for (const p of topLevel) {
+                      ordered.push({ ...p, _isReply: false });
+                      for (const r of repliesByParent[p.id] || []) {
+                        ordered.push({ ...r, _isReply: true });
+                      }
+                    }
+                    // Include any orphaned replies cleanly just in case
+                    for (const c of postComments) {
+                      if (!ordered.some((o) => o.id === c.id)) {
+                        ordered.push({ ...c, _isReply: Boolean(c.parent_comment_id) });
+                      }
+                    }
+
+                    return ordered.map((c) => (
+                      <View
+                        key={c.id}
+                        style={[
+                          styles.commentRow,
+                          c._isReply && { marginLeft: 30, paddingLeft: 8, borderLeftWidth: 2, borderLeftColor: theme.border },
+                        ]}
+                      >
+                        <Avatar name={c.name} avatarUrl={c.avatar_url} color={c.avatar_color} size={c._isReply ? 26 : 32} />
+                        <View style={{ flex: 1, gap: 3 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                            <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '800' }}>@{c.username}</Text>
+                            {c.is_author === 1 && (
+                              <View style={{ backgroundColor: theme.accent, paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 }}>
+                                <Text style={{ color: '#fff', fontSize: 9.5, fontWeight: '900' }}>Author</Text>
+                              </View>
+                            )}
+                            {!!c.reply_to_username && (
+                              <Text style={{ color: theme.textMuted, fontSize: 10.5 }}>
+                                ↳ @{c.reply_to_username}
+                              </Text>
+                            )}
+                            {c.liked_by_author === 1 && (
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: 'rgba(239,68,68,0.14)', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 8 }}>
+                                <Text style={{ fontSize: 10 }}>❤️</Text>
+                                <Text style={{ color: '#EF4444', fontSize: 9.5, fontWeight: '800' }}>Liked by author</Text>
+                              </View>
+                            )}
+                          </View>
+
+                          {!!c.text && <Text style={{ color: theme.inkSoft, fontSize: 13 }}>{c.text}</Text>}
+                          {!!c.gif_url && <StickerBubble gifUrl={c.gif_url} size={126} />}
+
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 2 }}>
+                            <TouchableOpacity onPress={() => setReplyToComment({ id: c.parent_comment_id || c.id, username: c.username })}>
+                              <Text style={{ color: theme.textMuted, fontSize: 11, fontWeight: '700' }}>Reply</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+
+                        <TouchableOpacity
+                          onPress={() => toggleCommentLike(c.id)}
+                          style={{ alignItems: 'center', paddingHorizontal: 6, paddingVertical: 4 }}
+                        >
+                          <Ionicons
+                            name={c.liked_by_me ? 'heart' : 'heart-outline'}
+                            size={16}
+                            color={c.liked_by_me ? '#EF4444' : theme.textMuted}
+                          />
+                          {(c.likes_count || 0) > 0 && (
+                            <Text style={{ color: c.liked_by_me ? '#EF4444' : theme.textMuted, fontSize: 10, fontWeight: '700' }}>
+                              {c.likes_count}
+                            </Text>
+                          )}
+                        </TouchableOpacity>
                       </View>
-                    </View>
-                  ))}
+                    ));
+                  })()}
                 </ScrollView>
               )}
 
@@ -730,36 +916,77 @@ export default function HomeScreen({ navigation }) {
                   Comments are turned off for this post.
                 </Text>
               ) : (
-                <View style={[styles.commentInputRow, { borderColor: theme.border, backgroundColor: theme.surfaceMuted }]}>
-                  <TouchableOpacity
-                    onPress={() => setCommentGifOpen(true)}
-                    disabled={postingComment}
-                    style={{
-                      backgroundColor: theme.accent + '22',
-                      borderWidth: 1,
-                      borderColor: theme.accent,
-                      paddingHorizontal: 8,
-                      paddingVertical: 4,
-                      borderRadius: 8,
-                    }}
-                  >
-                    <Text style={{ color: theme.accent, fontSize: 11, fontWeight: '900' }}>GIF</Text>
-                  </TouchableOpacity>
-                  <TextInput
-                    style={{ flex: 1, color: theme.ink, fontSize: 14, paddingVertical: 8 }}
-                    placeholder="Write a comment... (@username to tag)"
-                    placeholderTextColor={theme.placeholder}
-                    value={commentDraft}
-                    onChangeText={setCommentDraft}
-                  />
-                  <TouchableOpacity onPress={() => submitPostComment('')} disabled={postingComment || !commentDraft.trim()}>
-                    <Ionicons name="send" size={18} color={commentDraft.trim() ? theme.accent : theme.placeholder} />
-                  </TouchableOpacity>
+                <View style={{ gap: 6 }}>
+                  {replyToComment && (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: theme.surfaceMuted, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10 }}>
+                      <Text style={{ color: theme.inkSoft, fontSize: 11.5, fontWeight: '700' }}>
+                        Replying to @{replyToComment.username}
+                      </Text>
+                      <TouchableOpacity onPress={() => setReplyToComment(null)}>
+                        <Ionicons name="close-circle" size={16} color={theme.textMuted} />
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                  <View style={[styles.commentInputRow, { borderColor: theme.border, backgroundColor: theme.surfaceMuted }]}>
+                    <TouchableOpacity
+                      onPress={() => setCommentGifOpen(true)}
+                      disabled={postingComment}
+                      style={{
+                        backgroundColor: theme.accent + '22',
+                        borderWidth: 1,
+                        borderColor: theme.accent,
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        borderRadius: 8,
+                      }}
+                    >
+                      <Text style={{ color: theme.accent, fontSize: 11, fontWeight: '900' }}>GIF</Text>
+                    </TouchableOpacity>
+                    <TextInput
+                      style={{ flex: 1, color: theme.ink, fontSize: 14, paddingVertical: 8 }}
+                      placeholder={replyToComment ? `Reply to @${replyToComment.username}...` : 'Write a comment... (@username to tag)'}
+                      placeholderTextColor={theme.placeholder}
+                      value={commentDraft}
+                      onChangeText={setCommentDraft}
+                    />
+                    <TouchableOpacity onPress={() => submitPostComment('')} disabled={postingComment || !commentDraft.trim()}>
+                      <Ionicons name="send" size={18} color={commentDraft.trim() ? theme.accent : theme.placeholder} />
+                    </TouchableOpacity>
+                  </View>
                 </View>
               )}
             </View>
           </KeyboardAvoidingView>
         </Modal>
+
+        {/* Share Post Modal (Public -> Whole World; Private -> Only Followers Can Open) */}
+        <ShareTargetModal
+          visible={Boolean(sharePostTarget)}
+          onClose={() => setSharePostTarget(null)}
+          title={sharePostTarget ? `Share @${sharePostTarget.creator_username}'s Post` : 'Share Post'}
+          onSendToTarget={async (targetType, targetId, note) => {
+            await apiFetch(`/api/posts/${sharePostTarget.id}/share`, {
+              method: 'POST',
+              token,
+              body: { targetType, targetId, note },
+            });
+          }}
+        />
+
+        {/* Delete Particular Photo(s) Modal for Multi-Photo Posts */}
+        <PostPartialDeleteModal
+          post={partialDeletePost}
+          visible={Boolean(partialDeletePost)}
+          token={token}
+          onClose={() => setPartialDeletePost(null)}
+          onUpdated={(res) => {
+            if (res.deletedPost) {
+              setPosts((prev) => prev.filter((p) => p.id !== partialDeletePost?.id));
+            } else if (res.post) {
+              setPosts((prev) => prev.map((p) => (p.id === res.post.id ? res.post : p)));
+            }
+          }}
+        />
 
         {/* Post Comments GIF-Only Picker */}
         <StickerGifModal
