@@ -28,6 +28,7 @@ export function AuthProvider({ children }) {
   const [pendingRequests, setPendingRequests] = useState([]);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [notifBadgeCount, setNotifBadgeCount] = useState(0);
+  const [pendingGameInvite, setPendingGameInvite] = useState(null);
   const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -157,6 +158,16 @@ export function AuthProvider({ children }) {
           body: payload.body,
         });
       }
+    });
+
+    socket.on('memory_game_invite', (payload) => {
+      if (!payload || !payload.groupId) return;
+      setPendingGameInvite(payload);
+      triggerLocalChatBanner({
+        key: `game_invite_${payload.inviteId || Date.now()}`,
+        title: `${payload.groupName || 'Group'} • ${payload.gameName || 'Dive into Old Memories'}`,
+        body: `${payload.hostName || 'A friend'} invited you to play live!`,
+      });
     });
 
     const interval = setInterval(() => {
@@ -293,8 +304,13 @@ export function AuthProvider({ children }) {
     setPendingRequests([]);
     setUnreadChatCount(0);
     setNotifBadgeCount(0);
+    setPendingGameInvite(null);
     setStats({ friendsCount: 0, groupsCount: 0, photosCount: 0, bestStreak: 0 });
     await AsyncStorage.removeItem(TOKEN_KEY);
+  }
+
+  function clearPendingGameInvite() {
+    setPendingGameInvite(null);
   }
 
   return (
@@ -305,6 +321,8 @@ export function AuthProvider({ children }) {
         pendingRequests,
         unreadChatCount,
         notifBadgeCount,
+        pendingGameInvite,
+        clearPendingGameInvite,
         token,
         loading,
         login,

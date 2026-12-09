@@ -1,6 +1,11 @@
 import React from 'react';
-import { ActivityIndicator, View } from 'react-native';
-import { NavigationContainer, DefaultTheme, DarkTheme } from '@react-navigation/native';
+import { ActivityIndicator, Modal, Text, TouchableOpacity, View } from 'react-native';
+import {
+  NavigationContainer,
+  DefaultTheme,
+  DarkTheme,
+  createNavigationContainerRef,
+} from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -103,8 +108,10 @@ function MainTabs() {
   );
 }
 
+const navigationRef = createNavigationContainerRef();
+
 function RootNavigator() {
-  const { user, loading } = useAuth();
+  const { user, loading, pendingGameInvite, clearPendingGameInvite } = useAuth();
   const { theme } = useTheme();
 
   const navTheme = {
@@ -127,30 +134,137 @@ function RootNavigator() {
     );
   }
 
+  function handleAcceptGameInvite() {
+    const inv = pendingGameInvite;
+    clearPendingGameInvite();
+    if (!inv?.groupId) return;
+    if (navigationRef.isReady()) {
+      navigationRef.navigate('GroupDetail', {
+        groupId: inv.groupId,
+        groupName: inv.groupName || 'Group',
+        autoJoinMemoryGame: true,
+      });
+    }
+  }
+
   return (
-    <NavigationContainer theme={navTheme}>
-      <StatusBar style={theme.isDark ? 'light' : 'dark'} />
-      <Stack.Navigator
-        screenOptions={{
-          headerStyle: { backgroundColor: theme.surface },
-          headerShadowVisible: false,
-          headerTintColor: theme.ink,
-          headerTitleStyle: { fontWeight: '700', fontSize: 17 },
-          headerBackTitleVisible: false,
-        }}
+    <>
+      <NavigationContainer ref={navigationRef} theme={navTheme}>
+        <StatusBar style={theme.isDark ? 'light' : 'dark'} />
+        <Stack.Navigator
+          screenOptions={{
+            headerStyle: { backgroundColor: theme.surface },
+            headerShadowVisible: false,
+            headerTintColor: theme.ink,
+            headerTitleStyle: { fontWeight: '700', fontSize: 17 },
+            headerBackTitleVisible: false,
+          }}
+        >
+          {user ? (
+            <>
+              <Stack.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
+              <Stack.Screen name="GroupDetail" component={GroupDetailScreen} options={{ headerShown: false }} />
+              <Stack.Screen name="DirectChat" component={DirectChatScreen} />
+              <Stack.Screen name="CreateGroup" component={CreateGroupScreen} options={{ title: 'New Group' }} />
+            </>
+          ) : (
+            <Stack.Screen name="Login" component={LoginScreen} options={{ headerShown: false }} />
+          )}
+        </Stack.Navigator>
+      </NavigationContainer>
+
+      <Modal
+        visible={Boolean(user && pendingGameInvite)}
+        transparent
+        animationType="fade"
+        onRequestClose={clearPendingGameInvite}
       >
-        {user ? (
-          <>
-            <Stack.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
-            <Stack.Screen name="GroupDetail" component={GroupDetailScreen} options={{ headerShown: false }} />
-            <Stack.Screen name="DirectChat" component={DirectChatScreen} />
-            <Stack.Screen name="CreateGroup" component={CreateGroupScreen} options={{ title: 'New Group' }} />
-          </>
-        ) : (
-          <Stack.Screen name="Login" component={LoginScreen} options={{ headerShown: false }} />
-        )}
-      </Stack.Navigator>
-    </NavigationContainer>
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 23, 42, 0.72)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 24,
+          }}
+        >
+          <View
+            style={{
+              width: '100%',
+              maxWidth: 360,
+              borderRadius: 24,
+              backgroundColor: theme.surface,
+              borderWidth: 1,
+              borderColor: theme.border,
+              padding: 22,
+              gap: 12,
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 14,
+                  backgroundColor: theme.accent,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Text style={{ fontSize: 22 }}>🎲</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: theme.accent, fontSize: 11, fontWeight: '800', letterSpacing: 0.7 }}>
+                  LIVE GAME INVITATION
+                </Text>
+                <Text style={{ color: theme.ink, fontSize: 18, fontWeight: '900' }}>
+                  {pendingGameInvite?.gameName || 'Dive into Old Memories'}
+                </Text>
+              </View>
+            </View>
+
+            <Text style={{ color: theme.textMuted, fontSize: 14, lineHeight: 20 }}>
+              <Text style={{ color: theme.ink, fontWeight: '800' }}>
+                {pendingGameInvite?.hostName || 'A friend'}
+              </Text>{' '}
+              started a live rewind session in{' '}
+              <Text style={{ color: theme.ink, fontWeight: '800' }}>
+                {pendingGameInvite?.groupName || 'your group'}
+              </Text>
+              . Join to watch dice-rolled memories, chat, and talk live!
+            </Text>
+
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
+              <TouchableOpacity
+                onPress={clearPendingGameInvite}
+                style={{
+                  flex: 1,
+                  paddingVertical: 13,
+                  borderRadius: 14,
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ color: theme.textMuted, fontWeight: '700' }}>Dismiss</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={handleAcceptGameInvite}
+                style={{
+                  flex: 1.5,
+                  paddingVertical: 13,
+                  borderRadius: 14,
+                  backgroundColor: theme.accent,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ color: '#fff', fontWeight: '800' }}>Accept & Join Live</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </>
   );
 }
 

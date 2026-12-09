@@ -108,6 +108,31 @@ router.get('/:groupId/messages', authenticateToken, (req, res) => {
   res.json({ messages });
 });
 
+// Live voice burst for "Dive into Old Memories" game (free for all group members during game)
+router.post('/:groupId/memory-voice', authenticateToken, uploadVoice.single('audio'), (req, res) => {
+  const groupId = Number(req.params.groupId);
+  if (!ensureGroupMember(groupId, req.user.id)) {
+    return res.status(403).json({ error: 'Not a member of this group' });
+  }
+  if (!req.file) {
+    return res.status(400).json({ error: 'Audio file is required' });
+  }
+  const voiceUrl = `/uploads/voice/${req.file.filename}`;
+  const durationSec = Math.max(1, Number(req.body?.durationSec || 1));
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to(`memory_game_${groupId}`).emit('memory_game_voice_clip', {
+      id: `mv_${Date.now()}_${req.user.id}`,
+      senderId: req.user.id,
+      senderName: req.user.name,
+      audioUrl: voiceUrl,
+      durationSec,
+    });
+  }
+  res.status(201).json({ audioUrl: voiceUrl, durationSec });
+});
+
 // Send a voice message (CircleSpace Pro feature)
 router.post('/:groupId/voice', authenticateToken, uploadVoice.single('audio'), (req, res) => {
   const groupId = Number(req.params.groupId);

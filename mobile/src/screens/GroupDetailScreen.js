@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   StyleSheet,
   FlatList,
+  SectionList,
   Modal,
   Alert,
   ScrollView,
@@ -38,6 +39,7 @@ import FilteredPhoto, { PHOTO_FILTERS } from '../components/FilteredPhoto';
 import Avatar from '../components/Avatar';
 import UserProfileModal from '../components/UserProfileModal';
 import StoryViewerModal from '../components/StoryViewerModal';
+import MemoryGameModal from '../components/MemoryGameModal';
 import ChatMediaViewerModal, {
   isImageFile,
   isVideoFile,
@@ -74,8 +76,71 @@ function toFileUri(uri) {
   return uri.startsWith('file://') || uri.startsWith('content://') ? uri : `file://${uri}`;
 }
 
+function parseUtcDate(dateStr) {
+  if (!dateStr) return null;
+  const normalized = String(dateStr).includes('T')
+    ? String(dateStr)
+    : `${String(dateStr).replace(' ', 'T')}Z`;
+  const d = new Date(normalized);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function getLocalDayKey(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatDateSectionLabel(d) {
+  if (!d) return 'Earlier';
+  const now = new Date();
+  const todayKey = getLocalDayKey(now);
+  const yest = new Date(now);
+  yest.setDate(now.getDate() - 1);
+  const yestKey = getLocalDayKey(yest);
+  const targetKey = getLocalDayKey(d);
+  if (targetKey === todayKey) return 'Today';
+  if (targetKey === yestKey) return 'Yesterday';
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${d.getDate()} ${months[d.getMonth()]}`;
+  }
+  return `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+function buildPhotoSections(photosList) {
+  const groups = new Map();
+  for (const item of photosList || []) {
+    const d = parseUtcDate(item.created_at);
+    const key = d ? getLocalDayKey(d) : 'unknown';
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        title: formatDateSectionLabel(d),
+        items: [],
+      });
+    }
+    groups.get(key).items.push(item);
+  }
+  const sections = [];
+  for (const g of groups.values()) {
+    const rows = [];
+    for (let i = 0; i < g.items.length; i += 3) {
+      rows.push(g.items.slice(i, i + 3));
+    }
+    sections.push({
+      key: g.key,
+      title: g.title,
+      count: g.items.length,
+      data: rows,
+    });
+  }
+  return sections;
+}
+
 export default function GroupDetailScreen({ route, navigation }) {
-  const { groupId, groupName } = route.params;
+  const { groupId, groupName, autoJoinMemoryGame } = route.params;
   const { user, token, setActiveChat, fetchNotifications } = useAuth();
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
@@ -104,6 +169,14 @@ export default function GroupDetailScreen({ route, navigation }) {
   const [selectedFilter, setSelectedFilter] = useState('original');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [previewPhoto, setPreviewPhoto] = useState(null);
+
+  // Date-grouped photos & Live Memory Game
+  const [gamesPopupVisible, setGamesPopupVisible] = useState(false);
+  const [memoryGameModalVisible, setMemoryGameModalVisible] = useState(false);
+  const [memoryGameState, setMemoryGameState] = useState(null);
+  const [incomingGameVoiceClip, setIncomingGameVoiceClip] = useState(null);
+  const autoJoinedRef = useRef(false);
+  const photoSections = useMemo(() => buildPhotoSections(photos), [photos]);
 
   // Voice recording & playback
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
@@ -152,13 +225,14 @@ export default function GroupDetailScreen({ route, navigation }) {
 
   const loadAll = useCallback(async () => {
     try {
-      const [mData, pData, plData, pollData, gData, fData] = await Promise.all([
+      const [mData, pData, plData, pollData, gData, fData, gameData] = await Promise.all([
         apiFetch(`/api/groups/${groupId}/messages`, { token }),
         apiFetch(`/api/groups/${groupId}/photos`, { token }),
         apiFetch(`/api/groups/${groupId}/plans`, { token }),
         apiFetch(`/api/groups/${groupId}/polls`, { token }),
         apiFetch(`/api/groups/${groupId}`, { token }),
         apiFetch('/api/friends', { token }),
+        apiFetch(`/api/groups/${groupId}/memory-game`, { token }).catch(() => ({ game: null })),
       ]);
       setMessages(mData.messages || []);
       setPhotos(pData.photos || []);
@@ -168,6 +242,7 @@ export default function GroupDetailScreen({ route, navigation }) {
       setMembers(gData.members || []);
       setMyRole(gData.myRole || 'member');
       setAllFriends(fData.friends || []);
+      setMemoryGameState(gameData?.game || null);
       fetchNotifications(token);
     } catch (err) {
       Alert.alert('Error', err.message);
@@ -186,6 +261,13 @@ export default function GroupDetailScreen({ route, navigation }) {
 
     socket.on('connect', () => {
       socket.emit('join_group', groupId);
+      if (autoJoinMemoryGame && !autoJoinedRef.current) {
+        autoJoinedRef.current = true;
+        setActiveTab('photos');
+        socket.emit('memory_game_join', { groupId });
+        setMemoryGameModalVisible(true);
+        navigation.setParams({ autoJoinMemoryGame: false });
+      }
     });
 
     socket.on('receive_message', (msg) => {
@@ -201,6 +283,42 @@ export default function GroupDetailScreen({ route, navigation }) {
 
     socket.on('delete_message', ({ messageId }) => {
       setMessages((prev) => prev.filter((m) => m.id !== messageId));
+    });
+
+    socket.on('memory_game_state', (state) => {
+      if (state && Number(state.groupId) === Number(groupId)) {
+        setMemoryGameState(state);
+      }
+    });
+
+    socket.on('memory_game_rolled', (state) => {
+      if (state && Number(state.groupId) === Number(groupId)) {
+        setMemoryGameState(state);
+      }
+    });
+
+    socket.on('memory_game_chat_msg', (msg) => {
+      if (!msg) return;
+      setMemoryGameState((prev) => {
+        if (!prev) return prev;
+        const exists = (prev.chatMessages || []).some((m) => m.id === msg.id);
+        if (exists) return prev;
+        return {
+          ...prev,
+          chatMessages: [...(prev.chatMessages || []).slice(-49), msg],
+        };
+      });
+    });
+
+    socket.on('memory_game_voice_clip', (clip) => {
+      if (clip) setIncomingGameVoiceClip(clip);
+    });
+
+    socket.on('memory_game_ended', (payload) => {
+      if (payload && Number(payload.groupId) === Number(groupId)) {
+        setMemoryGameState(null);
+        setMemoryGameModalVisible(false);
+      }
     });
 
     return () => {
@@ -562,6 +680,35 @@ export default function GroupDetailScreen({ route, navigation }) {
         },
       },
     ]);
+  }
+
+  useEffect(() => {
+    if (autoJoinMemoryGame && socketRef.current?.connected) {
+      setActiveTab('photos');
+      socketRef.current.emit('memory_game_join', { groupId });
+      setMemoryGameModalVisible(true);
+      navigation.setParams({ autoJoinMemoryGame: false });
+    }
+  }, [autoJoinMemoryGame, groupId, navigation]);
+
+  function startDiveIntoMemories() {
+    setGamesPopupVisible(false);
+    if (!socketRef.current?.connected) {
+      Alert.alert('Connecting', 'Please wait a moment for live connection and try again.');
+      return;
+    }
+    socketRef.current.emit('memory_game_start', { groupId, datePreset: 'all' });
+    setMemoryGameModalVisible(true);
+  }
+
+  function joinActiveMemoryGame() {
+    setGamesPopupVisible(false);
+    if (!socketRef.current?.connected) {
+      Alert.alert('Connecting', 'Please wait a moment for live connection and try again.');
+      return;
+    }
+    socketRef.current.emit('memory_game_join', { groupId });
+    setMemoryGameModalVisible(true);
   }
 
   function confirmDeleteMessage(messageId) {
@@ -1087,17 +1234,46 @@ export default function GroupDetailScreen({ route, navigation }) {
         </View>
       )}
 
-      {/* PHOTO WALL TAB */}
+      {/* PHOTO WALL TAB (Date-grouped Memories + Play Game) */}
       {activeTab === 'photos' && (
         <View style={{ flex: 1 }}>
-          <View style={[styles.streakBanner, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
-            <Text style={[styles.streakTitle, { color: theme.ink }]}>
-              🔥 {groupInfo.streak_count || 0} Day Group Streak
-            </Text>
-            <Text style={[styles.streakSub, { color: theme.textMuted }]}>
-              Post a photo daily with your friends to keep your streak alive!
-            </Text>
+          <View style={[styles.streakBanner, { backgroundColor: theme.surface, borderBottomColor: theme.border, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.streakTitle, { color: theme.ink }]}>
+                🔥 {groupInfo.streak_count || 0} Day Group Streak
+              </Text>
+              <Text style={[styles.streakSub, { color: theme.textMuted }]}>
+                Photos from Wall & Group Chat • {photos.length} memories
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={[styles.playGameBtn, { backgroundColor: theme.accent }]}
+              onPress={() => setGamesPopupVisible(true)}
+            >
+              <Ionicons name="game-controller" size={16} color="#fff" />
+              <Text style={styles.playGameBtnText}>Play Game</Text>
+            </TouchableOpacity>
           </View>
+
+          {memoryGameState && (
+            <TouchableOpacity
+              style={[styles.liveGameBanner, { backgroundColor: theme.accent + '1E', borderColor: theme.accent + '55' }]}
+              onPress={joinActiveMemoryGame}
+            >
+              <Text style={{ fontSize: 16 }}>🎲</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '800' }}>
+                  Dive into Old Memories is LIVE!
+                </Text>
+                <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                  Hosted by {memoryGameState.hostName} • {memoryGameState.participants?.length || 1} in room
+                </Text>
+              </View>
+              <View style={[styles.joinPillBtn, { backgroundColor: theme.accent }]}>
+                <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>Join Live</Text>
+              </View>
+            </TouchableOpacity>
+          )}
 
           <View style={styles.photoActionRow}>
             <TouchableOpacity
@@ -1118,42 +1294,64 @@ export default function GroupDetailScreen({ route, navigation }) {
             </TouchableOpacity>
           </View>
 
-          <FlatList
-            data={photos}
-            numColumns={3}
-            keyExtractor={(item) => String(item.id)}
+          <SectionList
+            sections={photoSections}
+            keyExtractor={(row, idx) => row.map((r) => r.id).join('_') + '_' + idx}
+            stickySectionHeadersEnabled={false}
             contentContainerStyle={{ paddingHorizontal: 10, paddingBottom: Math.max(insets.bottom, 24) }}
             ListEmptyComponent={
               <View style={styles.emptyBox}>
                 <Ionicons name="images-outline" size={34} color={theme.placeholder} />
                 <Text style={[styles.emptyCenter, { color: theme.textMuted }]}>
-                  Shared photo wall is empty. Upload memories with Retro filters!
+                  No group memories yet. Upload photos here or send photos in group chat!
                 </Text>
               </View>
             }
-            renderItem={({ item }) => (
-              <TouchableOpacity
-                style={[styles.photoTile, { backgroundColor: theme.surfaceMuted }]}
-                onPress={() => setPreviewPhoto(item)}
-                onLongPress={() => {
-                  if (item.uploaded_by === user.id || myRole === 'admin') {
-                    deletePhoto(item.id);
-                  }
-                }}
-              >
-                <FilteredPhoto
-                  uri={resolveMediaUrl(item.image_url)}
-                  filter={item.filter || 'original'}
-                  style={styles.photoImg}
-                />
-                {item.reactions?.length > 0 && (
-                  <View style={styles.photoBadgeOverlay}>
-                    <Text style={styles.photoBadgeText}>
-                      {item.reactions[0].emoji} {item.reactions.reduce((acc, r) => acc + r.count, 0)}
-                    </Text>
-                  </View>
-                )}
-              </TouchableOpacity>
+            renderSectionHeader={({ section }) => (
+              <View style={styles.dateSectionHeader}>
+                <Text style={[styles.dateSectionTitle, { color: theme.ink }]}>{section.title}</Text>
+                <Text style={[styles.dateSectionCount, { color: theme.textMuted }]}>
+                  {section.count} {section.count === 1 ? 'photo' : 'photos'}
+                </Text>
+              </View>
+            )}
+            renderItem={({ item: row }) => (
+              <View style={styles.photoGridRow}>
+                {row.map((item) => (
+                  <TouchableOpacity
+                    key={String(item.id)}
+                    style={[styles.photoTile, { backgroundColor: theme.surfaceMuted }]}
+                    onPress={() => setPreviewPhoto(item)}
+                    onLongPress={() => {
+                      if (item.uploaded_by === user.id || myRole === 'admin') {
+                        if (item.source === 'chat' && item.rawMessageId) {
+                          confirmDeleteMessage(item.rawMessageId);
+                        } else {
+                          deletePhoto(item.id);
+                        }
+                      }
+                    }}
+                  >
+                    <FilteredPhoto
+                      uri={resolveMediaUrl(item.image_url)}
+                      filter={item.filter || 'original'}
+                      style={styles.photoImg}
+                    />
+                    {item.source === 'chat' && (
+                      <View style={styles.chatSourceBadge}>
+                        <Ionicons name="chatbubble" size={10} color="#fff" />
+                      </View>
+                    )}
+                    {item.reactions?.length > 0 && (
+                      <View style={styles.photoBadgeOverlay}>
+                        <Text style={styles.photoBadgeText}>
+                          {item.reactions[0].emoji} {item.reactions.reduce((acc, r) => acc + r.count, 0)}
+                        </Text>
+                      </View>
+                    )}
+                  </TouchableOpacity>
+                ))}
+              </View>
             )}
           />
         </View>
@@ -1456,24 +1654,40 @@ export default function GroupDetailScreen({ route, navigation }) {
               />
               {!!previewPhoto.caption && <Text style={styles.fullCaption}>{previewPhoto.caption}</Text>}
               <View style={styles.reactionBar}>
-                {REACTION_EMOJIS.map((emoji) => {
-                  const found = previewPhoto.reactions?.find((r) => r.emoji === emoji);
-                  return (
-                    <TouchableOpacity
-                      key={emoji}
-                      style={[styles.reactChip, found?.reacted_by_me && { backgroundColor: theme.accent }]}
-                      onPress={() => toggleReaction(previewPhoto.id, emoji)}
-                    >
-                      <Text style={{ color: '#fff', fontSize: 15 }}>
-                        {emoji} {found?.count || 0}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
+                {previewPhoto.source !== 'chat' ? (
+                  REACTION_EMOJIS.map((emoji) => {
+                    const found = previewPhoto.reactions?.find((r) => r.emoji === emoji);
+                    return (
+                      <TouchableOpacity
+                        key={emoji}
+                        style={[styles.reactChip, found?.reacted_by_me && { backgroundColor: theme.accent }]}
+                        onPress={() => toggleReaction(previewPhoto.id, emoji)}
+                      >
+                        <Text style={{ color: '#fff', fontSize: 15 }}>
+                          {emoji} {found?.count || 0}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })
+                ) : (
+                  <View style={styles.reactChip}>
+                    <Text style={{ color: '#cbd5e1', fontSize: 12, fontWeight: '700' }}>
+                      Sent in Group Chat
+                    </Text>
+                  </View>
+                )}
                 {(previewPhoto.uploaded_by === user.id || myRole === 'admin') && (
                   <TouchableOpacity
                     style={[styles.reactChip, { backgroundColor: theme.danger, flexDirection: 'row', alignItems: 'center', gap: 5 }]}
-                    onPress={() => deletePhoto(previewPhoto.id)}
+                    onPress={() => {
+                      if (previewPhoto.source === 'chat' && previewPhoto.rawMessageId) {
+                        const msgId = previewPhoto.rawMessageId;
+                        setPreviewPhoto(null);
+                        confirmDeleteMessage(msgId);
+                      } else {
+                        deletePhoto(previewPhoto.id);
+                      }
+                    }}
                   >
                     <Ionicons name="trash-outline" size={16} color="#fff" />
                     <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>Delete</Text>
@@ -1761,6 +1975,109 @@ export default function GroupDetailScreen({ route, navigation }) {
         visible={Boolean(sharedStoryUser)}
         onClose={() => setSharedStoryUser(null)}
       />
+
+      {/* Games Popup Modal */}
+      <Modal
+        visible={gamesPopupVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setGamesPopupVisible(false)}
+      >
+        <TouchableOpacity
+          activeOpacity={1}
+          style={styles.modalBackdrop}
+          onPress={() => setGamesPopupVisible(false)}
+        >
+          <TouchableOpacity
+            activeOpacity={1}
+            style={[styles.modalCard, { backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border }]}
+          >
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <Text style={[styles.modalTitle, { color: theme.ink, marginBottom: 0 }]}>🎮 Group Games</Text>
+              <TouchableOpacity onPress={() => setGamesPopupVisible(false)}>
+                <Ionicons name="close" size={22} color={theme.textMuted} />
+              </TouchableOpacity>
+            </View>
+            <Text style={{ color: theme.textMuted, fontSize: 12, marginBottom: 14 }}>
+              Invite everyone in {groupInfo.name} to play together live!
+            </Text>
+
+            <View
+              style={{
+                borderRadius: 16,
+                borderWidth: 1,
+                borderColor: theme.accent + '44',
+                backgroundColor: theme.surfaceMuted,
+                padding: 15,
+                gap: 10,
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                <View
+                  style={{
+                    width: 48,
+                    height: 48,
+                    borderRadius: 14,
+                    backgroundColor: theme.accent,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Text style={{ fontSize: 24 }}>🎲</Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: theme.ink, fontSize: 16, fontWeight: '900' }}>
+                    Dive into Old Memories
+                  </Text>
+                  <Text style={{ color: theme.accent, fontSize: 11, fontWeight: '700' }}>
+                    {photos.length} group & chat photos ready to rewind
+                  </Text>
+                </View>
+              </View>
+
+              <Text style={{ color: theme.textMuted, fontSize: 12, lineHeight: 18 }}>
+                Pick a month, year, or custom date range. Roll the dice to relive random old photos from this group together on everyone’s screen with live text & voice!
+              </Text>
+
+              {memoryGameState ? (
+                <TouchableOpacity
+                  style={[styles.primaryModalBtn, { backgroundColor: theme.accent, alignItems: 'center', paddingVertical: 12 }]}
+                  onPress={joinActiveMemoryGame}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>
+                    Join Live Game ({memoryGameState.participants?.length || 1} playing)
+                  </Text>
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity
+                  style={[styles.primaryModalBtn, { backgroundColor: theme.accent, alignItems: 'center', paddingVertical: 12 }]}
+                  onPress={startDiveIntoMemories}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>
+                    Start & Invite Group Members
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
+
+      <MemoryGameModal
+        visible={memoryGameModalVisible}
+        groupId={groupId}
+        groupName={groupInfo.name || groupName}
+        user={user}
+        token={token}
+        socketRef={socketRef}
+        gameState={memoryGameState}
+        incomingVoiceClip={incomingGameVoiceClip}
+        onClearIncomingVoice={() => setIncomingGameVoiceClip(null)}
+        onClose={() => {
+          socketRef.current?.emit('memory_game_leave', { groupId });
+          setMemoryGameModalVisible(false);
+        }}
+      />
     </KeyboardAvoidingView>
   );
 
@@ -1840,6 +2157,53 @@ const styles = StyleSheet.create({
   },
   photoBtnPrimaryText: { fontWeight: '600', fontSize: 14 },
   photoTile: { width: GRID_TILE_SIZE, height: GRID_TILE_SIZE, margin: 2, borderRadius: 6, overflow: 'hidden' },
+  photoGridRow: { flexDirection: 'row', alignItems: 'center' },
+  dateSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 14,
+    paddingBottom: 6,
+    paddingHorizontal: 4,
+  },
+  dateSectionTitle: { fontSize: 15, fontWeight: '800' },
+  dateSectionCount: { fontSize: 11, fontWeight: '600' },
+  chatSourceBadge: {
+    position: 'absolute',
+    top: 5,
+    left: 5,
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  playGameBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 18,
+  },
+  playGameBtnText: { color: '#fff', fontSize: 12, fontWeight: '800' },
+  liveGameBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginHorizontal: 12,
+    marginTop: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  joinPillBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+  },
   photoImg: { width: '100%', height: '100%' },
   photoBadgeOverlay: {
     position: 'absolute',

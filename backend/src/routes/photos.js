@@ -55,14 +55,13 @@ function updateGroupDailyStreak(groupId) {
   return nextStreak;
 }
 
-// List all photos in a group's Photo Wall
-router.get('/:groupId/photos', authenticateToken, (req, res) => {
-  const groupId = Number(req.params.groupId);
-  if (!ensureGroupMember(groupId, req.user.id)) {
-    return res.status(403).json({ error: 'Not a member of this group' });
-  }
+function isChatImageUrl(name = '') {
+  return /\.(jpg|jpeg|png|gif|webp|heic)(\?|$)/i.test(String(name));
+}
 
-  const photos = db
+// Unified group memories helper: merges Photo Wall uploads + images shared inside Group Chat messages
+export function getAllGroupMemories(groupId, viewerId) {
+  const wallPhotos = db
     .prepare(
       `SELECT p.*, u.name AS uploader_name, u.username AS uploader_username,
               u.avatar_color AS uploader_color, u.avatar_url AS uploader_avatar
@@ -71,23 +70,64 @@ router.get('/:groupId/photos', authenticateToken, (req, res) => {
        WHERE p.group_id = ?
        ORDER BY p.id DESC`
     )
-    .all(groupId);
+    .all(groupId)
+    .map((photo) => {
+      const reactions = db
+        .prepare(
+          `SELECT emoji, COUNT(*) AS count,
+             MAX(CASE WHEN user_id = ? THEN 1 ELSE 0 END) AS reacted_by_me
+           FROM photo_reactions
+           WHERE photo_id = ?
+           GROUP BY emoji`
+        )
+        .all(viewerId, photo.id);
+      return { ...photo, source: 'wall', reactions };
+    });
 
-  const enriched = photos.map((photo) => {
-    const reactions = db
-      .prepare(
-        `SELECT emoji, COUNT(*) AS count,
-           MAX(CASE WHEN user_id = ? THEN 1 ELSE 0 END) AS reacted_by_me
-         FROM photo_reactions
-         WHERE photo_id = ?
-         GROUP BY emoji`
-      )
-      .all(req.user.id, photo.id);
+  const chatFiles = db
+    .prepare(
+      `SELECT m.id, m.group_id, m.sender_id AS uploaded_by, m.file_url AS image_url,
+              m.file_name, m.content, m.type, m.created_at,
+              u.name AS uploader_name, u.username AS uploader_username,
+              u.avatar_color AS uploader_color, u.avatar_url AS uploader_avatar
+       FROM messages m
+       JOIN users u ON u.id = m.sender_id
+       WHERE m.group_id = ? AND m.file_url != '' AND m.shared_story_id IS NULL
+       ORDER BY m.id DESC`
+    )
+    .all(groupId)
+    .filter((m) => m.type === 'photo' || isChatImageUrl(m.file_name || m.image_url))
+    .map((m) => ({
+      id: `chat_${m.id}`,
+      rawMessageId: m.id,
+      group_id: m.group_id,
+      uploaded_by: m.uploaded_by,
+      image_url: m.image_url,
+      caption: m.content && m.content !== m.file_name ? m.content : '',
+      filter: 'original',
+      created_at: m.created_at,
+      uploader_name: m.uploader_name,
+      uploader_username: m.uploader_username,
+      uploader_color: m.uploader_color,
+      uploader_avatar: m.uploader_avatar,
+      source: 'chat',
+      reactions: [],
+    }));
 
-    return { ...photo, reactions };
-  });
+  const combined = [...wallPhotos, ...chatFiles];
+  combined.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  return combined;
+}
 
-  res.json({ photos: enriched });
+// List all photos in a group (Photo Wall + Chat Gallery images sorted newest-first for Date sections & Memory Game)
+router.get('/:groupId/photos', authenticateToken, (req, res) => {
+  const groupId = Number(req.params.groupId);
+  if (!ensureGroupMember(groupId, req.user.id)) {
+    return res.status(403).json({ error: 'Not a member of this group' });
+  }
+
+  const photos = getAllGroupMemories(groupId, req.user.id);
+  res.json({ photos });
 });
 
 // Upload a photo to the group's Photo Wall (supports multipart file OR base64 JSON, unlimited for all plans)
