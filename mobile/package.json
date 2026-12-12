@@ -29,6 +29,7 @@
     "expo-auth-session": "~58.0.20",
     "expo-camera": "~58.0.14",
     "expo-crypto": "~58.0.9",
+    "expo-dev-client": "~58.0.23",
     "expo-document-picker": "~58.0.5",
     "expo-font": "^58.0.12",
     "expo-image-picker": "~58.0.10",
@@ -46,9 +47,10 @@
     "socket.io-client": "^4.8.4"
   },
   "scripts": {
-    "start": "expo start",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
+    "start": "expo start --dev-client",
+    "android": "expo run:android",
+    "prebuild:android": "expo prebuild --platform android",
+    "ios": "expo run:ios",
     "web": "expo start --web"
   },
   "private": true
