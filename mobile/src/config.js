@@ -4,13 +4,10 @@ import Constants from 'expo-constants';
 const SERVER_URL_KEY = 'circlespace_server_url';
 const GOOGLE_CLIENT_KEY = 'circlespace_google_client_id';
 
-// If you deploy backend to Render.com, replace this fallback URL with your Render URL!
-const DEPLOYED_FALLBACK_URL = '';
+// Production Render backend URL (used automatically by standalone APK when Expo Go hostUri is absent)
+const DEPLOYED_FALLBACK_URL = 'https://circlespace-api.onrender.com';
 
 function getDefaultServerUrl() {
-  if (DEPLOYED_FALLBACK_URL) {
-    return DEPLOYED_FALLBACK_URL;
-  }
   const hostUri =
     Constants.expoConfig?.hostUri ||
     Constants.manifest2?.extra?.expoGo?.debuggerHost ||
@@ -22,7 +19,7 @@ function getDefaultServerUrl() {
       return `http://${host}:4000`;
     }
   }
-  return 'http://localhost:4000';
+  return DEPLOYED_FALLBACK_URL || 'http://localhost:4000';
 }
 
 let cachedUrl = getDefaultServerUrl();
