@@ -5,7 +5,7 @@ const SERVER_URL_KEY = 'circlespace_server_url';
 const GOOGLE_CLIENT_KEY = 'circlespace_google_client_id';
 
 // Production Render backend URL (used automatically by standalone APK when Expo Go hostUri is absent)
-const DEPLOYED_FALLBACK_URL = 'https://circlespace-api.onrender.com';
+const DEPLOYED_FALLBACK_URL = 'https://friends-space.onrender.com';
 
 function getDefaultServerUrl() {
   const hostUri =
