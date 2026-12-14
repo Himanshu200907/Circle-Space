@@ -114,7 +114,7 @@ export function AuthProvider({ children }) {
         await Notifications.requestPermissionsAsync();
         if (Platform.OS === 'android') {
           await Notifications.setNotificationChannelAsync('default', {
-            name: 'CircleSpace Messages',
+            name: 'FriendSpace Messages',
             importance: Notifications.AndroidImportance.MAX,
             vibrationPattern: [0, 200, 120, 200],
             sound: 'default',

@@ -20,8 +20,8 @@ export function CommonQuestions() {
       <Accordion type="single" collapsible className="landing-faq">
         {[
           [
-            "What makes CircleSpace different?",
-            "CircleSpace is designed around your real friendships — private circles, shared stories, and memories that don't need a public audience. Less performing for a feed. More being yourself with your people.",
+            "What makes FriendSpace different?",
+            "FriendSpace is designed around your real friendships — private circles, shared stories, and memories that don't need a public audience. Less performing for a feed. More being yourself with your people.",
           ],
           [
             "How does the weekly journal work?",
@@ -41,7 +41,7 @@ export function CommonQuestions() {
           ],
           [
             "Is the app free?",
-            "Yes — CircleSpace is free to join, with the APK download, PWA install, and this web preview all included. No ads, no algorithmic feed.",
+            "Yes — FriendSpace is free to join, with the APK download, PWA install, and this web preview all included. No ads, no algorithmic feed.",
           ],
         ].map(([q, a], i) => (
           <AccordionItem value={`q-${i}`} key={q}>

@@ -1,4 +1,4 @@
-# CircleSpace — Private Spaces & Memories App
+# FriendSpace — Private Spaces & Memories App
 
 > *"Create memories with us and your friends"*
 
@@ -16,7 +16,7 @@ A full-stack mobile application built with **React Native (Expo)** and **Node.js
 - **Unlimited Photo Wall + Retro Filters + Streaks:** Camera/gallery upload, 6 retro filters, emoji reactions, and daily group photo streaks
 - **Plans & RSVP:** Create group hangout plans with Going / Maybe / Can't responses
 - **Themes & Profiles:** 5 saved Light/Dark/Retro themes, custom DP, bio, birthday, and status
-- **Subscription Model:** Free plan (Unlimited Photo Wall, up to 3 groups) vs CircleSpace Pro
+- **Subscription Model:** Free plan (Unlimited Photo Wall, up to 3 groups) vs FriendSpace Pro
 
 ## How to Run Locally
 1. **Start Backend:**

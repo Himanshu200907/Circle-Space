@@ -1490,8 +1490,10 @@
   accent-color: var(--primary);
 }
 .postcard-board {
+  --postcard-width: 200px;
+  --postcard-height: 180px;
   position: relative;
-  min-height: 380px;
+  height: 440px;
   background: radial-gradient(
     color-mix(in oklab, var(--ink) 9%, transparent) 1px,
     transparent 1.4px
@@ -1503,31 +1505,39 @@
 }
 .postcard {
   position: absolute;
-  width: 240px;
+  width: var(--postcard-width);
+  height: var(--postcard-height);
   background: var(--photo-paper);
   border: 1px solid color-mix(in oklab, var(--ink) 16%, transparent);
   box-shadow: 0 14px 30px rgba(28, 26, 21, 0.25);
   padding: 9px 9px 12px;
-  transform: rotate(var(--tilt));
+  text-align: left;
+  color: var(--ink);
+  touch-action: none;
+  user-select: none;
   cursor: grab;
   transition: box-shadow 0.25s;
 }
 .postcard img {
   width: 100%;
-  aspect-ratio: 16/10;
+  height: calc(var(--postcard-height) - 65px);
   object-fit: cover;
+  pointer-events: none;
 }
 .postcard-meta {
   display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 8px;
+  flex-direction: column;
+  gap: 3px;
   padding-top: 9px;
 }
 .postcard-meta strong {
   font-family: var(--font-display);
   font-size: 15px;
   font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .postcard-meta span {
   font-family: var(--font-mono);
@@ -1537,7 +1547,7 @@
 }
 .postcard-pin {
   position: absolute;
-  top: -7px;
+  top: 3px;
   left: 50%;
   width: 14px;
   height: 14px;
@@ -1548,6 +1558,78 @@
     color-mix(in oklab, var(--signal) 55%, var(--ink))
   );
   box-shadow: 0 3px 5px rgba(0, 0, 0, 0.35);
+}
+.postcard[data-dragging="true"] {
+  cursor: grabbing;
+  box-shadow: var(--shadow-photo);
+}
+.postcard:focus-visible {
+  outline: 3px solid var(--primary);
+  outline-offset: -3px;
+}
+.postcard-toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin-top: 18px;
+  color: var(--ink);
+  text-align: center;
+}
+.postcard-toolbar p {
+  font-size: 12px;
+}
+.postcard-toolbar span {
+  font-size: 10px;
+  opacity: 0.65;
+}
+.postcard-add {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+}
+.postcard-picker {
+  width: min(540px, calc(100% - 32px));
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  background: var(--paper);
+  color: var(--ink);
+}
+.postcard-picker h2 {
+  font-family: var(--font-display);
+  font-size: 28px;
+}
+.postcard-picker > p {
+  color: var(--ink);
+  opacity: 0.75;
+  line-height: 1.6;
+}
+.postcard-collection {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.postcard-collection button {
+  background: var(--photo-paper);
+  padding: 7px;
+  border: 1px solid color-mix(in oklab, var(--ink) 20%, transparent);
+  cursor: pointer;
+  text-align: left;
+}
+.postcard-collection button:hover,
+.postcard-collection button:focus-visible {
+  outline: 2px solid var(--primary);
+}
+.postcard-collection img {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+}
+.postcard-collection span {
+  display: block;
+  margin-top: 7px;
+  font-family: var(--font-script);
+  font-size: 18px;
 }
 .journal-lock {
   display: flex;
@@ -2123,15 +2205,12 @@
     align-items: flex-start;
   }
   .postcard-board {
-    min-height: 0;
-    padding: 16px;
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 16px;
+    --postcard-width: 140px;
+    --postcard-height: 154px;
+    height: 400px;
   }
   .postcard {
-    position: static;
-    width: 100%;
+    padding: 7px;
   }
   .bento-section {
     padding: 60px 0;

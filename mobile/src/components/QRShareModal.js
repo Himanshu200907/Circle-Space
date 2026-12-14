@@ -13,7 +13,7 @@ export default function QRShareModal({ user, visible, onClose }) {
 
   async function handleExternalShare() {
     await Share.share({
-      message: `Connect with me on CircleSpace!\nUsername: @${user.username}\nInvite code (for external apps): ${user.invite_code}\nProfile link: ${qrPayload}`,
+      message: `Connect with me on FriendSpace!\nUsername: @${user.username}\nInvite code (for external apps): ${user.invite_code}\nProfile link: ${qrPayload}`,
     });
   }
 
@@ -34,7 +34,7 @@ export default function QRShareModal({ user, visible, onClose }) {
           </View>
 
           <Text style={[styles.hint, { color: theme.textMuted }]}>
-            Friends can scan this QR code inside CircleSpace or search @{user.username}.
+            Friends can scan this QR code inside FriendSpace or search @{user.username}.
           </Text>
 
           <TouchableOpacity

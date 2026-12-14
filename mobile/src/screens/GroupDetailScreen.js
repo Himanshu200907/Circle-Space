@@ -464,7 +464,7 @@ export default function GroupDetailScreen({ route, navigation }) {
 
   async function startRecording() {
     if (user?.subscription_tier !== 'pro') {
-      Alert.alert('Pro Feature', 'Voice messages are available on CircleSpace Pro (₹99/mo).', [
+      Alert.alert('Pro Feature', 'Voice messages are available on FriendSpace Pro (₹99/mo).', [
         { text: 'Not Now', style: 'cancel' },
         { text: 'Upgrade', onPress: () => navigation.navigate('MainTabs', { screen: 'Profile' }) },
       ]);

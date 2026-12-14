@@ -114,7 +114,7 @@ export default function App() {
   if (loading) {
     return (
       <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center' }}>
-        <div>Loading CircleSpace Web...</div>
+        <div>Loading FriendSpace Web...</div>
       </div>
     );
   }
@@ -135,8 +135,8 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand-wrap">
-          <div className="brand-badge">CS</div>
-          <span>CircleSpace</span>
+          <div className="brand-badge">FS</div>
+          <span>FriendSpace</span>
         </div>
 
         <nav className="nav-links">

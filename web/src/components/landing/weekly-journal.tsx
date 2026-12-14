@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { motion } from "framer-motion";
 import { Dices, LockKeyhole, Camera, Music2, MapPin } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { photos, type Photo } from "@/lib/photos";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { PostcardBoard } from "./postcard-board";
 
 /* ------------------------- film-strip weeks ------------------------- */
 
@@ -85,7 +85,7 @@ function WeekStrip({
       <div className="film-footer">
         <span>{week.stamp}</span>
         <span className="film-title-note">{week.note}</span>
-        <span>CIRCLESPACE · 400 ISO</span>
+        <span>FRIENDSPACE · 400 ISO</span>
       </div>
       <span className="film-sprockets" aria-hidden="true">
         {Array.from({ length: 9 }, (_, i) => (
@@ -143,14 +143,16 @@ function Dice() {
   const [rolling, setRolling] = useState(false);
   const throwDice = () => {
     if (rolling) return;
-    setRolling(true);
     const next = diceMemories[Math.floor(Math.random() * diceMemories.length)];
+    if (!next) return;
+    setRolling(true);
     window.setTimeout(() => {
       setMemory(next);
       setRoll((r) => r + 1);
       setRolling(false);
     }, 550);
   };
+  if (!memory) return null;
   return (
     <div className="dice-zone">
       <div className="dice-card" key={roll}>
@@ -265,84 +267,13 @@ function StudioPreviewer() {
   );
 }
 
-/* ------------------------- postcard board ------------------------- */
-
-const albums = [
-  {
-    title: "Goa, again 🌴",
-    members: 5,
-    snaps: 84,
-    photo: photos.beachWalk,
-    tilt: -6,
-    x: "2%",
-    y: "4%",
-  },
-  {
-    title: "Fest week recap",
-    members: 9,
-    snaps: 132,
-    photo: photos.concertCrowd,
-    tilt: 4,
-    x: "36%",
-    y: "0%",
-  },
-  {
-    title: "Hostel exit trip",
-    members: 4,
-    snaps: 57,
-    photo: photos.roadtripNight,
-    tilt: -2,
-    x: "14%",
-    y: "44%",
-  },
-  {
-    title: "Cafe crawl S2",
-    members: 3,
-    snaps: 41,
-    photo: photos.cafeWarm,
-    tilt: 7,
-    x: "52%",
-    y: "48%",
-  },
-];
-
-function PostcardBoard() {
-  const [zTop, setZTop] = useState(0);
-  return (
-    <div className="postcard-board" aria-label="Shared trip albums">
-      {albums.map((album, i) => (
-        <motion.article
-          key={album.title}
-          className="postcard"
-          style={{
-            left: album.x,
-            top: album.y,
-            ["--tilt" as string]: `${album.tilt}deg`,
-            zIndex: zTop === i ? 10 : 1,
-          }}
-          whileHover={{ rotate: 0, scale: 1.05 }}
-          onMouseEnter={() => setZTop(i)}
-        >
-          <img src={album.photo.src} alt={album.photo.alt} loading="lazy" />
-          <div className="postcard-meta">
-            <strong>{album.title}</strong>
-            <span>
-              {album.members} friends · {album.snaps} snaps
-            </span>
-          </div>
-          <span className="postcard-pin" aria-hidden="true" />
-        </motion.article>
-      ))}
-    </div>
-  );
-}
-
 /* ------------------------- section ------------------------- */
 
 export function WeeklyJournal() {
   const [active, setActive] = useState(0);
   const [selectedPhoto, setSelectedPhoto] = useState<Photo | null>(null);
   const week = weeks[active] ?? weeks[0];
+  if (!week) return null;
   return (
     <section className="journal-section" id="journal">
       <div className="extended-inner">
@@ -394,8 +325,8 @@ export function WeeklyJournal() {
           <span className="interactive-index">03 · SHARED TRIP ALBUMS</span>
           <h3>The postcard board.</h3>
           <p className="interactive-note">
-            Collaborative albums pinned up like a shared corkboard — hover to tilt, everyone's snaps
-            in one frame.
+            Your shared corkboard, your arrangement — drag the postcards around and tap + to pin
+            another memory.
           </p>
           <PostcardBoard />
         </div>

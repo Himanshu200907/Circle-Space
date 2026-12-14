@@ -47,7 +47,7 @@ export default function QRScannerModal({ visible, onClose, onScanned }) {
             />
             <View style={styles.overlay}>
               <View style={styles.scanFrame} />
-              <Text style={styles.hint}>Point at a CircleSpace profile QR code</Text>
+              <Text style={styles.hint}>Point at a FriendSpace profile QR code</Text>
             </View>
           </View>
         )}

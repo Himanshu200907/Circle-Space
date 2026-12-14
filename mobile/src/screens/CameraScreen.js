@@ -1869,7 +1869,7 @@ export default function CameraScreen({ navigation, route }) {
           Enable Live Camera
         </Text>
         <Text style={{ color: theme.textMuted, textAlign: 'center', marginTop: 6, fontSize: 13 }}>
-          Allow camera access to shoot Stories or multi-photo/video Posts inside CircleSpace.
+          Allow camera access to shoot Stories or multi-photo/video Posts inside FriendSpace.
         </Text>
         <TouchableOpacity
           style={[styles.permBtn, { backgroundColor: theme.primary }]}

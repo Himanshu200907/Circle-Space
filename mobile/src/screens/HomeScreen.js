@@ -555,7 +555,7 @@ export default function HomeScreen({ navigation }) {
           <View style={[styles.topHeader, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
               <BrandLogo size={32} />
-              <Text style={[styles.appName, { color: theme.ink }]}>CircleSpace</Text>
+              <Text style={[styles.appName, { color: theme.ink }]}>FriendSpace</Text>
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
               <TouchableOpacity onPress={() => navigation.navigate('Camera')}>
@@ -585,7 +585,7 @@ export default function HomeScreen({ navigation }) {
           ListEmptyComponent={
             <View style={styles.emptyBox}>
               <Ionicons name="sparkles-outline" size={38} color={theme.placeholder} />
-              <Text style={[styles.emptyTitle, { color: theme.ink }]}>Welcome to CircleSpace</Text>
+              <Text style={[styles.emptyTitle, { color: theme.ink }]}>Welcome to FriendSpace</Text>
               <Text style={[styles.emptySub, { color: theme.textMuted }]}>
                 Share photos from Camera, or add friends to see their latest posts & stories here!
               </Text>

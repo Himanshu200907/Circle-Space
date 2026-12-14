@@ -1,6 +1,6 @@
 {
-  "name": "CircleSpace",
-  "short_name": "CircleSpace",
+  "name": "FriendSpace",
+  "short_name": "FriendSpace",
   "description": "Private circles, 24h stories, real-time chat & friend memories",
   "start_url": "/",
   "display": "standalone",

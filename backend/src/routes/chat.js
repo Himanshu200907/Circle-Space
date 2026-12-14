@@ -215,7 +215,7 @@ router.post('/:groupId/voice', authenticateToken, uploadVoice.single('audio'), (
 
   if (req.user.subscription_tier !== 'pro') {
     return res.status(403).json({
-      error: 'Voice messages are a CircleSpace Pro feature. Upgrade to unlock!',
+      error: 'Voice messages are a FriendSpace Pro feature. Upgrade to unlock!',
       upgradeRequired: true,
     });
   }

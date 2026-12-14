@@ -674,7 +674,7 @@ export default function ProfileScreen({ navigation }) {
                   onPress={() => {
                     setSettingsModal(false);
                     if (isPro) {
-                      Alert.alert('CircleSpace Pro Active', 'Switch back to Free plan?', [
+                      Alert.alert('FriendSpace Pro Active', 'Switch back to Free plan?', [
                         { text: 'Keep Pro', style: 'cancel' },
                         { text: 'Switch to Free', onPress: handleDowngrade },
                       ]);
@@ -688,7 +688,7 @@ export default function ProfileScreen({ navigation }) {
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.menuTitle, { color: theme.ink }]}>
-                      {isPro ? 'CircleSpace Pro (Active)' : 'Upgrade to CircleSpace Pro'}
+                      {isPro ? 'FriendSpace Pro (Active)' : 'Upgrade to FriendSpace Pro'}
                     </Text>
                     <Text style={{ color: theme.textMuted, fontSize: 11 }}>
                       {isPro ? 'Unlimited groups + Voice + Pro badge' : '₹99/mo • Up to 7 groups free'}
@@ -731,7 +731,7 @@ export default function ProfileScreen({ navigation }) {
                     <Ionicons name="information-circle-outline" size={18} color={theme.inkSoft} />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.menuTitle, { color: theme.ink }]}>About CircleSpace</Text>
+                    <Text style={[styles.menuTitle, { color: theme.ink }]}>About FriendSpace</Text>
                     <Text style={{ color: theme.textMuted, fontSize: 11 }}>Version 1.0 • App overview</Text>
                   </View>
                   <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
@@ -977,13 +977,13 @@ export default function ProfileScreen({ navigation }) {
           </View>
         </Modal>
 
-        {/* About CircleSpace Modal */}
+        {/* About FriendSpace Modal */}
         <Modal visible={aboutAppModal} transparent animationType="fade">
           <View style={styles.centerBackdrop}>
             <View style={[styles.centerCard, { backgroundColor: theme.surface, alignItems: 'center' }]}>
               <BrandLogo size={54} />
               <Text style={[styles.modalTitle, { color: theme.ink, marginTop: 10, marginBottom: 2 }]}>
-                CircleSpace v1.0
+                FriendSpace v1.0
               </Text>
               <Text style={{ color: theme.accentText, fontSize: 12, fontWeight: '700', marginBottom: 10 }}>
                 Create memories with us and your friends
@@ -1101,7 +1101,7 @@ export default function ProfileScreen({ navigation }) {
               <View style={styles.razorpayHeader}>
                 <View>
                   <Text style={styles.razorpayBrand}>Razorpay Checkout</Text>
-                  <Text style={styles.razorpayOrder}>CircleSpace Pro • Monthly</Text>
+                  <Text style={styles.razorpayOrder}>FriendSpace Pro • Monthly</Text>
                 </View>
                 <Text style={styles.razorpayAmount}>₹99</Text>
               </View>

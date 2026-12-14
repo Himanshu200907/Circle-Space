@@ -223,7 +223,7 @@ export default function LoginScreen() {
               <View style={styles.overviewWrap}>
                 <View style={styles.topBrandRow}>
                   <BrandLogo size={42} />
-                  <Text style={[styles.brandName, { color: theme.ink }]}>CircleSpace</Text>
+                  <Text style={[styles.brandName, { color: theme.ink }]}>FriendSpace</Text>
                 </View>
 
                 <View style={styles.heroBlock}>
@@ -499,7 +499,7 @@ export default function LoginScreen() {
                   <BrandLogo size={38} />
                   <Text style={[styles.gTitle, { color: theme.ink }]}>Choose an account</Text>
                   <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 2, marginBottom: 14 }}>
-                    to continue to <Text style={{ color: theme.accentText, fontWeight: '700' }}>CircleSpace</Text>
+                    to continue to <Text style={{ color: theme.accentText, fontWeight: '700' }}>FriendSpace</Text>
                   </Text>
 
                   {savedGmails.map((g, idx) => {

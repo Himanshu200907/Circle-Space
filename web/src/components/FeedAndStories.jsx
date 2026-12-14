@@ -201,7 +201,7 @@ export default function FeedAndStories({
       {/* Feed Posts */}
       {posts.length === 0 ? (
         <div className="card" style={{ textAlign: 'center', padding: 40 }}>
-          <h3 style={{ margin: '0 0 8px' }}>Welcome to CircleSpace</h3>
+          <h3 style={{ margin: '0 0 8px' }}>Welcome to FriendSpace</h3>
           <p style={{ color: 'var(--muted)', fontSize: 14, margin: '0 0 16px' }}>
             Post your first photo/video, share a 24h story, or connect with friends!
           </p>

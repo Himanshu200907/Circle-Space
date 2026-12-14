@@ -419,7 +419,7 @@ router.post('/subscription', authenticateToken, (req, res) => {
   const updatedUser = db.prepare(`SELECT ${USER_PUBLIC_COLS} FROM users WHERE id = ?`).get(req.user.id);
 
   res.json({
-    message: tier === 'pro' ? 'Welcome to CircleSpace Pro!' : 'Switched to Free plan.',
+    message: tier === 'pro' ? 'Welcome to FriendSpace Pro!' : 'Switched to Free plan.',
     user: updatedUser,
   });
 });

@@ -498,7 +498,7 @@ export default function StickerGifModal({
               )}
 
               <View>
-                <Text style={[styles.sectionTitle, { color: theme.ink }]}>CircleSpace Sticker Pack</Text>
+                <Text style={[styles.sectionTitle, { color: theme.ink }]}>FriendSpace Sticker Pack</Text>
                 <View style={styles.stickerGrid}>
                   {stickersData.packs.map((p) => (
                     <TouchableOpacity

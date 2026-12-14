@@ -148,7 +148,7 @@ router.post('/', authenticateToken, (req, res) => {
 
     if (createdCount >= FREE_MAX_GROUPS) {
       return res.status(403).json({
-        error: `Free plan allows up to ${FREE_MAX_GROUPS} groups. Upgrade to CircleSpace Pro for unlimited groups!`,
+        error: `Free plan allows up to ${FREE_MAX_GROUPS} groups. Upgrade to FriendSpace Pro for unlimited groups!`,
         upgradeRequired: true,
       });
     }

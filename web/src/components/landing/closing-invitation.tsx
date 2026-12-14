@@ -23,7 +23,7 @@ export function ClosingInvitation({ onDownload }: { onDownload: () => void }) {
           Make a little space for your circle.
         </p>
         <Button variant="hero" onClick={onDownload}>
-          Get CircleSpace <ArrowRight />
+          Get FriendSpace <ArrowRight />
         </Button>
         <span className="closing-note">
           Mobile app · APK, PWA & Expo Go · Your next chapter starts here

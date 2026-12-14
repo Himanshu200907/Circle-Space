@@ -38,7 +38,7 @@ export default function AppDownloadModal({ open, onClose }) {
       await deferredPrompt.userChoice;
       setDeferredPrompt(null);
     } else {
-      alert('In Chrome/Edge address bar, click the Install icon (or Android menu -> "Add to Home Screen") to install CircleSpace!');
+      alert('In Chrome/Edge address bar, click the Install icon (or Android menu -> "Add to Home Screen") to install FriendSpace!');
     }
   }
 
@@ -47,21 +47,21 @@ export default function AppDownloadModal({ open, onClose }) {
     const webUrl = window.location.origin;
     const html = `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CircleSpace Mobile App</title>
+<title>FriendSpace Mobile App</title>
 <style>body{font-family:system-ui,sans-serif;background:#090d16;color:#fff;display:grid;place-items:center;min-height:100vh;padding:20px;margin:0}
 .box{max-width:420px;background:#111827;border:1px solid #334155;border-radius:20px;padding:24px;text-align:center}
 a{display:block;background:#6366f1;color:#fff;text-decoration:none;padding:12px 16px;border-radius:12px;font-weight:700;margin:10px 0}</style>
 </head><body><div class="box">
-<h2>CircleSpace Mobile v1.0</h2>
-<p>Open CircleSpace directly in Expo Go on your phone or launch the Mobile Web App:</p>
+<h2>FriendSpace Mobile v1.0</h2>
+<p>Open FriendSpace directly in Expo Go on your phone or launch the Mobile Web App:</p>
 <a href="${expoUrl}">Open in Expo Go (${expoUrl})</a>
-<a href="${webUrl}" style="background:#10b981">Launch CircleSpace Web App</a>
+<a href="${webUrl}" style="background:#10b981">Launch FriendSpace Web App</a>
 </div></body></html>`;
     const blob = new Blob([html], { type: 'text/html' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'CircleSpace-App-Launcher.html';
+    a.download = 'FriendSpace-App-Launcher.html';
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -71,9 +71,9 @@ a{display:block;background:#6366f1;color:#fff;text-decoration:none;padding:12px 
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div className="brand-badge" style={{ width: 32, height: 32 }}>CS</div>
+            <div className="brand-badge" style={{ width: 32, height: 32 }}>FS</div>
             <div>
-              <h3 style={{ margin: 0, fontSize: 18 }}>Download CircleSpace App</h3>
+              <h3 style={{ margin: 0, fontSize: 18 }}>Download FriendSpace App</h3>
               <span style={{ color: 'var(--muted)', fontSize: 12 }}>Android Mobile &amp; Installable Web App</span>
             </div>
           </div>
@@ -105,7 +105,7 @@ a{display:block;background:#6366f1;color:#fff;text-decoration:none;padding:12px 
             <>
               <p style={{ color: 'var(--muted)', fontSize: 13, margin: '6px 0 10px' }}>
                 Want direct `.apk` download here? Place any EAS-built `.apk` inside{' '}
-                <code>backend/downloads/CircleSpace.apk</code> and it will appear automatically! Meanwhile, you can download the instant App Launcher or install as an app below:
+                <code>backend/downloads/FriendSpace.apk</code> and it will appear automatically! Meanwhile, you can download the instant App Launcher or install as an app below:
               </p>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button className="btn-download" onClick={downloadMobileLauncher} style={{ flex: 1, justifyContent: 'center' }}>

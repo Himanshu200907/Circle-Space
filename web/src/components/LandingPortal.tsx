@@ -99,7 +99,7 @@ export function Brand() {
   return (
     <span className="brand">
       <span className="brand-mark" aria-hidden="true" />
-      CircleSpace<span className="text-primary">.</span>
+      FriendSpace<span className="text-primary">.</span>
     </span>
   );
 }
@@ -115,7 +115,7 @@ export function Header({
 }) {
   return (
     <header className="site-header">
-      <RouterLink to="/" onNavigate={onNavigate} aria-label="CircleSpace home">
+      <RouterLink to="/" onNavigate={onNavigate} aria-label="FriendSpace home">
         <Brand />
       </RouterLink>
       <nav className="nav-links" aria-label="Main navigation">
@@ -174,9 +174,13 @@ export function Header({
 interface DownloadInfo {
   version?: string;
   size_mb?: number;
+  apkSizeMb?: number;
   apk_url?: string;
+  apkUrl?: string;
+  apkFilename?: string;
   expo_url?: string;
-  apk_ready?: boolean;
+  expoUrl?: string;
+  apkAvailable?: boolean;
 }
 
 interface InstallPromptEvent extends Event {
@@ -211,7 +215,7 @@ export function DownloadPortal({
     let cancelled = false;
     setInfoState('loading');
     fetch('/api/app-download/info', {
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
     })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
       .then((data: DownloadInfo) => {
@@ -228,8 +232,10 @@ export function DownloadPortal({
     };
   }, [open]);
 
-  const apkHref = info?.apk_url || '/downloads/CircleSpace.apk';
-  const qrValue = info?.expo_url || webUrl;
+  const apkHref = info?.apkUrl || info?.apk_url || '/downloads/FriendSpace.apk';
+  const apkSize = info?.apkSizeMb ?? info?.size_mb;
+  const apkLabel = info?.apkFilename || 'FriendSpace.apk';
+  const qrValue = info?.expoUrl || info?.expo_url || webUrl;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -242,9 +248,9 @@ export function DownloadPortal({
 
         <div className="download-options">
           <Button variant="hero" className="download-apk" asChild>
-            <a href={apkHref} download="CircleSpace.apk">
-              <Download /> Download CircleSpace.apk
-              {info?.size_mb ? <small>{info.size_mb} MB</small> : null}
+            <a href={apkHref} download={apkLabel}>
+              <Download /> Download {apkLabel}
+              {apkSize ? <small>{apkSize} MB</small> : null}
             </a>
           </Button>
           {installEvent && (
@@ -275,10 +281,10 @@ export function DownloadPortal({
           )}
         </div>
         <p className="download-note">
-          Connected directly to your CircleSpace backend — grab the APK, install as PWA, or scan into Expo Go.
+          Connected directly to your FriendSpace backend — grab the APK, install as PWA, or scan into Expo Go.
         </p>
         <Button variant="hero" onClick={() => onOpenChange(false)}>
-          Back to CircleSpace <ArrowRight />
+          Back to FriendSpace <ArrowRight />
         </Button>
       </DialogContent>
     </Dialog>
@@ -336,7 +342,7 @@ export function AuthDialog({
     } catch (err: any) {
       setError(
         err?.message ||
-          "Couldn't reach the CircleSpace server right now. Make sure the backend is running on port 4000.",
+          "Couldn't reach the FriendSpace server right now. Make sure the backend is running on port 4000.",
       );
     } finally {
       setBusy(false);
@@ -402,7 +408,7 @@ export function AuthDialog({
           {error && <p className="auth-error">{error}</p>}
           <Button variant="hero" type="submit" disabled={busy}>
             {busy ? <Loader2 className="spin" /> : <LogIn />}
-            {mode === 'signin' ? 'Sign in to CircleSpace' : 'Create my space'}
+            {mode === 'signin' ? 'Sign in to FriendSpace' : 'Create my space'}
           </Button>
         </form>
         <button
@@ -550,9 +556,9 @@ export function StoryViewer({
       }}
     >
       <DialogContent className="story-modal">
-        <DialogTitle className="sr-only">{memory?.title ?? 'CircleSpace memory'}</DialogTitle>
+        <DialogTitle className="sr-only">{memory?.title ?? 'FriendSpace memory'}</DialogTitle>
         <DialogDescription className="sr-only">
-          Explore sample memories from CircleSpace.
+          Explore sample memories from FriendSpace.
         </DialogDescription>
         {memory && (
           <>
@@ -688,7 +694,7 @@ export function Footer({ onNavigate }: { onNavigate?: (path: string) => void }) 
         <Brand />
       </RouterLink>
       <p>
-        © 2026 CircleSpace.
+        © 2026 FriendSpace.
         <br />
         Made for real connections.
       </p>
@@ -723,7 +729,7 @@ export function LandingExperience({
   const detailContent = detailKind
     ? {
         experience: {
-          eyebrow: 'THE CIRCLESPACE EXPERIENCE',
+          eyebrow: 'THE FRIENDSPACE EXPERIENCE',
           title: 'Snap the moment. Keep your people close.',
           description:
             'Stories with a little personality. Music that takes you back. Conversations that keep going long after the night ends. All together, in your own space.',
@@ -732,13 +738,13 @@ export function LandingExperience({
           eyebrow: 'YOUR CIRCLE. YOUR RULES.',
           title: 'For your people. Not the whole internet.',
           description:
-            'The road-trip crew. The friends from home. The ones who know your coffee order. CircleSpace brings your little worlds together, with private circles and real conversations.',
+            'The road-trip crew. The friends from home. The ones who know your coffee order. FriendSpace brings your little worlds together, with private circles and real conversations.',
         },
         about: {
           eyebrow: 'WHY WE’RE HERE',
           title: 'More connection. Less performance.',
           description:
-            'We believe the best moments aren’t made for an audience. They’re made with friends. CircleSpace is a place for real memories, spontaneous stories, and the people who make life feel like yours.',
+            'We believe the best moments aren’t made for an audience. They’re made with friends. FriendSpace is a place for real memories, spontaneous stories, and the people who make life feel like yours.',
         },
       }[detailKind]
     : null;
@@ -761,7 +767,7 @@ export function LandingExperience({
           <p className="subpage-description">{detailContent.description}</p>
           <div className="mt-7 flex flex-wrap gap-3">
             <Button variant="hero" onClick={() => setDownload(true)}>
-              Get CircleSpace <ArrowUpRight />
+              Get FriendSpace <ArrowUpRight />
             </Button>
             <Button variant="quiet" onClick={() => setAuth(true)}>
               <LogIn size={14} /> Open Web App
@@ -799,7 +805,7 @@ export function LandingExperience({
               <div className="hero-actions">
                 <Button variant="hero" onClick={() => setDownload(true)}>
                   <Download />
-                  Download CircleSpace App <ArrowUpRight />
+                  Download FriendSpace App <ArrowUpRight />
                 </Button>
                 <Button variant="quiet" onClick={() => setAuth(true)}>
                   <LogIn size={14} />
@@ -809,7 +815,7 @@ export function LandingExperience({
               <div className="hero-community">
                 <div className="avatar-stack">
                   {[friends, roadtrip, concert, coast].map((asset, i) => (
-                    <img key={i} src={asset.url} alt="CircleSpace community" />
+                    <img key={i} src={asset.url} alt="FriendSpace community" />
                   ))}
                 </div>
                 <div>

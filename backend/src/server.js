@@ -70,7 +70,7 @@ function getLanIp() {
 }
 
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', app: 'CircleSpace API', time: new Date().toISOString() });
+  res.json({ status: 'ok', app: 'FriendSpace API', time: new Date().toISOString() });
 });
 
 app.get('/api/app-download/info', (req, res) => {
@@ -87,7 +87,7 @@ app.get('/api/app-download/info', (req, res) => {
   const hostHeader = req.get('host') || `${lanIp}:${PORT}`;
   const cleanHost = hostHeader.split(':')[0] || lanIp;
   res.json({
-    appName: 'CircleSpace',
+    appName: 'FriendSpace',
     version: '1.0.0',
     apkAvailable: Boolean(apkFile),
     apkFilename: apkFile,
@@ -596,5 +596,5 @@ io.on('connection', (socket) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`CircleSpace backend running on http://0.0.0.0:${PORT}`);
+  console.log(`FriendSpace backend running on http://0.0.0.0:${PORT}`);
 });

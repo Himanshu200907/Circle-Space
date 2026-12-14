@@ -338,7 +338,7 @@ router.post('/:friendId/attachments', authenticateToken, uploadDmAttachment.sing
   if (type === 'voice' && req.user.subscription_tier !== 'pro') {
     if (req.file) fs.unlinkSync(req.file.path);
     return res.status(403).json({
-      error: 'Voice messages are a CircleSpace Pro feature. Upgrade to unlock!',
+      error: 'Voice messages are a FriendSpace Pro feature. Upgrade to unlock!',
       upgradeRequired: true,
     });
   }
