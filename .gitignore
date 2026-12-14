@@ -18,7 +18,6 @@ backend/circlespace.db
 backend/circlespace.db-shm
 backend/circlespace.db-wal
 backend/uploads/
-backend/downloads/*.apk
 
 # Environment & OS files
 .env
