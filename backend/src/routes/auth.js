@@ -152,20 +152,27 @@ function getGoogleOAuthConfig(req) {
   const proto = req.get('x-forwarded-proto') || req.protocol || 'http';
   const host = req.get('host') || 'localhost:4000';
   const isHttpsOrLocal = proto === 'https' || host.startsWith('localhost') || host.startsWith('127.0.0.1');
+  const port = host.includes(':') ? host.split(':')[1] : '4000';
   const callbackUrl =
     process.env.GOOGLE_CALLBACK_URL ||
     (isHttpsOrLocal
       ? `${proto}://${host}/api/auth/google/callback`
-      : 'http://localhost:4000/api/auth/google/callback');
-  return { clientId, clientSecret, callbackUrl };
+      : `http://localhost:${port}/api/auth/google/callback`);
+  return {
+    clientId,
+    clientSecret,
+    callbackUrl,
+    callbackNeedsLocalhost: !process.env.GOOGLE_CALLBACK_URL && !isHttpsOrLocal,
+  };
 }
 
 router.get('/google/config', (req, res) => {
-  const { clientId, clientSecret, callbackUrl } = getGoogleOAuthConfig(req);
+  const { clientId, clientSecret, callbackUrl, callbackNeedsLocalhost } = getGoogleOAuthConfig(req);
   res.json({
     enabled: Boolean(clientId && clientSecret),
     clientId,
     callbackUrl,
+    callbackNeedsLocalhost,
   });
 });
 
@@ -238,7 +245,31 @@ router.get('/google/callback', async (req, res) => {
     const appRedirect = parsedState.appRedirect || 'circlespace://auth';
     const sep = appRedirect.includes('?') ? '&' : '?';
     const targetUrl = `${appRedirect}${sep}token=${encodeURIComponent(token)}`;
-    res.redirect(targetUrl);
+    const safeHref = targetUrl.replace(/"/g, '&quot;');
+    const safeJs = JSON.stringify(targetUrl);
+    return res.send(`<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Returning to FriendSpace…</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; display: grid; place-items: center; min-height: 100vh; padding: 24px; text-align: center; }
+    .card { max-width: 360px; background: #1e293b; border-radius: 18px; padding: 26px; border: 1px solid #334155; }
+    a { display: inline-block; margin-top: 16px; background: #6366f1; color: #fff; text-decoration: none; font-weight: 700; padding: 12px 22px; border-radius: 12px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Signed in to FriendSpace!</h2>
+    <p style="color:#94a3b8;font-size:14px;">Returning you to the app now…</p>
+    <a href="${safeHref}">Open FriendSpace App</a>
+  </div>
+  <script>
+    window.location.replace(${safeJs});
+  </script>
+</body>
+</html>`);
   } catch (err) {
     res.status(500).send(`Google callback error: ${err.message}`);
   }

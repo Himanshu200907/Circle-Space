@@ -21,6 +21,7 @@ import FilteredPhoto from './FilteredPhoto';
 import StoryViewerModal from './StoryViewerModal';
 import ShareTargetModal from './ShareTargetModal';
 import AvatarPreviewModal from './AvatarPreviewModal';
+import ConnectionsModal from './ConnectionsModal';
 import { PostTextOverlays } from './StoryOverlayRenderer';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -52,22 +53,28 @@ function ProfilePostVideo({ uri, style }) {
 export default function UserProfileModal({ userId, visible, onClose, onChanged, onMessagePress }) {
   const { user, token } = useAuth();
   const { theme } = useTheme();
+  const [activeUserId, setActiveUserId] = useState(userId);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(false);
   const [storyOpen, setStoryOpen] = useState(false);
   const [pfpPreviewOpen, setPfpPreviewOpen] = useState(false);
+  const [connectionsTab, setConnectionsTab] = useState(null); // null | 'followers' | 'following'
   const [selectedPost, setSelectedPost] = useState(null);
   const [shareTargetMode, setShareTargetMode] = useState(null); // null | { kind: 'profile' } | { kind: 'post', postId }
 
   useEffect(() => {
-    if (!visible || !userId) return;
+    setActiveUserId(userId);
+  }, [userId, visible]);
+
+  useEffect(() => {
+    if (!visible || !activeUserId) return;
     setSelectedPost(null);
     setLoading(true);
-    apiFetch(`/api/friends/user/${userId}`, { token })
+    apiFetch(`/api/friends/user/${activeUserId}`, { token })
       .then((data) => setProfile(data.user))
       .catch((err) => Alert.alert('Error', err.message))
       .finally(() => setLoading(false));
-  }, [visible, userId, token]);
+  }, [visible, activeUserId, token]);
 
   async function handleFollowOrAddFriend() {
     try {
@@ -170,18 +177,24 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
                     </Text>
                     <Text style={[styles.statLbl, { color: theme.textMuted }]}>Posts</Text>
                   </View>
-                  <View style={styles.statCol}>
+                  <TouchableOpacity
+                    style={styles.statCol}
+                    onPress={() => setConnectionsTab('followers')}
+                  >
                     <Text style={[styles.statNum, { color: theme.ink }]}>
-                      {profile.friendsCount ?? 0}
+                      {profile.followersCount ?? profile.friendsCount ?? 0}
                     </Text>
                     <Text style={[styles.statLbl, { color: theme.textMuted }]}>Followers</Text>
-                  </View>
-                  <View style={styles.statCol}>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.statCol}
+                    onPress={() => setConnectionsTab('following')}
+                  >
                     <Text style={[styles.statNum, { color: theme.ink }]}>
-                      {profile.is_public ? 'Public' : 'Private'}
+                      {profile.followingCount ?? profile.friendsCount ?? 0}
                     </Text>
-                    <Text style={[styles.statLbl, { color: theme.textMuted }]}>Account</Text>
-                  </View>
+                    <Text style={[styles.statLbl, { color: theme.textMuted }]}>Following</Text>
+                  </TouchableOpacity>
                 </View>
               </View>
 
@@ -477,6 +490,27 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
           visible={pfpPreviewOpen}
           user={profile}
           onClose={() => setPfpPreviewOpen(false)}
+        />
+
+        <ConnectionsModal
+          visible={Boolean(connectionsTab)}
+          userId={profile?.id}
+          userName={profile?.name}
+          initialTab={connectionsTab || 'followers'}
+          onClose={() => setConnectionsTab(null)}
+          onSelectUser={(nextId) => {
+            if (nextId && nextId !== profile?.id) {
+              setActiveUserId(nextId);
+            }
+          }}
+          onChanged={() => {
+            if (activeUserId) {
+              apiFetch(`/api/friends/user/${activeUserId}`, { token })
+                .then((d) => setProfile(d.user))
+                .catch(() => {});
+            }
+            onChanged?.();
+          }}
         />
 
         <ShareTargetModal

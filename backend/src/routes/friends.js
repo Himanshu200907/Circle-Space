@@ -301,11 +301,120 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
       stories,
       dmSentCount,
       friendsCount,
+      followersCount: friendsCount,
+      followingCount: friendsCount,
       postsCount,
       mutualFriendsCount,
       mutualFriendNames,
     },
   });
+});
+
+// List genuine followers & following (plus pending requests for own profile)
+router.get('/user/:userId/connections', authenticateToken, (req, res) => {
+  const targetId = Number(req.params.userId);
+  const viewerId = req.user.id;
+  const target = db.prepare('SELECT id, name, username, is_public FROM users WHERE id = ?').get(targetId);
+  if (!target) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+
+  const isSelf = targetId === viewerId;
+  const canView = isSelf || Boolean(target.is_public) || areAcceptedFriends(viewerId, targetId);
+  if (!canView) {
+    return res.json({
+      canView: false,
+      followers: [],
+      following: [],
+      pendingIncoming: [],
+      pendingOutgoing: [],
+    });
+  }
+
+  const acceptedRows = db
+    .prepare(
+      `SELECT u.id, u.name, u.username, u.avatar_color, u.avatar_url, u.bio, u.is_public, f.id AS friendship_id
+       FROM friendships f
+       JOIN users u ON (CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END) = u.id
+       WHERE (f.requester_id = ? OR f.addressee_id = ?) AND f.status = 'accepted'
+       ORDER BY u.name ASC`
+    )
+    .all(targetId, targetId, targetId);
+
+  const attachRelation = (list) =>
+    list.map((u) => {
+      if (u.id === viewerId) return { ...u, relationStatus: 'self', viewerFriendshipId: null };
+      const rel = db
+        .prepare(
+          `SELECT id, requester_id, status FROM friendships
+           WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`
+        )
+        .get(viewerId, u.id, u.id, viewerId);
+      let relationStatus = 'none';
+      if (rel) {
+        if (rel.status === 'accepted') relationStatus = 'friends';
+        else if (rel.status === 'pending') {
+          relationStatus = rel.requester_id === viewerId ? 'sent' : 'received';
+        }
+      }
+      return { ...u, relationStatus, viewerFriendshipId: rel?.id || null };
+    });
+
+  const genuineConnections = attachRelation(acceptedRows);
+
+  const pendingIncoming = isSelf
+    ? db
+        .prepare(
+          `SELECT u.id, u.name, u.username, u.avatar_color, u.avatar_url, u.bio, u.is_public, f.id AS friendship_id
+           FROM friendships f
+           JOIN users u ON f.requester_id = u.id
+           WHERE f.addressee_id = ? AND f.status = 'pending'
+           ORDER BY f.id DESC`
+        )
+        .all(viewerId)
+    : [];
+
+  const pendingOutgoing = isSelf
+    ? db
+        .prepare(
+          `SELECT u.id, u.name, u.username, u.avatar_color, u.avatar_url, u.bio, u.is_public, f.id AS friendship_id
+           FROM friendships f
+           JOIN users u ON f.addressee_id = u.id
+           WHERE f.requester_id = ? AND f.status = 'pending'
+           ORDER BY f.id DESC`
+        )
+        .all(viewerId)
+    : [];
+
+  res.json({
+    canView: true,
+    followers: genuineConnections,
+    following: genuineConnections,
+    pendingIncoming,
+    pendingOutgoing,
+  });
+});
+
+// Unfriend / Unfollow OR cancel an outgoing pending request
+router.delete('/:targetUserId', authenticateToken, (req, res) => {
+  const targetUserId = Number(req.params.targetUserId);
+  const viewerId = req.user.id;
+  if (!targetUserId || targetUserId === viewerId) {
+    return res.status(400).json({ error: 'Invalid target user' });
+  }
+
+  const deleted = db
+    .prepare(
+      `DELETE FROM friendships
+       WHERE ((requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?))
+         AND status IN ('accepted', 'pending')`
+    )
+    .run(viewerId, targetUserId, targetUserId, viewerId);
+
+  if (deleted.changes === 0) {
+    return res.status(404).json({ error: 'No active connection found' });
+  }
+  res.json({ message: 'Removed connection' });
 });
 
 // Share ANY user's profile (public OR private, without even following!) to DM or Group Chat

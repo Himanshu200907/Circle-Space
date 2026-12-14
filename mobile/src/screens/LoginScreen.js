@@ -138,24 +138,74 @@ export default function LoginScreen() {
     await AsyncStorage.setItem(SAVED_GMAILS_KEY, JSON.stringify(updated));
   }
 
+  async function launchServerGoogleBrowser(redirectUri) {
+    const startUrl = `${getServerUrl()}/api/auth/google/start?app_redirect=${encodeURIComponent(
+      redirectUri
+    )}`;
+    const result = await WebBrowser.openAuthSessionAsync(startUrl, redirectUri);
+    if (result.type === 'success' && result.url) {
+      const match = result.url.match(/[?&]token=([^&]+)/);
+      if (match?.[1]) {
+        await loginWithToken(decodeURIComponent(match[1]));
+        return 'ok';
+      }
+    }
+    return result.type;
+  }
+
+  async function canReachLocalhostCallback(callbackUrl) {
+    try {
+      const u = new URL(callbackUrl);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 500);
+      const res = await fetch(`${u.origin}/api/health`, { signal: ctrl.signal });
+      clearTimeout(timer);
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
   async function handleGooglePress() {
     try {
       setBusy(true);
       const oauthCfg = await apiFetch('/api/auth/google/config').catch(() => null);
       if (oauthCfg?.enabled) {
-        const redirectUri = AuthSession.makeRedirectUri({ scheme: 'circlespace' });
-        const startUrl = `${getServerUrl()}/api/auth/google/start?app_redirect=${encodeURIComponent(
-          redirectUri
-        )}`;
-        const result = await WebBrowser.openAuthSessionAsync(startUrl, redirectUri);
-        if (result.type === 'success' && result.url) {
-          const match = result.url.match(/[?&]token=([^&]+)/);
-          if (match?.[1]) {
-            await loginWithToken(decodeURIComponent(match[1]));
+        const redirectUri = AuthSession.makeRedirectUri({ path: 'auth' });
+        if (oauthCfg.callbackNeedsLocalhost) {
+          const localhostOk = await canReachLocalhostCallback(oauthCfg.callbackUrl);
+          if (!localhostOk) {
+            setBusy(false);
+            Alert.alert(
+              'Google Browser Callback Notice',
+              "Google OAuth redirects back to localhost:4000, which your phone can't reach on Wi-Fi unless connected via USB with:\n\nadb reverse tcp:4000 tcp:4000\n\nTap 'Quick Gmail' below to sign in right now, or run that adb command and tap 'Open Google'.",
+              [
+                {
+                  text: 'Quick Gmail',
+                  onPress: () => {
+                    setShowAddGoogleForm(savedGmails.length === 0);
+                    setGoogleModal(true);
+                  },
+                },
+                {
+                  text: 'Open Google',
+                  onPress: async () => {
+                    try {
+                      setBusy(true);
+                      await launchServerGoogleBrowser(redirectUri);
+                    } finally {
+                      setBusy(false);
+                    }
+                  },
+                },
+              ]
+            );
             return;
           }
         }
-        if (result.type === 'cancel' || result.type === 'dismiss') {
+
+        const status = await launchServerGoogleBrowser(redirectUri);
+        if (status === 'ok' || status === 'cancel' || status === 'dismiss') {
           return;
         }
       }
@@ -167,7 +217,7 @@ export default function LoginScreen() {
         return;
       }
 
-      const redirectUri = AuthSession.makeRedirectUri({ scheme: 'circlespace' });
+      const redirectUri = AuthSession.makeRedirectUri({ path: 'auth' });
       const authUrl =
         `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(clientId)}` +
         `&redirect_uri=${encodeURIComponent(redirectUri)}` +

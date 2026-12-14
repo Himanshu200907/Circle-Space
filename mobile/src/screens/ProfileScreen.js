@@ -32,6 +32,9 @@ import { PostTextOverlays } from '../components/StoryOverlayRenderer';
 import SwipeTabWrapper from '../components/SwipeTabWrapper';
 import ShareTargetModal from '../components/ShareTargetModal';
 import PostPartialDeleteModal from '../components/PostPartialDeleteModal';
+import ConnectionsModal from '../components/ConnectionsModal';
+import AvatarPreviewModal from '../components/AvatarPreviewModal';
+import UserProfileModal from '../components/UserProfileModal';
 
 const TILE_SIZE = (Dimensions.get('window').width - 40) / 3;
 
@@ -83,6 +86,9 @@ export default function ProfileScreen({ navigation }) {
   const [songPickerTarget, setSongPickerTarget] = useState(null); // 'profile' | 'post' | null
   const [partialDeletePost, setPartialDeletePost] = useState(null);
   const [sharePostTarget, setSharePostTarget] = useState(null);
+  const [connectionsTab, setConnectionsTab] = useState(null); // null | 'followers' | 'following'
+  const [inspectFriendId, setInspectFriendId] = useState(null);
+  const [pfpPreviewOpen, setPfpPreviewOpen] = useState(false);
 
   const [editModal, setEditModal] = useState(false);
   const [themesModal, setThemesModal] = useState(false);
@@ -431,6 +437,7 @@ export default function ProfileScreen({ navigation }) {
             <View style={styles.profileTop}>
               <TouchableOpacity
                 onPress={() => (stories.length > 0 ? setStoryViewerOpen(true) : handlePickDp())}
+                onLongPress={() => setPfpPreviewOpen(true)}
                 style={[
                   styles.dpOuter,
                   stories.length > 0 && { borderColor: theme.accent, borderWidth: 2.5, padding: 2 },
@@ -480,6 +487,27 @@ export default function ProfileScreen({ navigation }) {
                   </View>
                 )}
               </View>
+            </View>
+
+            <View style={[styles.myStatsRow, { borderTopColor: theme.border }]}>
+              <View style={styles.myStatCol}>
+                <Text style={[styles.myStatNum, { color: theme.ink }]}>{posts.length}</Text>
+                <Text style={[styles.myStatLbl, { color: theme.textMuted }]}>Posts</Text>
+              </View>
+              <TouchableOpacity
+                style={styles.myStatCol}
+                onPress={() => setConnectionsTab('followers')}
+              >
+                <Text style={[styles.myStatNum, { color: theme.ink }]}>{stats?.friendsCount ?? 0}</Text>
+                <Text style={[styles.myStatLbl, { color: theme.textMuted }]}>Followers</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.myStatCol}
+                onPress={() => setConnectionsTab('following')}
+              >
+                <Text style={[styles.myStatNum, { color: theme.ink }]}>{stats?.friendsCount ?? 0}</Text>
+                <Text style={[styles.myStatLbl, { color: theme.textMuted }]}>Following</Text>
+              </TouchableOpacity>
             </View>
 
             <View style={{ flexDirection: 'row', gap: 10, marginTop: 14 }}>
@@ -1333,6 +1361,36 @@ export default function ProfileScreen({ navigation }) {
             });
           }}
         />
+
+        <ConnectionsModal
+          visible={Boolean(connectionsTab)}
+          userId={user?.id}
+          userName={user?.name}
+          initialTab={connectionsTab || 'followers'}
+          onClose={() => setConnectionsTab(null)}
+          onSelectUser={(uid) => setInspectFriendId(uid)}
+          onChanged={() => {
+            refreshUser();
+            loadMyContent();
+          }}
+        />
+
+        <UserProfileModal
+          userId={inspectFriendId}
+          visible={Boolean(inspectFriendId)}
+          onClose={() => setInspectFriendId(null)}
+          onChanged={() => {
+            refreshUser();
+            loadMyContent();
+          }}
+          onMessagePress={(friend) => navigation.navigate('DirectChat', { friend })}
+        />
+
+        <AvatarPreviewModal
+          visible={pfpPreviewOpen}
+          user={user}
+          onClose={() => setPfpPreviewOpen(false)}
+        />
         </SafeAreaView>
       </SwipeTabWrapper>
     </ScreenBackground>
@@ -1351,6 +1409,10 @@ const styles = StyleSheet.create({
   topUsername: { fontSize: 17, fontWeight: '800' },
   content: { padding: 16, paddingBottom: 36 },
   profileCard: { borderRadius: 18, padding: 16, borderWidth: 1, marginBottom: 16 },
+  myStatsRow: { flexDirection: 'row', marginTop: 14, paddingTop: 12, borderTopWidth: 1 },
+  myStatCol: { flex: 1, alignItems: 'center' },
+  myStatNum: { fontSize: 17, fontWeight: '900' },
+  myStatLbl: { fontSize: 11, fontWeight: '600', marginTop: 2 },
   profileTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 14 },
   dpOuter: { position: 'relative', borderRadius: 46 },
   dpCamBadge: {
