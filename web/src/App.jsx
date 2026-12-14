@@ -21,16 +21,11 @@ import WebCreateModal from './components/WebCreateModal';
 import ChatWorkspace from './components/ChatWorkspace';
 import ProfileView from './components/ProfileView';
 import Avatar from './components/Avatar';
+import { LandingExperience } from './components/LandingPortal';
 
 export default function App() {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [authTab, setAuthTab] = useState('login'); // 'login' | 'register'
-  const [name, setName] = useState('');
-  const [username, setUsername] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [authError, setAuthError] = useState('');
 
   const [activeTab, setActiveTab] = useState('feed'); // 'feed' | 'messages' | 'profile'
   const [downloadOpen, setDownloadOpen] = useState(false);
@@ -88,32 +83,6 @@ export default function App() {
     return () => clearInterval(t);
   }, [user, syncBadges]);
 
-  async function handleAuthSubmit(e) {
-    e.preventDefault();
-    setAuthError('');
-    try {
-      if (authTab === 'login') {
-        const data = await apiFetch('/api/auth/login', {
-          method: 'POST',
-          body: { emailOrUsername: email.trim(), password },
-        });
-        setToken(data.token);
-        setUser(data.user);
-        syncBadges();
-      } else {
-        const data = await apiFetch('/api/auth/register', {
-          method: 'POST',
-          body: { name: name.trim(), username: username.trim(), email: email.trim(), password },
-        });
-        setToken(data.token);
-        setUser(data.user);
-        syncBadges();
-      }
-    } catch (err) {
-      setAuthError(err.message);
-    }
-  }
-
   function handleLogout() {
     setToken('');
     setUser(null);
@@ -150,6 +119,18 @@ export default function App() {
     );
   }
 
+  if (!user) {
+    return (
+      <LandingExperience
+        onAuthSuccess={(loggedInUser, token) => {
+          if (token) setToken(token);
+          setUser(loggedInUser);
+          syncBadges();
+        }}
+      />
+    );
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -159,158 +140,65 @@ export default function App() {
         </div>
 
         <nav className="nav-links">
-          {user && (
-            <>
-              <button className={`nav-btn ${activeTab === 'feed' ? 'active' : ''}`} onClick={() => setActiveTab('feed')}>
-                <Home size={16} /> Feed
-              </button>
-              <button className="nav-btn" onClick={() => { setRepostStory(null); setCreateMode('story'); }}>
-                <PlusSquare size={16} /> Create
-              </button>
-              <button className={`nav-btn ${activeTab === 'messages' ? 'active' : ''}`} onClick={() => setActiveTab('messages')}>
-                <MessageCircle size={16} /> Messages
-                {unreadChatCount > 0 && <span className="badge-count">{unreadChatCount}</span>}
-              </button>
-              <button className="nav-btn" onClick={openNotifications}>
-                <Bell size={16} />
-                {notifBadgeCount > 0 && <span className="badge-count">{notifBadgeCount}</span>}
-              </button>
-              <button className={`nav-btn ${activeTab === 'profile' ? 'active' : ''}`} onClick={() => setActiveTab('profile')}>
-                <User size={16} /> Profile
-              </button>
-            </>
-          )}
+          <button className={`nav-btn ${activeTab === 'feed' ? 'active' : ''}`} onClick={() => setActiveTab('feed')}>
+            <Home size={16} /> Feed
+          </button>
+          <button className="nav-btn" onClick={() => { setRepostStory(null); setCreateMode('story'); }}>
+            <PlusSquare size={16} /> Create
+          </button>
+          <button className={`nav-btn ${activeTab === 'messages' ? 'active' : ''}`} onClick={() => setActiveTab('messages')}>
+            <MessageCircle size={16} /> Messages
+            {unreadChatCount > 0 && <span className="badge-count">{unreadChatCount}</span>}
+          </button>
+          <button className="nav-btn" onClick={openNotifications}>
+            <Bell size={16} />
+            {notifBadgeCount > 0 && <span className="badge-count">{notifBadgeCount}</span>}
+          </button>
+          <button className={`nav-btn ${activeTab === 'profile' ? 'active' : ''}`} onClick={() => setActiveTab('profile')}>
+            <User size={16} /> Profile
+          </button>
 
           <button className="btn-download" onClick={() => setDownloadOpen(true)}>
             <Download size={15} /> Download App
           </button>
 
-          {user && (
-            <button className="btn-ghost" onClick={handleLogout} title="Sign Out">
-              <LogOut size={15} />
-            </button>
-          )}
+          <button className="btn-ghost" onClick={handleLogout} title="Sign Out">
+            <LogOut size={15} />
+          </button>
         </nav>
       </header>
 
       <main className="container">
-        {!user ? (
-          <>
-            <div className="landing-grid">
-              <div>
-                <span className="badge-count" style={{ background: 'rgba(99,102,241,0.22)', color: '#a5b4fc', padding: '5px 10px', fontSize: 12 }}>
-                  Web &amp; Mobile Synchronized
-                </span>
-                <h1 className="hero-title">
-                  Share Moments with <span className="gradient-text">Your Inner Circle</span>
-                </h1>
-                <p style={{ color: 'var(--muted)', fontSize: 16, lineHeight: 1.6, maxWidth: 540 }}>
-                  Experience CircleSpace directly in your browser OR download the mobile app right here.
-                  Real-time DM &amp; Group Circles, 24h Stories with Music Waveform Trimming, Calligraphy Overlays,
-                  @Mentions, and Collaborative Posts — all backed by live SQLite &amp; Socket.IO.
-                </p>
-                <div style={{ display: 'flex', gap: 12, marginTop: 22, flexWrap: 'wrap' }}>
-                  <button className="btn-download" onClick={() => setDownloadOpen(true)} style={{ padding: '13px 20px', fontSize: 15 }}>
-                    <Download size={18} /> Download Mobile App
-                  </button>
-                  <button className="btn-ghost" onClick={() => setAuthTab('register')} style={{ padding: '13px 18px', fontSize: 14 }}>
-                    Create Web Account
-                  </button>
-                </div>
-              </div>
+        {activeTab === 'feed' && (
+          <FeedAndStories
+            user={user}
+            refreshKey={refreshKey}
+            onOpenStory={setStoryUser}
+            onOpenCreate={(mode) => {
+              setRepostStory(null);
+              setCreateMode(mode);
+            }}
+            onOpenRepost={(rp) => {
+              setRepostStory(rp);
+              setCreateMode('story');
+            }}
+          />
+        )}
 
-              <div className="card">
-                <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
-                  <button className={authTab === 'login' ? 'btn-primary' : 'btn-ghost'} style={{ flex: 1, justifyContent: 'center' }} onClick={() => setAuthTab('login')}>
-                    Sign In
-                  </button>
-                  <button className={authTab === 'register' ? 'btn-primary' : 'btn-ghost'} style={{ flex: 1, justifyContent: 'center' }} onClick={() => setAuthTab('register')}>
-                    Register
-                  </button>
-                </div>
+        {activeTab === 'messages' && (
+          <ChatWorkspace
+            user={user}
+            onOpenSharedStory={setStoryUser}
+            onUnreadChange={syncBadges}
+          />
+        )}
 
-                <form onSubmit={handleAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  {authTab === 'register' && (
-                    <>
-                      <input className="input" placeholder="Full Name" value={name} onChange={(e) => setName(e.target.value)} required />
-                      <input className="input" placeholder="Username (e.g. rahul_99)" value={username} onChange={(e) => setUsername(e.target.value)} required />
-                    </>
-                  )}
-                  <input
-                    className="input"
-                    placeholder={authTab === 'login' ? 'Email or Username' : 'Email'}
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    required
-                  />
-                  <input
-                    className="input"
-                    type="password"
-                    placeholder="Password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    required
-                  />
-                  {authError && <div style={{ color: '#f87171', fontSize: 13 }}>{authError}</div>}
-                  <button className="btn-primary" type="submit" style={{ justifyContent: 'center', padding: 12, marginTop: 4 }}>
-                    {authTab === 'login' ? 'Enter CircleSpace Web' : 'Create Account'}
-                  </button>
-                </form>
-              </div>
-            </div>
-
-            <div className="feature-grid">
-              {[
-                { icon: Sparkles, title: '24h Stories + Fonts', desc: '20 Calligraphy/MS Word styles, @mentions, Close Friends, & drag/tilt editor.' },
-                { icon: Music, title: 'Music Scrubber', desc: 'Audius & iTunes integration with single waveform cut & vibe suggestions.' },
-                { icon: Users, title: 'Collabs & Circles', desc: 'Co-author dual avatar Posts, isolated Group Chats, & Mutual Friend suggestions.' },
-                { icon: ShieldCheck, title: 'Real-Time Chat', desc: 'Socket.IO DM & Group chat with multi-media Gallery & Story forward locks.' },
-              ].map((f) => {
-                const Icon = f.icon;
-                return (
-                  <div key={f.title} className="card">
-                    <Icon size={22} color="#818cf8" />
-                    <h4 style={{ margin: '10px 0 6px' }}>{f.title}</h4>
-                    <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13, lineHeight: 1.5 }}>{f.desc}</p>
-                  </div>
-                );
-              })}
-            </div>
-          </>
-        ) : (
-          <>
-            {activeTab === 'feed' && (
-              <FeedAndStories
-                user={user}
-                refreshKey={refreshKey}
-                onOpenStory={setStoryUser}
-                onOpenCreate={(mode) => {
-                  setRepostStory(null);
-                  setCreateMode(mode);
-                }}
-                onOpenRepost={(rp) => {
-                  setRepostStory(rp);
-                  setCreateMode('story');
-                }}
-              />
-            )}
-
-            {activeTab === 'messages' && (
-              <ChatWorkspace
-                user={user}
-                onOpenSharedStory={setStoryUser}
-                onUnreadChange={syncBadges}
-              />
-            )}
-
-            {activeTab === 'profile' && (
-              <ProfileView
-                user={user}
-                onRefreshUser={loadMe}
-                onOpenMyStories={setStoryUser}
-              />
-            )}
-          </>
+        {activeTab === 'profile' && (
+          <ProfileView
+            user={user}
+            onRefreshUser={loadMe}
+            onOpenMyStories={setStoryUser}
+          />
         )}
       </main>
 
