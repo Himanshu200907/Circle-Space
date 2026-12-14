@@ -135,7 +135,12 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand-wrap">
-          <div className="brand-badge">FS</div>
+          <img
+            src="/favicon.png"
+            alt="FriendSpace"
+            className="brand-badge"
+            style={{ padding: 0, objectFit: 'cover' }}
+          />
           <span>FriendSpace</span>
         </div>
 

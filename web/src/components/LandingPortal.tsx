@@ -98,7 +98,12 @@ export const memories = [
 export function Brand() {
   return (
     <span className="brand">
-      <span className="brand-mark" aria-hidden="true" />
+      <img
+        src="/favicon.png"
+        alt="FriendSpace"
+        className="brand-mark-img"
+        style={{ width: 30, height: 30, borderRadius: 9, objectFit: 'cover', flexShrink: 0 }}
+      />
       FriendSpace<span className="text-primary">.</span>
     </span>
   );

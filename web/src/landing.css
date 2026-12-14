@@ -2118,8 +2118,8 @@
     transform: scale(0.82);
     transform-origin: left center;
   }
-  .nav-links {
-    display: none;
+  .site-header .nav-links {
+    display: none !important;
   }
   .nav-actions {
     gap: 6px;
