@@ -553,8 +553,8 @@ export default function HomeScreen({ navigation }) {
       <SwipeTabWrapper nextTab="Camera" navigation={navigation}>
         <SafeAreaView edges={['top']} style={{ flex: 1 }}>
           <View style={[styles.topHeader, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <BrandLogo size={34} />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <BrandLogo size={28} />
               <BrandWordmark compact />
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
