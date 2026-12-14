@@ -57,7 +57,17 @@ app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
 
 const downloadsDir = path.join(__dirname, '..', 'downloads');
 fs.mkdirSync(downloadsDir, { recursive: true });
-app.use('/downloads', express.static(downloadsDir));
+app.use(
+  '/downloads',
+  express.static(downloadsDir, {
+    setHeaders: (res, filePath) => {
+      if (filePath.toLowerCase().endsWith('.apk')) {
+        res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+        res.setHeader('Content-Disposition', `attachment; filename="${path.basename(filePath)}"`);
+      }
+    },
+  })
+);
 
 function getLanIp() {
   const nets = os.networkInterfaces();

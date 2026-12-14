@@ -21,7 +21,7 @@ import * as AuthSession from 'expo-auth-session';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { apiFetch } from '../api';
-import { getGoogleClientId, getServerUrl } from '../config';
+import { getGoogleClientId, getServerUrl, setServerUrl } from '../config';
 import ScreenBackground from '../components/ScreenBackground';
 import BrandLogo, { BrandWordmark } from '../components/BrandLogo';
 
@@ -69,6 +69,8 @@ export default function LoginScreen() {
   const [showAddGoogleForm, setShowAddGoogleForm] = useState(false);
   const [googleName, setGoogleName] = useState('');
   const [googleEmail, setGoogleEmail] = useState('');
+  const [serverModal, setServerModal] = useState(false);
+  const [serverInput, setServerInput] = useState(getServerUrl());
 
   const floatAnim = useRef(new Animated.Value(0)).current;
   const isRegister = screenMode === 'register';
@@ -111,6 +113,13 @@ export default function LoginScreen() {
     });
     return () => sub.remove();
   }, [screenMode, googleModal]);
+
+  async function handleSaveServer() {
+    const updated = await setServerUrl(serverInput);
+    setServerInput(updated);
+    setServerModal(false);
+    Alert.alert('Server Updated', `Connected to ${updated}`);
+  }
 
   async function handleSubmit() {
     try {
@@ -231,6 +240,15 @@ export default function LoginScreen() {
                 <View style={styles.topBrandRow}>
                   <BrandLogo size={50} />
                   <BrandWordmark />
+                  <TouchableOpacity
+                    onPress={() => {
+                      setServerInput(getServerUrl());
+                      setServerModal(true);
+                    }}
+                    style={[styles.serverChipBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
+                  >
+                    <Ionicons name="server-outline" size={14} color={theme.textMuted} />
+                  </TouchableOpacity>
                 </View>
 
                 <View style={styles.heroBlock}>
@@ -514,6 +532,36 @@ export default function LoginScreen() {
             )}
           </ScrollView>
 
+          {/* Server URL Config Modal (handy for standalone APK on different Wi-Fi IPs) */}
+          <Modal visible={serverModal} transparent animationType="fade" onRequestClose={() => setServerModal(false)}>
+            <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: 22 }}>
+              <View style={{ borderRadius: 18, padding: 20, backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border }}>
+                <Text style={{ color: theme.ink, fontSize: 17, fontWeight: '800', marginBottom: 6 }}>
+                  Backend Server URL
+                </Text>
+                <Text style={{ color: theme.textMuted, fontSize: 12, marginBottom: 12, lineHeight: 17 }}>
+                  Enter your laptop IP URL (e.g. http://192.168.1.10:4000) when using standalone APK on Wi-Fi.
+                </Text>
+                <TextInput
+                  style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                  placeholder="http://192.168.1.10:4000"
+                  placeholderTextColor={theme.placeholder}
+                  autoCapitalize="none"
+                  value={serverInput}
+                  onChangeText={setServerInput}
+                />
+                <View style={styles.modalActions}>
+                  <TouchableOpacity onPress={() => setServerModal(false)} style={styles.cancelBtn}>
+                    <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={handleSaveServer} style={[styles.saveBtn, { backgroundColor: theme.primary }]}>
+                    <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700' }}>Save</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          </Modal>
+
           {/* Google-Style Account Chooser Sheet (fallback when Google Cloud Client ID is empty) */}
           <Modal visible={googleModal} transparent animationType="slide">
             <View style={styles.sheetBackdrop}>
@@ -634,6 +682,7 @@ const styles = StyleSheet.create({
   scroll: { flexGrow: 1, paddingHorizontal: 24, paddingVertical: 22, justifyContent: 'center' },
   overviewWrap: { flex: 1, justifyContent: 'space-between', paddingVertical: 6 },
   topBrandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  serverChipBtn: { marginLeft: 'auto', padding: 9, borderRadius: 12, borderWidth: 1 },
   brandName: { fontSize: 21, fontWeight: '800', letterSpacing: -0.4 },
   heroBlock: { marginTop: 14 },
   eyebrowPill: {
