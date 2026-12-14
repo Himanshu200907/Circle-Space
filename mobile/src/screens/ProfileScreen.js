@@ -905,41 +905,52 @@ export default function ProfileScreen({ navigation }) {
         </Modal>
 
         {/* Theme Folder Sheet */}
-        <Modal visible={themesModal} transparent animationType="slide">
+        <Modal visible={themesModal} transparent animationType="slide" onRequestClose={() => setThemesModal(false)}>
           <View style={styles.sheetBackdrop}>
-            <View style={[styles.sheetCard, { backgroundColor: theme.surface }]}>
-              <Text style={[styles.modalTitle, { color: theme.ink }]}>Theme Folder</Text>
-              {themes.map((t) => {
-                const active = t.id === themeId;
-                return (
-                  <TouchableOpacity
-                    key={t.id}
-                    style={[
-                      styles.themeRow,
-                      {
-                        backgroundColor: t.surface,
-                        borderColor: active ? theme.accent : t.border,
-                        borderWidth: active ? 2 : 1,
-                      },
-                    ]}
-                    onPress={() => selectTheme(t.id)}
-                  >
-                    <View style={styles.swatchRow}>
-                      <View style={[styles.swatch, { backgroundColor: t.bg }]} />
-                      <View style={[styles.swatch, { backgroundColor: t.accent }]} />
-                      <View style={[styles.swatch, { backgroundColor: t.primary }]} />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: t.ink, fontWeight: '700', fontSize: 14 }}>{t.name}</Text>
-                      <Text style={{ color: t.textMuted, fontSize: 11 }}>{t.badge}</Text>
-                    </View>
-                    {active && <Ionicons name="checkmark-circle" size={20} color={theme.accent} />}
-                  </TouchableOpacity>
-                );
-              })}
-              <TouchableOpacity onPress={() => setThemesModal(false)} style={{ alignSelf: 'flex-end', padding: 10 }}>
-                <Text style={{ color: theme.accentText, fontWeight: '700' }}>Done</Text>
-              </TouchableOpacity>
+            <View style={[styles.sheetCard, { backgroundColor: theme.surface, maxHeight: '84%' }]}>
+              <View style={styles.settingsHeader}>
+                <Text style={[styles.modalTitle, { color: theme.ink, marginBottom: 0 }]}>
+                  Theme Folder ({themes.length})
+                </Text>
+                <TouchableOpacity onPress={() => setThemesModal(false)} style={{ padding: 6 }}>
+                  <Text style={{ color: theme.accentText, fontWeight: '700', fontSize: 15 }}>Done</Text>
+                </TouchableOpacity>
+              </View>
+              <ScrollView
+                style={{ maxHeight: 460 }}
+                contentContainerStyle={{ paddingBottom: 12 }}
+                showsVerticalScrollIndicator
+                nestedScrollEnabled
+              >
+                {themes.map((t) => {
+                  const active = t.id === themeId;
+                  return (
+                    <TouchableOpacity
+                      key={t.id}
+                      style={[
+                        styles.themeRow,
+                        {
+                          backgroundColor: t.surface,
+                          borderColor: active ? theme.accent : t.border,
+                          borderWidth: active ? 2 : 1,
+                        },
+                      ]}
+                      onPress={() => selectTheme(t.id)}
+                    >
+                      <View style={styles.swatchRow}>
+                        <View style={[styles.swatch, { backgroundColor: t.bg }]} />
+                        <View style={[styles.swatch, { backgroundColor: t.accent }]} />
+                        <View style={[styles.swatch, { backgroundColor: t.primary }]} />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: t.ink, fontWeight: '700', fontSize: 14 }}>{t.name}</Text>
+                        <Text style={{ color: t.textMuted, fontSize: 11 }}>{t.badge}</Text>
+                      </View>
+                      {active && <Ionicons name="checkmark-circle" size={20} color={theme.accent} />}
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
             </View>
           </View>
         </Modal>

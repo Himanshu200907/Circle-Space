@@ -1,17 +1,24 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../context/ThemeContext';
 
 export function BrandWordmark({ compact = false }) {
   const { theme } = useTheme();
-  const topSize = compact ? 20 : 34;
-  const bottomSize = compact ? 22 : 38;
-  const lineWidth = compact ? 24 : 52;
+  const topSize = compact ? 19 : 32;
+  const bottomSize = compact ? 22 : 36;
+  const lineWidth = compact ? 26 : 56;
+  const [topWidth, setTopWidth] = useState(compact ? 86 : 162);
 
   return (
     <View style={styles.wordmarkWrap}>
-      <View style={styles.topWordRow}>
+      <View
+        style={styles.topWordRow}
+        onLayout={(e) => {
+          const w = Math.round(e.nativeEvent.layout.width);
+          if (w > 0 && w !== topWidth) setTopWidth(w);
+        }}
+      >
         <Text
           style={[
             styles.friendsWord,
@@ -31,7 +38,7 @@ export function BrandWordmark({ compact = false }) {
               width: lineWidth,
               height: compact ? 2.5 : 3.5,
               backgroundColor: theme.accent,
-              marginTop: compact ? 8 : 12,
+              marginTop: compact ? 10 : 16,
             },
           ]}
         />
@@ -43,8 +50,8 @@ export function BrandWordmark({ compact = false }) {
             fontSize: bottomSize,
             lineHeight: bottomSize + 4,
             color: theme.accent,
-            marginLeft: compact ? 48 : 88,
-            marginTop: compact ? -6 : -9,
+            marginLeft: Math.max(0, topWidth - 4),
+            marginTop: compact ? -6 : -8,
           },
         ]}
       >

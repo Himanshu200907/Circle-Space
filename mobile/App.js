@@ -34,6 +34,7 @@ import { PressStart2P_400Regular } from '@expo-google-fonts/press-start-2p';
 
 import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { ThemeProvider, useTheme } from './src/context/ThemeContext';
+import BrandLogo, { BrandWordmark } from './src/components/BrandLogo';
 import LoginScreen from './src/screens/LoginScreen';
 import HomeScreen from './src/screens/HomeScreen';
 import CameraScreen from './src/screens/CameraScreen';
@@ -128,8 +129,12 @@ function RootNavigator() {
 
   if (loading) {
     return (
-      <View style={{ flex: 1, backgroundColor: theme.bg, justifyContent: 'center', alignItems: 'center' }}>
-        <ActivityIndicator size="large" color={theme.accent} />
+      <View style={{ flex: 1, backgroundColor: theme.bg, justifyContent: 'center', alignItems: 'center', gap: 16 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <BrandLogo size={48} />
+          <BrandWordmark />
+        </View>
+        <ActivityIndicator size="large" color={theme.accent} style={{ marginTop: 8 }} />
       </View>
     );
   }
