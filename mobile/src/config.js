@@ -1,4 +1,3 @@
-import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 
@@ -20,13 +19,10 @@ function getDefaultServerUrl() {
   if (hostUri) {
     const host = hostUri.split(':')[0];
     if (host) {
-      if (Platform.OS === 'android' && (host === 'localhost' || host === '127.0.0.1')) {
-        return 'http://10.0.2.2:4000';
-      }
       return `http://${host}:4000`;
     }
   }
-  return Platform.OS === 'android' ? 'http://10.0.2.2:4000' : 'http://localhost:4000';
+  return 'http://localhost:4000';
 }
 
 let cachedUrl = getDefaultServerUrl();
