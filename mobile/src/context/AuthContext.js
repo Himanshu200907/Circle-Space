@@ -172,7 +172,7 @@ export function AuthProvider({ children }) {
 
     const interval = setInterval(() => {
       fetchNotifications(token);
-    }, 10000);
+    }, 25000);
 
     return () => {
       clearInterval(interval);

@@ -11,8 +11,11 @@ import {
   ActivityIndicator,
   Dimensions,
   Switch,
+  KeyboardAvoidingView,
+  Platform,
+  RefreshControl,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -66,6 +69,8 @@ export default function ProfileScreen({ navigation }) {
     logout,
   } = useAuth();
   const { theme, themeId, selectTheme, themes } = useTheme();
+  const insets = useSafeAreaInsets();
+  const [refreshing, setRefreshing] = useState(false);
 
   const [posts, setPosts] = useState([]);
   const [stories, setStories] = useState([]);
@@ -132,6 +137,12 @@ export default function ProfileScreen({ navigation }) {
       loadMyContent();
     }, [refreshUser, loadMyContent])
   );
+
+  async function onRefresh() {
+    setRefreshing(true);
+    await Promise.all([refreshUser(), loadMyContent()]);
+    setRefreshing(false);
+  }
 
   const isPro = user?.subscription_tier === 'pro';
   const isPublic = user?.is_public !== 0;
@@ -431,7 +442,11 @@ export default function ProfileScreen({ navigation }) {
           </View>
         </View>
 
-        <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.content}>
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.content}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.accent} />}
+        >
           {/* Pure IG Profile Header: DP, Name, @username, Bio, Song, Birthday — NO clutter */}
           <View style={[styles.profileCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <View style={styles.profileTop}>
@@ -498,14 +513,18 @@ export default function ProfileScreen({ navigation }) {
                 style={styles.myStatCol}
                 onPress={() => setConnectionsTab('followers')}
               >
-                <Text style={[styles.myStatNum, { color: theme.ink }]}>{stats?.friendsCount ?? 0}</Text>
+                <Text style={[styles.myStatNum, { color: theme.ink }]}>
+                  {stats?.followersCount ?? stats?.friendsCount ?? 0}
+                </Text>
                 <Text style={[styles.myStatLbl, { color: theme.textMuted }]}>Followers</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.myStatCol}
                 onPress={() => setConnectionsTab('following')}
               >
-                <Text style={[styles.myStatNum, { color: theme.ink }]}>{stats?.friendsCount ?? 0}</Text>
+                <Text style={[styles.myStatNum, { color: theme.ink }]}>
+                  {stats?.followingCount ?? stats?.friendsCount ?? 0}
+                </Text>
                 <Text style={[styles.myStatLbl, { color: theme.textMuted }]}>Following</Text>
               </TouchableOpacity>
             </View>
@@ -596,7 +615,7 @@ export default function ProfileScreen({ navigation }) {
         {/* SETTINGS MODAL (Opened from top-right ⚙️ icon!) */}
         <Modal visible={settingsModal} animationType="slide" transparent>
           <View style={styles.sheetBackdrop}>
-            <View style={[styles.settingsSheet, { backgroundColor: theme.surface }]}>
+            <View style={[styles.settingsSheet, { backgroundColor: theme.surface, paddingBottom: Math.max(insets.bottom, 16) + 10 }]}>
               <View style={styles.settingsHeader}>
                 <Text style={[styles.modalTitle, { color: theme.ink, marginBottom: 0 }]}>Settings</Text>
                 <TouchableOpacity onPress={() => setSettingsModal(false)}>
@@ -907,7 +926,7 @@ export default function ProfileScreen({ navigation }) {
         {/* Theme Folder Sheet */}
         <Modal visible={themesModal} transparent animationType="slide" onRequestClose={() => setThemesModal(false)}>
           <View style={styles.sheetBackdrop}>
-            <View style={[styles.sheetCard, { backgroundColor: theme.surface, maxHeight: '84%' }]}>
+            <View style={[styles.sheetCard, { backgroundColor: theme.surface, maxHeight: '84%', paddingBottom: Math.max(insets.bottom, 16) + 8 }]}>
               <View style={styles.settingsHeader}>
                 <Text style={[styles.modalTitle, { color: theme.ink, marginBottom: 0 }]}>
                   Theme Folder ({themes.length})
@@ -1196,68 +1215,85 @@ export default function ProfileScreen({ navigation }) {
         </Modal>
 
         {/* Edit Profile Modal (Name, Username, Bio, Song, Birthday) */}
-        <Modal visible={editModal} transparent animationType="slide">
-          <View style={styles.sheetBackdrop}>
-            <View style={[styles.sheetCard, { backgroundColor: theme.surface }]}>
+        <Modal visible={editModal} transparent animationType="slide" onRequestClose={() => setEditModal(false)}>
+          <KeyboardAvoidingView
+            style={styles.sheetBackdrop}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          >
+            <View
+              style={[
+                styles.sheetCard,
+                {
+                  backgroundColor: theme.surface,
+                  maxHeight: '88%',
+                  paddingBottom: Math.max(insets.bottom, 18) + 14,
+                },
+              ]}
+            >
               <Text style={[styles.modalTitle, { color: theme.ink }]}>Edit Profile</Text>
-              <TextInput
-                style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
-                placeholder="Full Name"
-                placeholderTextColor={theme.placeholder}
-                value={name}
-                onChangeText={setName}
-              />
-              <TextInput
-                style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
-                placeholder="Username"
-                placeholderTextColor={theme.placeholder}
-                autoCapitalize="none"
-                value={username}
-                onChangeText={setUsername}
-              />
-              <TextInput
-                style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
-                placeholder="Bio"
-                placeholderTextColor={theme.placeholder}
-                value={bio}
-                onChangeText={setBio}
-              />
-              <TouchableOpacity
-                style={[styles.input, { backgroundColor: theme.surfaceMuted, borderColor: theme.border, flexDirection: 'row', alignItems: 'center', gap: 8 }]}
-                onPress={() => setSongPickerTarget('profile')}
-              >
-                <Ionicons name="musical-notes" size={16} color={theme.accent} />
-                <Text style={{ color: profileSong ? theme.ink : theme.placeholder, fontSize: 13, flex: 1 }} numberOfLines={1}>
-                  {profileSong || 'Choose profile song...'}
-                </Text>
-              </TouchableOpacity>
-              <TextInput
-                style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
-                placeholder="Birthday (e.g. 14 Aug 2006)"
-                placeholderTextColor={theme.placeholder}
-                value={birthday}
-                onChangeText={setBirthday}
-              />
-              <View style={styles.modalActions}>
-                <TouchableOpacity onPress={() => setEditModal(false)} style={{ padding: 10 }}>
-                  <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
-                </TouchableOpacity>
+              <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+                <TextInput
+                  style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                  placeholder="Full Name"
+                  placeholderTextColor={theme.placeholder}
+                  value={name}
+                  onChangeText={setName}
+                />
+                <TextInput
+                  style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                  placeholder="Username"
+                  placeholderTextColor={theme.placeholder}
+                  autoCapitalize="none"
+                  value={username}
+                  onChangeText={setUsername}
+                />
+                <TextInput
+                  style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                  placeholder="Bio"
+                  placeholderTextColor={theme.placeholder}
+                  value={bio}
+                  onChangeText={setBio}
+                />
                 <TouchableOpacity
-                  style={[styles.primaryModalBtn, { backgroundColor: theme.primary }]}
-                  onPress={handleSaveProfile}
-                  disabled={busy}
+                  style={[styles.input, { backgroundColor: theme.surfaceMuted, borderColor: theme.border, flexDirection: 'row', alignItems: 'center', gap: 8 }]}
+                  onPress={() => setSongPickerTarget('profile')}
                 >
-                  <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700' }}>Save</Text>
+                  <Ionicons name="musical-notes" size={16} color={theme.accent} />
+                  <Text style={{ color: profileSong ? theme.ink : theme.placeholder, fontSize: 13, flex: 1 }} numberOfLines={1}>
+                    {profileSong || 'Choose profile song...'}
+                  </Text>
                 </TouchableOpacity>
-              </View>
+                <TextInput
+                  style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                  placeholder="Birthday (e.g. 14 Aug 2006)"
+                  placeholderTextColor={theme.placeholder}
+                  value={birthday}
+                  onChangeText={setBirthday}
+                />
+                <View style={styles.modalActions}>
+                  <TouchableOpacity onPress={() => setEditModal(false)} style={{ padding: 10 }}>
+                    <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.primaryModalBtn, { backgroundColor: theme.primary }]}
+                    onPress={handleSaveProfile}
+                    disabled={busy}
+                  >
+                    <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700' }}>Save</Text>
+                  </TouchableOpacity>
+                </View>
+              </ScrollView>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
 
         {/* Change Password Modal */}
-        <Modal visible={pwModal} transparent animationType="slide">
-          <View style={styles.sheetBackdrop}>
-            <View style={[styles.sheetCard, { backgroundColor: theme.surface }]}>
+        <Modal visible={pwModal} transparent animationType="slide" onRequestClose={() => setPwModal(false)}>
+          <KeyboardAvoidingView
+            style={styles.sheetBackdrop}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          >
+            <View style={[styles.sheetCard, { backgroundColor: theme.surface, paddingBottom: Math.max(insets.bottom, 18) + 12 }]}>
               <Text style={[styles.modalTitle, { color: theme.ink }]}>Change Password</Text>
               <TextInput
                 style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
@@ -1288,7 +1324,7 @@ export default function ProfileScreen({ navigation }) {
                 </TouchableOpacity>
               </View>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
 
         {/* Server URL Modal */}

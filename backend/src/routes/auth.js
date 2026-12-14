@@ -345,6 +345,26 @@ router.get('/me', authenticateToken, (req, res) => {
       "SELECT COUNT(*) AS c FROM friendships WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'"
     )
     .get(userId, userId).c;
+  const followersCount = db
+    .prepare(
+      `SELECT COUNT(*) AS c FROM (
+         SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END AS uid
+         FROM friendships WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'
+         UNION
+         SELECT follower_id AS uid FROM user_follows WHERE following_id = ?
+       )`
+    )
+    .get(userId, userId, userId, userId).c;
+  const followingCount = db
+    .prepare(
+      `SELECT COUNT(*) AS c FROM (
+         SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END AS uid
+         FROM friendships WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'
+         UNION
+         SELECT following_id AS uid FROM user_follows WHERE follower_id = ?
+       )`
+    )
+    .get(userId, userId, userId, userId).c;
   const groupsCount = db
     .prepare('SELECT COUNT(*) AS c FROM group_members WHERE user_id = ?')
     .get(userId).c;
@@ -361,7 +381,7 @@ router.get('/me', authenticateToken, (req, res) => {
 
   res.json({
     user: req.user,
-    stats: { friendsCount, groupsCount, photosCount, bestStreak },
+    stats: { friendsCount, followersCount, followingCount, groupsCount, photosCount, bestStreak },
   });
 });
 

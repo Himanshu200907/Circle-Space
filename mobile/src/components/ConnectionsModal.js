@@ -89,7 +89,8 @@ export default function ConnectionsModal({
           style: 'destructive',
           onPress: async () => {
             try {
-              await apiFetch(`/api/friends/${targetUser.id}`, { method: 'DELETE', token });
+              const mode = tab === 'followers' ? 'remove_follower' : 'unfollow';
+              await apiFetch(`/api/friends/${targetUser.id}?mode=${mode}`, { method: 'DELETE', token });
               await loadConnections();
               onChanged?.();
             } catch (err) {

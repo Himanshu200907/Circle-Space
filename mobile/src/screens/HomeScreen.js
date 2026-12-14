@@ -583,6 +583,10 @@ export default function HomeScreen({ navigation }) {
           ListHeaderComponent={storiesHeader}
           viewabilityConfig={viewabilityConfig}
           onViewableItemsChanged={onViewableItemsChanged}
+          initialNumToRender={5}
+          maxToRenderPerBatch={4}
+          windowSize={5}
+          removeClippedSubviews
           contentContainerStyle={{ paddingBottom: 28 }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.accent} />}
           ListEmptyComponent={

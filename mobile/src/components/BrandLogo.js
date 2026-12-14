@@ -5,14 +5,14 @@ import { useTheme } from '../context/ThemeContext';
 
 export function BrandWordmark({ compact = false }) {
   const { theme } = useTheme();
-  const topSize = compact ? 15 : 27;
-  const bottomSize = compact ? 17 : 31;
-  const lineWidth = compact ? 18 : 38;
+  const topSize = compact ? 15 : 24;
+  const bottomSize = compact ? 15 : 24;
+  const lineWidth = compact ? 18 : 34;
   const friendsStyle = [
     styles.friendsWord,
     {
       fontSize: topSize,
-      lineHeight: topSize + 3,
+      lineHeight: topSize + 4,
       color: theme.ink,
     },
   ];
@@ -20,7 +20,7 @@ export function BrandWordmark({ compact = false }) {
   return (
     <View style={styles.wordmarkWrap}>
       <View style={styles.topWordRow}>
-        <Text style={friendsStyle}>Friends</Text>
+        <Text style={friendsStyle}>Friend</Text>
         <View
           style={[
             styles.accentBar,
@@ -28,22 +28,22 @@ export function BrandWordmark({ compact = false }) {
               width: lineWidth,
               height: compact ? 2 : 3,
               backgroundColor: theme.accent,
-              marginTop: compact ? 6 : 11,
+              marginBottom: compact ? 3 : 5,
             },
           ]}
         />
       </View>
-      <View style={[styles.bottomWordRow, { marginTop: compact ? -4 : -7 }]}>
+      <View style={[styles.bottomWordRow, { marginTop: compact ? -2 : -3 }]}>
         <View style={styles.indentSpacer} pointerEvents="none" accessible={false}>
-          <Text style={[friendsStyle, styles.hiddenText]}>Friends</Text>
-          <View style={{ width: lineWidth + 4 }} />
+          <Text style={[friendsStyle, styles.hiddenText]}>Friend</Text>
+          <View style={{ width: lineWidth + 2 }} />
         </View>
         <Text
           style={[
             styles.spaceWord,
             {
               fontSize: bottomSize,
-              lineHeight: bottomSize + 3,
+              lineHeight: bottomSize + 6,
               color: theme.accent,
             },
           ]}
@@ -133,9 +133,9 @@ const styles = StyleSheet.create({
   },
   topWordRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-end',
     alignSelf: 'flex-start',
-    gap: 4,
+    gap: 2,
   },
   bottomWordRow: {
     flexDirection: 'row',
@@ -150,17 +150,17 @@ const styles = StyleSheet.create({
     opacity: 0,
   },
   friendsWord: {
-    fontFamily: 'PlayfairDisplay_700Bold_Italic',
-    letterSpacing: -0.3,
-    paddingRight: 4,
+    fontFamily: 'Cinzel_800ExtraBold',
+    letterSpacing: 0.4,
+    paddingRight: 2,
   },
   accentBar: {
-    borderRadius: 4,
+    borderRadius: 2,
   },
   spaceWord: {
-    fontFamily: 'DancingScript_700Bold',
-    letterSpacing: 0.4,
-    paddingRight: 14,
+    fontFamily: 'Pacifico_400Regular',
+    letterSpacing: 0.3,
+    paddingRight: 12,
   },
   sparkDot: {
     position: 'absolute',

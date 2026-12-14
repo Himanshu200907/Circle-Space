@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   Alert,
   ScrollView,
+  RefreshControl,
   Dimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -56,6 +57,7 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
   const [activeUserId, setActiveUserId] = useState(userId);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [storyOpen, setStoryOpen] = useState(false);
   const [pfpPreviewOpen, setPfpPreviewOpen] = useState(false);
   const [connectionsTab, setConnectionsTab] = useState(null); // null | 'followers' | 'following'
@@ -66,15 +68,26 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
     setActiveUserId(userId);
   }, [userId, visible]);
 
+  const loadProfile = useCallback(async (isRefresh = false) => {
+    if (!activeUserId || !token) return;
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    try {
+      const data = await apiFetch(`/api/friends/user/${activeUserId}`, { token });
+      setProfile(data.user);
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [activeUserId, token]);
+
   useEffect(() => {
     if (!visible || !activeUserId) return;
     setSelectedPost(null);
-    setLoading(true);
-    apiFetch(`/api/friends/user/${activeUserId}`, { token })
-      .then((data) => setProfile(data.user))
-      .catch((err) => Alert.alert('Error', err.message))
-      .finally(() => setLoading(false));
-  }, [visible, activeUserId, token]);
+    loadProfile(false);
+  }, [visible, activeUserId, loadProfile]);
 
   async function handleFollowOrAddFriend() {
     try {
@@ -83,8 +96,21 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
         token,
         body: { targetUserId: profile.id },
       });
-      Alert.alert('Request Sent', data.message);
-      setProfile((prev) => ({ ...prev, relationStatus: 'sent' }));
+      Alert.alert('Updated', data.message);
+      await loadProfile(false);
+      onChanged?.();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  async function handleUnfollow() {
+    try {
+      await apiFetch(`/api/friends/${profile.id}?mode=unfollow`, {
+        method: 'DELETE',
+        token,
+      });
+      await loadProfile(false);
       onChanged?.();
     } catch (err) {
       Alert.alert('Error', err.message);
@@ -98,8 +124,7 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
         token,
         body: { friendshipId: profile.friendshipId, action: 'accept' },
       });
-      const fresh = await apiFetch(`/api/friends/user/${profile.id}`, { token });
-      setProfile(fresh.user);
+      await loadProfile(false);
       onChanged?.();
     } catch (err) {
       Alert.alert('Error', err.message);
@@ -128,12 +153,21 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
             </Text>
           </View>
           {profile && (
-            <TouchableOpacity
-              onPress={() => setShareTargetMode({ kind: 'profile' })}
-              style={styles.headerShareBtn}
-            >
-              <Ionicons name="paper-plane-outline" size={20} color={theme.ink} />
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <TouchableOpacity
+                onPress={() => loadProfile(true)}
+                style={styles.headerShareBtn}
+                accessibilityLabel="Refresh profile"
+              >
+                <Ionicons name="refresh-outline" size={20} color={theme.ink} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setShareTargetMode({ kind: 'profile' })}
+                style={styles.headerShareBtn}
+              >
+                <Ionicons name="paper-plane-outline" size={20} color={theme.ink} />
+              </TouchableOpacity>
+            </View>
           )}
         </View>
 
@@ -142,7 +176,11 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
             <ActivityIndicator size="large" color={theme.accent} />
           </View>
         ) : (
-          <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
+          <ScrollView
+            style={{ flex: 1 }}
+            showsVerticalScrollIndicator={false}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => loadProfile(true)} tintColor={theme.accent} />}
+          >
             {/* IG Profile Stats & DP Header */}
             <View style={[styles.profileSection, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
               <View style={styles.topRow}>
@@ -231,13 +269,15 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
 
               {/* Follow / Friends / Message / Share Profile buttons */}
               <View style={styles.btnRow}>
-                {profile.relationStatus === 'none' && (
+                {(profile.relationStatus === 'none' || profile.relationStatus === 'follows_you') && (
                   <TouchableOpacity
                     style={[styles.actionBtn, { backgroundColor: theme.accent }]}
                     onPress={handleFollowOrAddFriend}
                   >
                     <Ionicons name="person-add-outline" size={16} color="#fff" />
-                    <Text style={styles.actionBtnText}>Follow</Text>
+                    <Text style={styles.actionBtnText}>
+                      {profile.relationStatus === 'follows_you' ? 'Follow Back' : 'Follow'}
+                    </Text>
                   </TouchableOpacity>
                 )}
                 {profile.relationStatus === 'sent' && (
@@ -253,11 +293,14 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
                     <Text style={styles.actionBtnText}>Accept Follow</Text>
                   </TouchableOpacity>
                 )}
-                {profile.relationStatus === 'friends' && (
-                  <View style={[styles.actionBtn, { backgroundColor: theme.surfaceMuted }]}>
+                {(profile.relationStatus === 'friends' || profile.relationStatus === 'following') && (
+                  <TouchableOpacity
+                    style={[styles.actionBtn, { backgroundColor: theme.surfaceMuted }]}
+                    onPress={handleUnfollow}
+                  >
                     <Ionicons name="checkmark-circle" size={15} color="#16A34A" />
                     <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 13 }}>Following</Text>
-                  </View>
+                  </TouchableOpacity>
                 )}
 
                 {profile.relationStatus !== 'self' && (

@@ -162,6 +162,64 @@ router.get('/suggestions', authenticateToken, (req, res) => {
   res.json({ suggestions });
 });
 
+function getDirectionalCounts(userId) {
+  const followersCount = db
+    .prepare(
+      `SELECT COUNT(*) AS c FROM (
+         SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END AS uid
+         FROM friendships
+         WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'
+         UNION
+         SELECT follower_id AS uid FROM user_follows WHERE following_id = ?
+       )`
+    )
+    .get(userId, userId, userId, userId).c;
+  const followingCount = db
+    .prepare(
+      `SELECT COUNT(*) AS c FROM (
+         SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END AS uid
+         FROM friendships
+         WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'
+         UNION
+         SELECT following_id AS uid FROM user_follows WHERE follower_id = ?
+       )`
+    )
+    .get(userId, userId, userId, userId).c;
+  return { followersCount, followingCount };
+}
+
+function getPairRelation(viewerId, targetId) {
+  if (viewerId === targetId) return { relationStatus: 'self', friendshipId: null };
+  const rel = db
+    .prepare(
+      `SELECT id, requester_id, addressee_id, status FROM friendships
+       WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`
+    )
+    .get(viewerId, targetId, targetId, viewerId);
+
+  if (rel) {
+    if (rel.status === 'accepted') return { relationStatus: 'friends', friendshipId: rel.id };
+    if (rel.status === 'pending') {
+      return {
+        relationStatus: rel.requester_id === viewerId ? 'sent' : 'received',
+        friendshipId: rel.id,
+      };
+    }
+  }
+
+  const iFollow = db
+    .prepare('SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?')
+    .get(viewerId, targetId);
+  const followsMe = db
+    .prepare('SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?')
+    .get(targetId, viewerId);
+
+  if (iFollow && followsMe) return { relationStatus: 'friends', friendshipId: rel?.id || null };
+  if (iFollow) return { relationStatus: 'following', friendshipId: rel?.id || null };
+  if (followsMe) return { relationStatus: 'follows_you', friendshipId: rel?.id || null };
+  return { relationStatus: 'none', friendshipId: rel?.id || null };
+}
+
 // Inspect a specific user's public profile + privacy-gated posts/stories + 1-time DM status
 router.get('/user/:userId', authenticateToken, (req, res) => {
   const targetId = Number(req.params.userId);
@@ -176,27 +234,10 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
     return res.status(404).json({ error: 'User not found' });
   }
 
-  let relationStatus = targetId === req.user.id ? 'self' : 'none';
-  let friendshipId = null;
+  const { relationStatus, friendshipId } = getPairRelation(req.user.id, targetId);
 
-  if (targetId !== req.user.id) {
-    const rel = db
-      .prepare(
-        `SELECT id, requester_id, status FROM friendships
-         WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`
-      )
-      .get(req.user.id, targetId, targetId, req.user.id);
-
-    if (rel) {
-      friendshipId = rel.id;
-      if (rel.status === 'accepted') relationStatus = 'friends';
-      else if (rel.status === 'pending') {
-        relationStatus = rel.requester_id === req.user.id ? 'sent' : 'received';
-      }
-    }
-  }
-
-  const canViewContent = Boolean(target.is_public) || relationStatus === 'friends' || relationStatus === 'self';
+  const canViewContent =
+    Boolean(target.is_public) || relationStatus === 'friends' || relationStatus === 'self';
   const posts = canViewContent
     ? db
         .prepare(
@@ -291,6 +332,8 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
     mutualFriendNames = mutuals.slice(0, 3).map((m) => m.name);
   }
 
+  const { followersCount, followingCount } = getDirectionalCounts(targetId);
+
   res.json({
     user: {
       ...target,
@@ -301,8 +344,8 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
       stories,
       dmSentCount,
       friendsCount,
-      followersCount: friendsCount,
-      followingCount: friendsCount,
+      followersCount,
+      followingCount,
       postsCount,
       mutualFriendsCount,
       mutualFriendNames,
@@ -331,36 +374,42 @@ router.get('/user/:userId/connections', authenticateToken, (req, res) => {
     });
   }
 
-  const acceptedRows = db
+  const followerRows = db
     .prepare(
-      `SELECT u.id, u.name, u.username, u.avatar_color, u.avatar_url, u.bio, u.is_public, f.id AS friendship_id
-       FROM friendships f
-       JOIN users u ON (CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END) = u.id
-       WHERE (f.requester_id = ? OR f.addressee_id = ?) AND f.status = 'accepted'
+      `SELECT DISTINCT u.id, u.name, u.username, u.avatar_color, u.avatar_url, u.bio, u.is_public
+       FROM users u
+       WHERE u.id IN (
+         SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END
+         FROM friendships
+         WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'
+         UNION
+         SELECT follower_id FROM user_follows WHERE following_id = ?
+       )
        ORDER BY u.name ASC`
     )
-    .all(targetId, targetId, targetId);
+    .all(targetId, targetId, targetId, targetId);
+
+  const followingRows = db
+    .prepare(
+      `SELECT DISTINCT u.id, u.name, u.username, u.avatar_color, u.avatar_url, u.bio, u.is_public
+       FROM users u
+       WHERE u.id IN (
+         SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END
+         FROM friendships
+         WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'
+         UNION
+         SELECT following_id FROM user_follows WHERE follower_id = ?
+       )
+       ORDER BY u.name ASC`
+    )
+    .all(targetId, targetId, targetId, targetId);
 
   const attachRelation = (list) =>
     list.map((u) => {
       if (u.id === viewerId) return { ...u, relationStatus: 'self', viewerFriendshipId: null };
-      const rel = db
-        .prepare(
-          `SELECT id, requester_id, status FROM friendships
-           WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`
-        )
-        .get(viewerId, u.id, u.id, viewerId);
-      let relationStatus = 'none';
-      if (rel) {
-        if (rel.status === 'accepted') relationStatus = 'friends';
-        else if (rel.status === 'pending') {
-          relationStatus = rel.requester_id === viewerId ? 'sent' : 'received';
-        }
-      }
-      return { ...u, relationStatus, viewerFriendshipId: rel?.id || null };
+      const { relationStatus, friendshipId } = getPairRelation(viewerId, u.id);
+      return { ...u, relationStatus, viewerFriendshipId: friendshipId };
     });
-
-  const genuineConnections = attachRelation(acceptedRows);
 
   const pendingIncoming = isSelf
     ? db
@@ -388,8 +437,8 @@ router.get('/user/:userId/connections', authenticateToken, (req, res) => {
 
   res.json({
     canView: true,
-    followers: genuineConnections,
-    following: genuineConnections,
+    followers: attachRelation(followerRows),
+    following: attachRelation(followingRows),
     pendingIncoming,
     pendingOutgoing,
   });
@@ -399,19 +448,48 @@ router.get('/user/:userId/connections', authenticateToken, (req, res) => {
 router.delete('/:targetUserId', authenticateToken, (req, res) => {
   const targetUserId = Number(req.params.targetUserId);
   const viewerId = req.user.id;
+  const mode = String(req.query.mode || 'unfollow');
   if (!targetUserId || targetUserId === viewerId) {
     return res.status(400).json({ error: 'Invalid target user' });
   }
 
-  const deleted = db
+  const rel = db
     .prepare(
-      `DELETE FROM friendships
+      `SELECT * FROM friendships
        WHERE ((requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?))
          AND status IN ('accepted', 'pending')`
     )
-    .run(viewerId, targetUserId, targetUserId, viewerId);
+    .get(viewerId, targetUserId, targetUserId, viewerId);
 
-  if (deleted.changes === 0) {
+  if (rel) {
+    if (rel.status === 'accepted') {
+      db.prepare('DELETE FROM friendships WHERE id = ?').run(rel.id);
+      if (mode === 'remove_follower') {
+        db.prepare('DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?').run(targetUserId, viewerId);
+        db.prepare('INSERT OR IGNORE INTO user_follows (follower_id, following_id) VALUES (?, ?)').run(
+          viewerId,
+          targetUserId
+        );
+      } else {
+        db.prepare('DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?').run(viewerId, targetUserId);
+        db.prepare('INSERT OR IGNORE INTO user_follows (follower_id, following_id) VALUES (?, ?)').run(
+          targetUserId,
+          viewerId
+        );
+      }
+      return res.json({ message: 'Updated connection' });
+    }
+
+    db.prepare('DELETE FROM friendships WHERE id = ?').run(rel.id);
+    return res.json({ message: 'Removed connection' });
+  }
+
+  const followDelete =
+    mode === 'remove_follower'
+      ? db.prepare('DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?').run(targetUserId, viewerId)
+      : db.prepare('DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?').run(viewerId, targetUserId);
+
+  if (followDelete.changes === 0) {
     return res.status(404).json({ error: 'No active connection found' });
   }
   res.json({ message: 'Removed connection' });
@@ -494,7 +572,7 @@ router.post('/user/:targetUserId/share', authenticateToken, (req, res) => {
   return res.status(201).json({ message: 'Profile shared to group!', groupMessage: savedMsg });
 });
 
-// Send a friend request in-app
+// Follow / Send a friend request in-app (Public accounts follow immediately; Private send pending request)
 router.post('/request', authenticateToken, (req, res) => {
   const { targetUserId } = req.body;
   const userId = req.user.id;
@@ -503,7 +581,7 @@ router.post('/request', authenticateToken, (req, res) => {
     return res.status(400).json({ error: 'Invalid target user' });
   }
 
-  const targetUser = db.prepare('SELECT id, name, username FROM users WHERE id = ?').get(targetUserId);
+  const targetUser = db.prepare('SELECT id, name, username, is_public FROM users WHERE id = ?').get(targetUserId);
   if (!targetUser) {
     return res.status(404).json({ error: 'User not found' });
   }
@@ -517,28 +595,71 @@ router.post('/request', authenticateToken, (req, res) => {
 
   if (existing) {
     if (existing.status === 'accepted') {
-      return res.status(400).json({ error: 'You are already friends' });
+      return res.status(400).json({ error: 'You are already following each other' });
     }
     if (existing.status === 'pending') {
-      return res.status(400).json({ error: 'Friend request already pending' });
+      return res.status(400).json({ error: 'Follow request already pending' });
     }
-    // Re-open rejected request
+  }
+
+  const alreadyFollowing = db
+    .prepare('SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?')
+    .get(userId, targetUserId);
+  if (alreadyFollowing) {
+    return res.status(400).json({ error: 'You are already following this user' });
+  }
+
+  if (Number(targetUser.is_public) === 1) {
+    const targetFollowsMe = db
+      .prepare('SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?')
+      .get(targetUserId, userId);
+
+    if (targetFollowsMe) {
+      db.prepare('DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?').run(targetUserId, userId);
+      if (existing) {
+        db.prepare('UPDATE friendships SET status = ? WHERE id = ?').run('accepted', existing.id);
+      } else {
+        db.prepare('INSERT INTO friendships (requester_id, addressee_id, status) VALUES (?, ?, ?)').run(
+          targetUserId,
+          userId,
+          'accepted'
+        );
+      }
+      return res.status(201).json({
+        message: `You and ${targetUser.name} now follow each other!`,
+        relationStatus: 'friends',
+      });
+    }
+
+    db.prepare('INSERT OR IGNORE INTO user_follows (follower_id, following_id) VALUES (?, ?)').run(
+      userId,
+      targetUserId
+    );
+    return res.status(201).json({
+      message: `Following ${targetUser.name}`,
+      relationStatus: 'following',
+    });
+  }
+
+  if (existing) {
     db.prepare('UPDATE friendships SET requester_id = ?, addressee_id = ?, status = ? WHERE id = ?').run(
       userId,
       targetUserId,
       'pending',
       existing.id
     );
-    return res.status(201).json({ message: `Friend request sent to ${targetUser.name}` });
+  } else {
+    db.prepare('INSERT INTO friendships (requester_id, addressee_id, status) VALUES (?, ?, ?)').run(
+      userId,
+      targetUserId,
+      'pending'
+    );
   }
 
-  db.prepare('INSERT INTO friendships (requester_id, addressee_id, status) VALUES (?, ?, ?)').run(
-    userId,
-    targetUserId,
-    'pending'
-  );
-
-  res.status(201).json({ message: `Friend request sent to ${targetUser.name}` });
+  res.status(201).json({
+    message: `Follow request sent to ${targetUser.name}`,
+    relationStatus: 'pending',
+  });
 });
 
 // Accept or reject an incoming friend request
