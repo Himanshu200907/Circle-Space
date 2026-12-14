@@ -237,10 +237,11 @@ export function DownloadPortal({
     };
   }, [open]);
 
-  const apkHref = info?.apkUrl || info?.apk_url || '/downloads/FriendSpace.apk';
+  const DIRECT_APK_URL = 'https://friends-space.onrender.com/downloads/FriendSpace.apk';
+  const apkHref = info?.apkUrl || info?.apk_url || DIRECT_APK_URL;
   const apkSize = info?.apkSizeMb ?? info?.size_mb;
   const apkLabel = info?.apkFilename || 'FriendSpace.apk';
-  const qrValue = info?.expoUrl || info?.expo_url || webUrl;
+  const qrValue = DIRECT_APK_URL;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -277,16 +278,16 @@ export function DownloadPortal({
             </>
           ) : infoState === 'ready' ? (
             <>
-              <QrCode size={14} /> Scan to open in Expo Go · or install the APK above
+              <QrCode size={14} /> Scan QR to download FriendSpace.apk directly on your phone
             </>
           ) : (
             <>
-              <Globe2 size={14} /> Start backend on port 4000 for live APK &amp; Expo info
+              <Globe2 size={14} /> Scan QR or tap Download to get FriendSpace.apk
             </>
           )}
         </div>
         <p className="download-note">
-          Connected directly to your FriendSpace backend — grab the APK, install as PWA, or scan into Expo Go.
+          Scan the QR code with your phone camera to download and install FriendSpace.apk directly.
         </p>
         <Button variant="hero" onClick={() => onOpenChange(false)}>
           Back to FriendSpace <ArrowRight />

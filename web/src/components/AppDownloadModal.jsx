@@ -17,15 +17,16 @@ export default function AppDownloadModal({ open, onClose }) {
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
 
+  const DIRECT_APK_URL = 'https://friends-space.onrender.com/downloads/FriendSpace.apk';
+
   useEffect(() => {
     if (!open) return;
+    QRCode.toDataURL(DIRECT_APK_URL, { width: 220, margin: 2 })
+      .then((url) => setQrDataUrl(url))
+      .catch(() => {});
     apiFetch('/api/app-download/info')
-      .then(async (data) => {
+      .then((data) => {
         setInfo(data);
-        if (data?.expoUrl) {
-          const url = await QRCode.toDataURL(data.expoUrl, { width: 220, margin: 2 });
-          setQrDataUrl(url);
-        }
       })
       .catch(() => {});
   }, [open]);
@@ -121,19 +122,19 @@ a{display:block;background:#6366f1;color:#fff;text-decoration:none;padding:12px 
 
         <div className="card" style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
           {qrDataUrl ? (
-            <img src={qrDataUrl} alt="Expo Go QR" style={{ width: 120, height: 120, borderRadius: 12, background: '#fff' }} />
+            <img src={qrDataUrl} alt="FriendSpace APK QR" style={{ width: 120, height: 120, borderRadius: 12, background: '#fff' }} />
           ) : (
             <div style={{ width: 120, height: 120, borderRadius: 12, background: '#1e293b', display: 'grid', placeItems: 'center' }}>
               <QrCode size={36} color="#94a3b8" />
             </div>
           )}
           <div style={{ flex: 1, minWidth: 180 }}>
-            <h4 style={{ margin: '0 0 6px' }}>Instant Mobile Preview (Expo Go)</h4>
+            <h4 style={{ margin: '0 0 6px' }}>Scan to Download APK</h4>
             <p style={{ color: 'var(--muted)', fontSize: 12, lineHeight: 1.5, margin: '0 0 10px' }}>
-              Scan this QR code in Expo Go or open directly when <code>npx expo start -c</code> is running on your PC:
+              Scan this QR code with your phone camera to start downloading <code>FriendSpace.apk</code> directly in your browser:
             </p>
-            <a className="btn-ghost" href={info?.expoUrl || 'exp://localhost:8081'} style={{ fontSize: 12 }}>
-              <ExternalLink size={14} /> {info?.expoUrl || 'exp://localhost:8081'}
+            <a className="btn-ghost" href={DIRECT_APK_URL} style={{ fontSize: 12 }}>
+              <ExternalLink size={14} /> Direct APK Download Link
             </a>
           </div>
         </div>
