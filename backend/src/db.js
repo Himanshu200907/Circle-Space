@@ -390,4 +390,160 @@ for (const sql of migrations) {
   }
 }
 
+export function seedDemoNpcs(targetDb = db) {
+  const existingUsers = targetDb.prepare('SELECT COUNT(*) AS c FROM users').get().c;
+  if (existingUsers > 0) return false;
+
+  const npcs = [
+    {
+      name: 'Aarav',
+      username: 'aarav_space',
+      email: 'aarav@friendspace.demo',
+      color: '#6366F1',
+      avatar: 'https://images.pexels.com/photos/220453/pexels-photo-220453.jpeg?auto=compress&cs=tinysrgb&w=500',
+      bio: 'Coffee, road trips & late-night playlists',
+      isPublic: 1,
+      invite: 'FS-AARAV1',
+      storyImg: 'https://images.pexels.com/photos/36729902/pexels-photo-36729902.jpeg?auto=compress&cs=tinysrgb&w=940',
+      storyCaption: 'Rooftop golden hour with the crew',
+      postImg: 'https://images.pexels.com/photos/36729902/pexels-photo-36729902.jpeg?auto=compress&cs=tinysrgb&w=940',
+      postCaption: 'Weekend views that hit different.',
+    },
+    {
+      name: 'Riya',
+      username: 'riya_private',
+      email: 'riya@friendspace.demo',
+      color: '#EC4899',
+      avatar: 'https://images.pexels.com/photos/774909/pexels-photo-774909.jpeg?auto=compress&cs=tinysrgb&w=500',
+      bio: 'Private circle only · film & books',
+      isPublic: 0,
+      invite: 'FS-RIYA02',
+      storyImg: 'https://images.pexels.com/photos/417074/pexels-photo-417074.jpeg?auto=compress&cs=tinysrgb&w=940',
+      storyCaption: 'Quiet mountain morning',
+      postImg: 'https://images.pexels.com/photos/417074/pexels-photo-417074.jpeg?auto=compress&cs=tinysrgb&w=940',
+      postCaption: 'Fresh air and offline peace.',
+    },
+    {
+      name: 'Ananya',
+      username: 'ananya_vibes',
+      email: 'ananya@friendspace.demo',
+      color: '#F59E0B',
+      avatar: 'https://images.pexels.com/photos/1108099/pexels-photo-1108099.jpeg?auto=compress&cs=tinysrgb&w=500',
+      bio: 'Dog lover & sunset chaser',
+      isPublic: 1,
+      invite: 'FS-ANANYA',
+      storyImg: 'https://images.pexels.com/photos/1108099/pexels-photo-1108099.jpeg?auto=compress&cs=tinysrgb&w=940',
+      storyCaption: 'Best boy in town',
+      postImg: 'https://images.pexels.com/photos/1108099/pexels-photo-1108099.jpeg?auto=compress&cs=tinysrgb&w=940',
+      postCaption: 'Puppy energy all week!',
+    },
+    {
+      name: 'Sara',
+      username: 'sara_captures',
+      email: 'sara@friendspace.demo',
+      color: '#10B981',
+      avatar: 'https://images.pexels.com/photos/45201/kitty-cat-kitten-pet-45201.jpeg?auto=compress&cs=tinysrgb&w=500',
+      bio: 'Cats, Polaroids & coastal walks',
+      isPublic: 1,
+      invite: 'FS-SARA04',
+      storyImg: 'https://images.pexels.com/photos/1072841/pexels-photo-1072841.jpeg?auto=compress&cs=tinysrgb&w=940',
+      storyCaption: 'Barefoot beach hour',
+      postImg: 'https://images.pexels.com/photos/1072841/pexels-photo-1072841.jpeg?auto=compress&cs=tinysrgb&w=940',
+      postCaption: 'Salt air & golden skies.',
+    },
+    {
+      name: 'Neha',
+      username: 'neha_locked',
+      email: 'neha@friendspace.demo',
+      color: '#8B5CF6',
+      avatar: 'https://images.pexels.com/photos/3225517/pexels-photo-3225517.jpeg?auto=compress&cs=tinysrgb&w=500',
+      bio: 'Close friends only',
+      isPublic: 0,
+      invite: 'FS-NEHA05',
+      storyImg: 'https://images.pexels.com/photos/3225517/pexels-photo-3225517.jpeg?auto=compress&cs=tinysrgb&w=940',
+      storyCaption: 'Forest trails',
+      postImg: '',
+      postCaption: '',
+    },
+    {
+      name: 'Rohan',
+      username: 'rohan_live',
+      email: 'rohan@friendspace.demo',
+      color: '#3B82F6',
+      avatar: 'https://images.pexels.com/photos/1072841/pexels-photo-1072841.jpeg?auto=compress&cs=tinysrgb&w=500',
+      bio: 'Live music & midnight drives',
+      isPublic: 1,
+      invite: 'FS-ROHAN6',
+      storyImg: 'https://images.pexels.com/photos/5193526/pexels-photo-5193526.jpeg?auto=compress&cs=tinysrgb&w=940',
+      storyCaption: 'Front row forever',
+      postImg: 'https://images.pexels.com/photos/5193526/pexels-photo-5193526.jpeg?auto=compress&cs=tinysrgb&w=940',
+      postCaption: 'One more song always!',
+    },
+    {
+      name: 'Zoya',
+      username: 'zoya_journal',
+      email: 'zoya@friendspace.demo',
+      color: '#EF4444',
+      avatar: 'https://images.pexels.com/photos/1239291/pexels-photo-1239291.jpeg?auto=compress&cs=tinysrgb&w=500',
+      bio: 'Private diary · photography',
+      isPublic: 0,
+      invite: 'FS-ZOYA07',
+      storyImg: 'https://images.pexels.com/photos/34819897/pexels-photo-34819897.jpeg?auto=compress&cs=tinysrgb&w=940',
+      storyCaption: 'Sunset silhouettes',
+      postImg: '',
+      postCaption: '',
+    },
+    {
+      name: 'Dev',
+      username: 'dev_hills',
+      email: 'dev@friendspace.demo',
+      color: '#0D9488',
+      avatar: 'https://images.pexels.com/photos/417074/pexels-photo-417074.jpeg?auto=compress&cs=tinysrgb&w=500',
+      bio: 'Mountain treks & acoustic jams',
+      isPublic: 0,
+      invite: 'FS-DEV008',
+      storyImg: '',
+      storyCaption: '',
+      postImg: '',
+      postCaption: '',
+    },
+  ];
+
+  const insertUser = targetDb.prepare(
+    `INSERT INTO users (name, username, email, password_hash, avatar_color, avatar_url, bio, is_public, invite_code)
+     VALUES (?, ?, ?, 'demo_npc_locked', ?, ?, ?, ?, ?)`
+  );
+  const insertStory = targetDb.prepare(
+    `INSERT INTO stories (user_id, image_url, media_type, caption, filter, is_private, expires_at)
+     VALUES (?, ?, 'image', ?, 'original', 0, datetime('now', '+72 hours'))`
+  );
+  const insertPost = targetDb.prepare(
+    `INSERT INTO personal_posts (user_id, image_url, media_type, caption, filter, post_type)
+     VALUES (?, ?, 'image', ?, 'original', 'photo')`
+  );
+
+  const createdIds = [];
+  for (const n of npcs) {
+    const res = insertUser.run(n.name, n.username, n.email, n.color, n.avatar, n.bio, n.isPublic, n.invite);
+    const uid = Number(res.lastInsertRowid);
+    createdIds.push(uid);
+    if (n.storyImg) insertStory.run(uid, n.storyImg, n.storyCaption);
+    if (n.postImg) insertPost.run(uid, n.postImg, n.postCaption);
+  }
+
+  // Connect a couple of NPCs with each other so profile follower/following & mutual counts look alive
+  const insertFriend = targetDb.prepare(
+    `INSERT INTO friendships (requester_id, addressee_id, status) VALUES (?, ?, 'accepted')`
+  );
+  if (createdIds.length >= 6) {
+    insertFriend.run(createdIds[0], createdIds[1]);
+    insertFriend.run(createdIds[0], createdIds[2]);
+    insertFriend.run(createdIds[2], createdIds[3]);
+    insertFriend.run(createdIds[3], createdIds[5]);
+  }
+  return true;
+}
+
+seedDemoNpcs(db);
+
 export default db;
