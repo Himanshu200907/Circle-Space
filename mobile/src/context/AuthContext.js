@@ -20,6 +20,7 @@ try {
 }
 
 const TOKEN_KEY = 'circlespace_jwt_token';
+const USER_CACHE_KEY = 'circlespace_cached_user';
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
@@ -84,29 +85,76 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
+  const persistUser = useCallback(async (nextUser) => {
+    setUser(nextUser || null);
+    try {
+      if (nextUser) {
+        await AsyncStorage.setItem(USER_CACHE_KEY, JSON.stringify(nextUser));
+      } else {
+        await AsyncStorage.removeItem(USER_CACHE_KEY);
+      }
+    } catch {
+      // ignore cache write error
+    }
+  }, []);
+
   useEffect(() => {
+    let retryTimer = null;
     (async () => {
       try {
         await initServerUrl();
-        const savedToken = await AsyncStorage.getItem(TOKEN_KEY);
+        const [savedToken, cachedUserRaw] = await Promise.all([
+          AsyncStorage.getItem(TOKEN_KEY),
+          AsyncStorage.getItem(USER_CACHE_KEY),
+        ]);
         if (savedToken) {
           activeTokenRef.current = savedToken;
-          const data = await apiFetch('/api/auth/me', { token: savedToken });
-          if (activeTokenRef.current === savedToken) {
-            setToken(savedToken);
-            setUser(data.user);
-            if (data.stats) setStats(data.stats);
-            await fetchNotifications(savedToken);
+          if (cachedUserRaw) {
+            try {
+              const cachedUser = JSON.parse(cachedUserRaw);
+              if (cachedUser && cachedUser.id) {
+                setToken(savedToken);
+                setUser(cachedUser);
+                setLoading(false);
+              }
+            } catch {
+              // ignore corrupt cache
+            }
           }
+
+          const hydrateMe = async () => {
+            try {
+              const data = await apiFetch('/api/auth/me', { token: savedToken });
+              if (activeTokenRef.current !== savedToken) return;
+              setToken(savedToken);
+              await persistUser(data.user);
+              if (data.stats) setStats(data.stats);
+              await fetchNotifications(savedToken);
+            } catch (err) {
+              if (err?.status === 401 || err?.status === 403) {
+                activeTokenRef.current = null;
+                setToken(null);
+                await persistUser(null);
+                await AsyncStorage.removeItem(TOKEN_KEY);
+              } else if (activeTokenRef.current === savedToken) {
+                // Backend may be waking up from sleep — keep session alive and retry shortly
+                retryTimer = setTimeout(() => {
+                  if (activeTokenRef.current === savedToken) hydrateMe();
+                }, 4000);
+              }
+            }
+          };
+
+          await hydrateMe();
         }
-      } catch {
-        activeTokenRef.current = null;
-        await AsyncStorage.removeItem(TOKEN_KEY);
       } finally {
         setLoading(false);
       }
     })();
-  }, [fetchNotifications]);
+    return () => {
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [fetchNotifications, persistUser]);
 
   useEffect(() => {
     (async () => {
@@ -189,7 +237,7 @@ export function AuthProvider({ children }) {
     activeTokenRef.current = data.token;
     await AsyncStorage.setItem(TOKEN_KEY, data.token);
     setToken(data.token);
-    setUser(data.user);
+    await persistUser(data.user);
     await fetchNotifications(data.token);
   }
 
@@ -201,7 +249,7 @@ export function AuthProvider({ children }) {
     activeTokenRef.current = data.token;
     await AsyncStorage.setItem(TOKEN_KEY, data.token);
     setToken(data.token);
-    setUser(data.user);
+    await persistUser(data.user);
   }
 
   async function loginWithGoogle(email, name, avatarUrl = '') {
@@ -212,7 +260,7 @@ export function AuthProvider({ children }) {
     activeTokenRef.current = data.token;
     await AsyncStorage.setItem(TOKEN_KEY, data.token);
     setToken(data.token);
-    setUser(data.user);
+    await persistUser(data.user);
     await fetchNotifications(data.token);
     return data;
   }
@@ -232,7 +280,7 @@ export function AuthProvider({ children }) {
     if (activeTokenRef.current !== jwtToken) return;
     await AsyncStorage.setItem(TOKEN_KEY, jwtToken);
     setToken(jwtToken);
-    setUser(data.user);
+    await persistUser(data.user);
     if (data.stats) setStats(data.stats);
     await fetchNotifications(jwtToken);
   }
@@ -243,7 +291,7 @@ export function AuthProvider({ children }) {
     try {
       const data = await apiFetch('/api/auth/me', { token: tk });
       if (activeTokenRef.current !== tk) return;
-      setUser(data.user);
+      await persistUser(data.user);
       if (data.stats) setStats(data.stats);
       await fetchNotifications(tk);
     } catch {
@@ -257,7 +305,7 @@ export function AuthProvider({ children }) {
       token: activeTokenRef.current,
       body: fields,
     });
-    setUser(data.user);
+    await persistUser(data.user);
     return data;
   }
 
@@ -284,7 +332,7 @@ export function AuthProvider({ children }) {
         isFormData: true,
       });
     }
-    setUser(data.user);
+    await persistUser(data.user);
     return data;
   }
 
@@ -302,7 +350,7 @@ export function AuthProvider({ children }) {
       token: activeTokenRef.current,
       body: { tier },
     });
-    setUser(data.user);
+    await persistUser(data.user);
     return data;
   }
 
@@ -310,7 +358,7 @@ export function AuthProvider({ children }) {
     // Clear synchronously first so UI switches to Login immediately in 1 tap
     activeTokenRef.current = null;
     setToken(null);
-    setUser(null);
+    await persistUser(null);
     setPendingRequests([]);
     setUnreadChatCount(0);
     setNotifBadgeCount(0);
