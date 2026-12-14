@@ -51,7 +51,7 @@ function MainTabs() {
   const { theme } = useTheme();
   const { unreadChatCount } = useAuth();
   const insets = useSafeAreaInsets();
-  const bottomSpace = Math.max(insets.bottom, 10);
+  const bottomSpace = Math.max(insets.bottom, 16);
 
   return (
     <Tab.Navigator

@@ -52,16 +52,25 @@ function GoogleLogo({ size = 18 }) {
 }
 
 export default function LoginScreen() {
-  const { login, register, loginWithGoogle, loginWithToken } = useAuth();
+  const { login, register, loginWithGoogle, completeGoogleSignup, loginWithToken } = useAuth();
   const { theme } = useTheme();
   const [screenMode, setScreenMode] = useState('overview'); // 'overview' | 'login' | 'register'
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
+  const [birthday, setBirthday] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [focusedField, setFocusedField] = useState(null);
   const [busy, setBusy] = useState(false);
+
+  // Complete profile step after "Sign up with Google"
+  const [googleSignupModal, setGoogleSignupModal] = useState(false);
+  const [pendingGoogleToken, setPendingGoogleToken] = useState('');
+  const [gSignupName, setGSignupName] = useState('');
+  const [gSignupUsername, setGSignupUsername] = useState('');
+  const [gSignupBirthday, setGSignupBirthday] = useState('');
+  const [gSignupPassword, setGSignupPassword] = useState('');
 
   // Fallback Google Account Chooser (only used when Google Cloud Client ID isn't configured)
   const [googleModal, setGoogleModal] = useState(false);
@@ -125,12 +134,51 @@ export default function LoginScreen() {
     try {
       setBusy(true);
       if (isRegister) {
-        await register(name, username, email, password);
+        if (!birthday.trim()) {
+          Alert.alert('Birthdate Required', 'Please enter your birthdate (e.g. 15/08/2005).');
+          return;
+        }
+        await register(name, username, email, password, birthday);
       } else {
         await login(email, password);
       }
     } catch (err) {
       Alert.alert('Could not sign in', err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openGoogleSignupCompletion(jwtToken, fallbackName = '') {
+    try {
+      const me = await apiFetch('/api/auth/me', { token: jwtToken });
+      setPendingGoogleToken(jwtToken);
+      setGSignupName(me?.user?.name || fallbackName || '');
+      setGSignupUsername(me?.user?.username || '');
+      setGSignupBirthday(me?.user?.birthday || '');
+      setGSignupPassword('');
+      setGoogleSignupModal(true);
+    } catch (err) {
+      Alert.alert('Google Sign-Up Error', err.message);
+    }
+  }
+
+  async function submitGoogleSignupCompletion() {
+    if (!gSignupName.trim() || !gSignupUsername.trim() || !gSignupBirthday.trim() || !gSignupPassword) {
+      Alert.alert('All Fields Required', 'Please enter your Full Name, Username, Birthdate, and Password.');
+      return;
+    }
+    try {
+      setBusy(true);
+      await completeGoogleSignup(pendingGoogleToken, {
+        name: gSignupName,
+        username: gSignupUsername,
+        birthday: gSignupBirthday,
+        password: gSignupPassword,
+      });
+      setGoogleSignupModal(false);
+    } catch (err) {
+      Alert.alert('Could not complete sign up', err.message);
     } finally {
       setBusy(false);
     }
@@ -160,7 +208,12 @@ export default function LoginScreen() {
         if (result.type === 'success' && result.url) {
           const match = result.url.match(/[?&]token=([^&]+)/);
           if (match?.[1]) {
-            await loginWithToken(decodeURIComponent(match[1]));
+            const jwtToken = decodeURIComponent(match[1]);
+            if (isRegister) {
+              await openGoogleSignupCompletion(jwtToken);
+            } else {
+              await loginWithToken(jwtToken);
+            }
             return;
           }
         }
@@ -198,7 +251,15 @@ export default function LoginScreen() {
           });
           const profile = await userInfoRes.json();
           if (profile.email) {
-            await loginWithGoogle(profile.email, profile.name || '', profile.picture || '');
+            if (isRegister) {
+              const gRes = await apiFetch('/api/auth/google', {
+                method: 'POST',
+                body: { email: profile.email, name: profile.name || '', avatarUrl: profile.picture || '' },
+              });
+              await openGoogleSignupCompletion(gRes.token, profile.name || '');
+            } else {
+              await loginWithGoogle(profile.email, profile.name || '', profile.picture || '');
+            }
             return;
           }
         }
@@ -218,8 +279,17 @@ export default function LoginScreen() {
     try {
       setBusy(true);
       await rememberGmail(targetEmail, targetName);
-      await loginWithGoogle(targetEmail, targetName, '');
-      setGoogleModal(false);
+      if (isRegister) {
+        const gRes = await apiFetch('/api/auth/google', {
+          method: 'POST',
+          body: { email: targetEmail, name: targetName, avatarUrl: '' },
+        });
+        setGoogleModal(false);
+        await openGoogleSignupCompletion(gRes.token, targetName);
+      } else {
+        await loginWithGoogle(targetEmail, targetName, '');
+        setGoogleModal(false);
+      }
     } catch (err) {
       Alert.alert('Google Sign-In Error', err.message);
     } finally {
@@ -231,7 +301,7 @@ export default function LoginScreen() {
 
   return (
     <ScreenBackground>
-      <SafeAreaView style={{ flex: 1 }}>
+      <SafeAreaView style={{ flex: 1 }} edges={['top', 'bottom']}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
           <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
             {screenMode === 'overview' ? (
@@ -322,23 +392,6 @@ export default function LoginScreen() {
                 </Animated.View>
 
                 <View style={styles.overviewActions}>
-                  <TouchableOpacity
-                    style={[
-                      styles.googlePillBtn,
-                      { backgroundColor: theme.surface, borderColor: theme.accent },
-                    ]}
-                    activeOpacity={0.8}
-                    onPress={handleGooglePress}
-                    disabled={busy}
-                  >
-                    <View style={styles.googleIconWrap}>
-                      <GoogleLogo size={18} />
-                    </View>
-                    <Text style={[styles.googlePillText, { color: theme.ink }]}>
-                      Continue with Google
-                    </Text>
-                  </TouchableOpacity>
-
                   <TouchableOpacity
                     style={[styles.continueBtn, { backgroundColor: theme.primary }]}
                     activeOpacity={0.85}
@@ -449,6 +502,24 @@ export default function LoginScreen() {
                       onFocus={() => setFocusedField('username')}
                       onBlur={() => setFocusedField(null)}
                     />
+
+                    <Text style={[styles.fieldLabel, { color: theme.ink }]}>Birthdate</Text>
+                    <TextInput
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: theme.surface,
+                          color: theme.ink,
+                          borderColor: inputBorder('birthday'),
+                        },
+                      ]}
+                      placeholder="DD/MM/YYYY (e.g. 15/08/2005)"
+                      placeholderTextColor={theme.placeholder}
+                      value={birthday}
+                      onChangeText={setBirthday}
+                      onFocus={() => setFocusedField('birthday')}
+                      onBlur={() => setFocusedField(null)}
+                    />
                   </>
                 )}
 
@@ -531,6 +602,64 @@ export default function LoginScreen() {
               </View>
             )}
           </ScrollView>
+
+          {/* Complete Profile Modal after Sign Up with Google */}
+          <Modal visible={googleSignupModal} transparent animationType="slide">
+            <View style={styles.sheetBackdrop}>
+              <View style={[styles.gChooserCard, { backgroundColor: theme.surface, borderColor: theme.border, padding: 22 }]}>
+                <Text style={{ color: theme.ink, fontSize: 20, fontWeight: '800', marginBottom: 4 }}>
+                  Complete Your Sign Up
+                </Text>
+                <Text style={{ color: theme.textMuted, fontSize: 12, marginBottom: 14 }}>
+                  Set your Full Name, Username, Birthdate, and Password before entering FriendSpace.
+                </Text>
+                <TextInput
+                  style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                  placeholder="Full Name"
+                  placeholderTextColor={theme.placeholder}
+                  value={gSignupName}
+                  onChangeText={setGSignupName}
+                />
+                <TextInput
+                  style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                  placeholder="Username (e.g. himanshu_07)"
+                  placeholderTextColor={theme.placeholder}
+                  autoCapitalize="none"
+                  value={gSignupUsername}
+                  onChangeText={setGSignupUsername}
+                />
+                <TextInput
+                  style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                  placeholder="Birthdate (DD/MM/YYYY)"
+                  placeholderTextColor={theme.placeholder}
+                  value={gSignupBirthday}
+                  onChangeText={setGSignupBirthday}
+                />
+                <TextInput
+                  style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
+                  placeholder="Create Password"
+                  placeholderTextColor={theme.placeholder}
+                  secureTextEntry
+                  value={gSignupPassword}
+                  onChangeText={setGSignupPassword}
+                />
+                <View style={styles.modalActions}>
+                  <TouchableOpacity onPress={() => setGoogleSignupModal(false)} style={styles.cancelBtn}>
+                    <Text style={{ color: theme.textMuted, fontWeight: '600' }}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={submitGoogleSignupCompletion}
+                    style={[styles.saveBtn, { backgroundColor: theme.primary }]}
+                    disabled={busy}
+                  >
+                    <Text style={{ color: theme.primaryText || '#fff', fontWeight: '700' }}>
+                      {busy ? 'Saving...' : 'Finish Sign Up'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          </Modal>
 
           {/* Server URL Config Modal (handy for standalone APK on different Wi-Fi IPs) */}
           <Modal visible={serverModal} transparent animationType="fade" onRequestClose={() => setServerModal(false)}>

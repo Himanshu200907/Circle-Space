@@ -193,10 +193,10 @@ export function AuthProvider({ children }) {
     await fetchNotifications(data.token);
   }
 
-  async function register(name, username, email, password) {
+  async function register(name, username, email, password, birthday = '') {
     const data = await apiFetch('/api/auth/register', {
       method: 'POST',
-      body: { name, username, email, password },
+      body: { name, username, email, password, birthday },
     });
     activeTokenRef.current = data.token;
     await AsyncStorage.setItem(TOKEN_KEY, data.token);
@@ -214,6 +214,16 @@ export function AuthProvider({ children }) {
     setToken(data.token);
     setUser(data.user);
     await fetchNotifications(data.token);
+    return data;
+  }
+
+  async function completeGoogleSignup(jwtToken, { name, username, birthday, password }) {
+    await apiFetch('/api/auth/complete-google-signup', {
+      method: 'POST',
+      token: jwtToken,
+      body: { name, username, birthday, password },
+    });
+    await loginWithToken(jwtToken);
   }
 
   async function loginWithToken(jwtToken) {
@@ -328,6 +338,7 @@ export function AuthProvider({ children }) {
         login,
         register,
         loginWithGoogle,
+        completeGoogleSignup,
         loginWithToken,
         refreshUser,
         fetchNotifications,

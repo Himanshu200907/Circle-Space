@@ -34,7 +34,7 @@ const router = express.Router();
 // Register a new user
 router.post('/register', async (req, res) => {
   try {
-    const { name, username, email, password } = req.body;
+    const { name, username, email, password, birthday = '' } = req.body;
 
     if (!name || !username || !email || !password) {
       return res.status(400).json({ error: 'All fields (name, username, email, password) are required' });
@@ -64,10 +64,18 @@ router.post('/register', async (req, res) => {
 
     const result = db
       .prepare(
-        `INSERT INTO users (name, username, email, password_hash, avatar_color, invite_code)
-         VALUES (?, ?, ?, ?, ?, ?)`
+        `INSERT INTO users (name, username, email, password_hash, birthday, avatar_color, invite_code)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(name.trim(), cleanUsername, cleanEmail, passwordHash, avatarColor, inviteCode);
+      .run(
+        name.trim(),
+        cleanUsername,
+        cleanEmail,
+        passwordHash,
+        String(birthday || '').trim(),
+        avatarColor,
+        inviteCode
+      );
 
     const user = db.prepare(`SELECT ${USER_PUBLIC_COLS} FROM users WHERE id = ?`).get(result.lastInsertRowid);
     const token = jwt.sign({ userId: user.id }, JWT_SECRET, { expiresIn: '30d' });
@@ -113,8 +121,10 @@ router.post('/login', async (req, res) => {
 async function findOrCreateGoogleUser({ email, name, avatarUrl = '' }) {
   const cleanEmail = email.trim().toLowerCase();
   let userRow = db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
+  let isNewUser = false;
 
   if (!userRow) {
+    isNewUser = true;
     const displayName = (name || cleanEmail.split('@')[0] || 'Friend').trim();
     const baseHandle =
       displayName.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 12) || 'user';
@@ -143,7 +153,7 @@ async function findOrCreateGoogleUser({ email, name, avatarUrl = '' }) {
 
   const token = jwt.sign({ userId: userRow.id }, JWT_SECRET, { expiresIn: '30d' });
   const { password_hash, ...user } = userRow;
-  return { token, user };
+  return { token, user, isNewUser };
 }
 
 function getGoogleOAuthConfig(req) {
@@ -282,8 +292,46 @@ router.post('/google', async (req, res) => {
     if (!email || !email.trim()) {
       return res.status(400).json({ error: 'Google email is required' });
     }
-    const { token, user } = await findOrCreateGoogleUser({ email, name, avatarUrl });
-    res.json({ token, user });
+    const { token, user, isNewUser } = await findOrCreateGoogleUser({ email, name, avatarUrl });
+    res.json({ token, user, isNewUser });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Complete Sign Up details (Full Name, Username, Birthdate, Password) after Google auth
+router.post('/complete-google-signup', authenticateToken, async (req, res) => {
+  try {
+    const { name, username, birthday = '', password } = req.body;
+    if (!name?.trim() || !username?.trim() || !birthday?.trim() || !password) {
+      return res.status(400).json({
+        error: 'Full name, username, birthdate, and password are required',
+      });
+    }
+    const cleanUsername = username.trim().toLowerCase().replace(/\s+/g, '');
+    if (cleanUsername.length < 3) {
+      return res.status(400).json({ error: 'Username must be at least 3 characters' });
+    }
+    if (String(password).length < 4) {
+      return res.status(400).json({ error: 'Password must be at least 4 characters' });
+    }
+
+    const taken = db
+      .prepare('SELECT id FROM users WHERE username = ? AND id != ?')
+      .get(cleanUsername, req.user.id);
+    if (taken) {
+      return res.status(409).json({ error: 'Username is already taken' });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    db.prepare(
+      `UPDATE users
+       SET name = ?, username = ?, birthday = ?, password_hash = ?
+       WHERE id = ?`
+    ).run(name.trim(), cleanUsername, birthday.trim(), passwordHash, req.user.id);
+
+    const updated = db.prepare(`SELECT ${USER_PUBLIC_COLS} FROM users WHERE id = ?`).get(req.user.id);
+    res.json({ user: updated });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

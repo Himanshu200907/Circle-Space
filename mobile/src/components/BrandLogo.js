@@ -152,6 +152,7 @@ const styles = StyleSheet.create({
   friendsWord: {
     fontFamily: 'PlayfairDisplay_700Bold_Italic',
     letterSpacing: -0.3,
+    paddingRight: 4,
   },
   accentBar: {
     borderRadius: 4,
@@ -159,6 +160,7 @@ const styles = StyleSheet.create({
   spaceWord: {
     fontFamily: 'DancingScript_700Bold',
     letterSpacing: 0.4,
+    paddingRight: 14,
   },
   sparkDot: {
     position: 'absolute',
