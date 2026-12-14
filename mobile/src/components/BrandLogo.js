@@ -1,6 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { View, Text, Image, StyleSheet } from 'react-native';
 import { useTheme } from '../context/ThemeContext';
 
 export function BrandWordmark({ compact = false }) {
@@ -56,51 +55,28 @@ export function BrandWordmark({ compact = false }) {
 }
 
 export default function BrandLogo({ size = 64 }) {
-  const { theme } = useTheme();
-  const inner = Math.round(size * 0.56);
+  const radius = Math.round(size * 0.24);
+  const iconSize = Math.round(size * 0.88);
 
   return (
-    <View style={[styles.wrap, { width: size + 16, height: size }]}>
-      {/* Back depth ring (left circle) */}
-      <View
-        style={[
-          styles.circleLeft,
-          {
-            width: inner,
-            height: inner,
-            borderRadius: inner / 2,
-            backgroundColor: theme.accentSoft,
-            borderColor: theme.accent,
-          },
-        ]}
-      />
-      {/* Front 3D card badge */}
-      <View
-        style={[
-          styles.badgeShadow,
-          {
-            width: size * 0.78,
-            height: size * 0.78,
-            borderRadius: size * 0.24,
-            backgroundColor: theme.primary,
-          },
-        ]}
-      />
+    <View style={[styles.wrap, { width: size, height: size }]}>
       <View
         style={[
           styles.badgeFront,
           {
-            width: size * 0.78,
-            height: size * 0.78,
-            borderRadius: size * 0.24,
-            backgroundColor: theme.accent,
+            width: iconSize,
+            height: iconSize,
+            borderRadius: radius,
+            overflow: 'hidden',
           },
         ]}
       >
-        <Ionicons name="aperture" size={Math.round(size * 0.42)} color="#fff" />
+        <Image
+          source={require('../../assets/icon.png')}
+          style={{ width: iconSize, height: iconSize }}
+          resizeMode="cover"
+        />
       </View>
-      {/* Sparkle dot */}
-      <View style={[styles.sparkDot, { backgroundColor: '#FBBF24' }]} />
     </View>
   );
 }
