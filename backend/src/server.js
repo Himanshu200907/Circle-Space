@@ -27,7 +27,7 @@ import db from './db.js';
 import { JWT_SECRET } from './middleware/auth.js';
 import authRoutes from './routes/auth.js';
 import friendRoutes from './routes/friends.js';
-import groupRoutes, { ensureGroupMember } from './routes/groups.js';
+import groupRoutes, { ensureGroupMember, recordGroupDailyActivity } from './routes/groups.js';
 import chatRoutes from './routes/chat.js';
 import photoRoutes, { getAllGroupMemories } from './routes/photos.js';
 import planRoutes from './routes/plans.js';
@@ -261,6 +261,7 @@ io.on('connection', (socket) => {
       .get(result.lastInsertRowid);
 
     io.to(`group_${gid}`).emit('receive_message', savedMsg);
+    recordGroupDailyActivity(gid, io);
     const members = db
       .prepare('SELECT user_id FROM group_members WHERE group_id = ? AND user_id != ?')
       .all(gid, socket.user.id);

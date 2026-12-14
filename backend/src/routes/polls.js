@@ -1,7 +1,7 @@
 import express from 'express';
 import db from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
-import { ensureGroupMember } from './groups.js';
+import { ensureGroupMember, recordGroupDailyActivity } from './groups.js';
 
 const router = express.Router();
 
@@ -68,6 +68,7 @@ router.post('/:groupId/polls', authenticateToken, (req, res) => {
     .prepare('INSERT INTO polls (group_id, created_by, question, options_json) VALUES (?, ?, ?, ?)')
     .run(groupId, req.user.id, question, JSON.stringify(options.slice(0, 6)));
 
+  recordGroupDailyActivity(groupId, req.app.get('io'));
   res.status(201).json({ id: result.lastInsertRowid, message: 'Poll created' });
 });
 

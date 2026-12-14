@@ -1,7 +1,7 @@
 import express from 'express';
 import db from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
-import { ensureGroupMember } from './groups.js';
+import { ensureGroupMember, recordGroupDailyActivity } from './groups.js';
 
 const router = express.Router();
 
@@ -87,6 +87,7 @@ router.post('/:groupId/plans', authenticateToken, (req, res) => {
     'yes'
   );
 
+  recordGroupDailyActivity(groupId, req.app.get('io'));
   const plan = db.prepare('SELECT * FROM plans WHERE id = ?').get(result.lastInsertRowid);
   res.status(201).json({ plan });
 });

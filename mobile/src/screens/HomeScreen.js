@@ -34,6 +34,7 @@ import StickerGifModal from '../components/StickerGifModal';
 import StickerBubble from '../components/StickerBubble';
 import ShareTargetModal from '../components/ShareTargetModal';
 import PostPartialDeleteModal from '../components/PostPartialDeleteModal';
+import AvatarPreviewModal from '../components/AvatarPreviewModal';
 
 function FeedVideoCard({ uri, style }) {
   const player = useVideoPlayer(uri, (p) => {
@@ -76,6 +77,7 @@ export default function HomeScreen({ navigation }) {
   const [commentGifOpen, setCommentGifOpen] = useState(false);
   const [sharePostTarget, setSharePostTarget] = useState(null);
   const [partialDeletePost, setPartialDeletePost] = useState(null);
+  const [pfpPreviewUser, setPfpPreviewUser] = useState(null);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifLoading, setNotifLoading] = useState(false);
   const [notifData, setNotifData] = useState({
@@ -464,6 +466,7 @@ export default function HomeScreen({ navigation }) {
               key={su.userId}
               style={styles.storyItem}
               onPress={() => setActiveStoryUser(su)}
+              onLongPress={() => setPfpPreviewUser(su)}
             >
               <View
                 style={[
@@ -599,6 +602,14 @@ export default function HomeScreen({ navigation }) {
               <TouchableOpacity
                 style={styles.creatorRow}
                 onPress={() => item.user_id !== user?.id && setInspectUserId(item.user_id)}
+                onLongPress={() =>
+                  setPfpPreviewUser({
+                    name: item.creator_name,
+                    username: item.creator_username,
+                    avatar_url: item.creator_avatar,
+                    avatar_color: item.creator_color,
+                  })
+                }
               >
                 {item.collab_user_id ? (
                   <View style={styles.dualAvatarWrap}>
@@ -792,6 +803,12 @@ export default function HomeScreen({ navigation }) {
           onClose={() => setInspectUserId(null)}
           onChanged={loadFeed}
           onMessagePress={(friend) => navigation.navigate('DirectChat', { friend })}
+        />
+
+        <AvatarPreviewModal
+          visible={Boolean(pfpPreviewUser)}
+          user={pfpPreviewUser}
+          onClose={() => setPfpPreviewUser(null)}
         />
 
         {/* Feed Post Comments Sheet */}

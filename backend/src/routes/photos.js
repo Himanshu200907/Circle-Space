@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import db from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
-import { ensureGroupMember } from './groups.js';
+import { ensureGroupMember, recordGroupDailyActivity } from './groups.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const photosDir = path.join(__dirname, '..', '..', 'uploads', 'photos');
@@ -25,35 +25,6 @@ const uploadPhoto = multer({
 });
 
 const router = express.Router();
-
-function updateGroupDailyStreak(groupId) {
-  const now = new Date();
-  const today = now.toISOString().slice(0, 10);
-  const yesterdayDate = new Date(now);
-  yesterdayDate.setDate(now.getDate() - 1);
-  const yesterday = yesterdayDate.toISOString().slice(0, 10);
-
-  const group = db
-    .prepare('SELECT streak_count, last_photo_date FROM groups WHERE id = ?')
-    .get(groupId);
-
-  let nextStreak = group?.streak_count || 0;
-  if (group?.last_photo_date === today) {
-    nextStreak = Math.max(1, nextStreak);
-  } else if (group?.last_photo_date === yesterday) {
-    nextStreak = nextStreak + 1;
-  } else {
-    nextStreak = 1;
-  }
-
-  db.prepare('UPDATE groups SET streak_count = ?, last_photo_date = ? WHERE id = ?').run(
-    nextStreak,
-    today,
-    groupId
-  );
-
-  return nextStreak;
-}
 
 function isChatImageUrl(name = '') {
   return /\.(jpg|jpeg|png|gif|webp|heic)(\?|$)/i.test(String(name));
@@ -156,7 +127,7 @@ router.post('/:groupId/photos', authenticateToken, uploadPhoto.single('photo'), 
     .prepare('INSERT INTO photos (group_id, uploaded_by, image_url, caption, filter) VALUES (?, ?, ?, ?, ?)')
     .run(groupId, req.user.id, imageUrl, caption, filter);
 
-  const streakCount = updateGroupDailyStreak(groupId);
+  const streakCount = recordGroupDailyActivity(groupId, req.app.get('io'));
 
   const photo = db
     .prepare(

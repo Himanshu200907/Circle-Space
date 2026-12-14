@@ -34,6 +34,65 @@ export function ensureGroupMember(groupId, userId) {
     .get(groupId, userId);
 }
 
+function getStreakDateStrings() {
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  const yest = new Date(now);
+  yest.setUTCDate(now.getUTCDate() - 1);
+  const yesterday = yest.toISOString().slice(0, 10);
+  return { today, yesterday };
+}
+
+// Auto-reset streak to 0 if no one in the group was active yesterday or today
+export function syncGroupStreakState(groupId) {
+  const group = db
+    .prepare('SELECT streak_count, last_photo_date FROM groups WHERE id = ?')
+    .get(groupId);
+  if (!group) return 0;
+  const { today, yesterday } = getStreakDateStrings();
+  const last = group.last_photo_date || '';
+  if ((group.streak_count || 0) > 0 && last !== today && last !== yesterday) {
+    db.prepare('UPDATE groups SET streak_count = 0 WHERE id = ?').run(groupId);
+    return 0;
+  }
+  return group.streak_count || 0;
+}
+
+// Increment or start group streak on ANY daily group activity (chat, photo, voice, plan, poll)
+export function recordGroupDailyActivity(groupId, io = null) {
+  const gid = Number(groupId);
+  const group = db
+    .prepare('SELECT streak_count, last_photo_date FROM groups WHERE id = ?')
+    .get(gid);
+  if (!group) return 0;
+  const { today, yesterday } = getStreakDateStrings();
+  const last = group.last_photo_date || '';
+
+  let nextStreak = group.streak_count || 0;
+  if (last === today) {
+    nextStreak = Math.max(1, nextStreak);
+  } else if (last === yesterday) {
+    nextStreak = nextStreak + 1;
+  } else {
+    nextStreak = 1;
+  }
+
+  if (nextStreak !== group.streak_count || last !== today) {
+    db.prepare('UPDATE groups SET streak_count = ?, last_photo_date = ? WHERE id = ?').run(
+      nextStreak,
+      today,
+      gid
+    );
+    if (io) {
+      io.to(`group_${gid}`).emit('group_streak_updated', {
+        groupId: gid,
+        streak_count: nextStreak,
+      });
+    }
+  }
+  return nextStreak;
+}
+
 // Helper to verify two users are accepted friends
 function areFriends(userA, userB) {
   const row = db
@@ -65,7 +124,11 @@ router.get('/', authenticateToken, (req, res) => {
        WHERE gm.user_id = ?
        ORDER BY g.created_at DESC`
     )
-    .all(userId, userId, userId);
+    .all(userId, userId, userId)
+    .map((g) => ({
+      ...g,
+      streak_count: syncGroupStreakState(g.id),
+    }));
 
   res.json({ groups });
 });
@@ -119,6 +182,7 @@ router.post('/', authenticateToken, (req, res) => {
     insertMember.run(groupId, friendId, 'member');
   }
 
+  syncGroupStreakState(groupId);
   const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
   res.status(201).json({ group });
 });
@@ -131,6 +195,7 @@ router.get('/:groupId', authenticateToken, (req, res) => {
     return res.status(403).json({ error: 'You are not a member of this group' });
   }
 
+  syncGroupStreakState(groupId);
   const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
   const members = db
     .prepare(
@@ -175,6 +240,7 @@ router.put('/:groupId', authenticateToken, (req, res) => {
 
   params.push(groupId);
   db.prepare(`UPDATE groups SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+  syncGroupStreakState(groupId);
   const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
   res.json({ message: 'Group updated', group });
 });
@@ -199,6 +265,7 @@ router.post('/:groupId/avatar', authenticateToken, uploadGroupAvatar.single('ava
   }
 
   db.prepare('UPDATE groups SET avatar_url = ? WHERE id = ?').run(avatarUrl, groupId);
+  syncGroupStreakState(groupId);
   const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
   res.json({ message: 'Group photo updated', group });
 });
@@ -223,6 +290,7 @@ router.post('/:groupId/chat-bg', authenticateToken, uploadGroupAvatar.single('bg
   }
 
   db.prepare('UPDATE groups SET chat_bg_url = ? WHERE id = ?').run(chatBgUrl, groupId);
+  syncGroupStreakState(groupId);
   const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
   res.json({ message: 'Chat background updated', group });
 });
@@ -234,6 +302,7 @@ router.delete('/:groupId/chat-bg', authenticateToken, (req, res) => {
     return res.status(403).json({ error: 'You are not a member of this group' });
   }
   db.prepare("UPDATE groups SET chat_bg_url = '' WHERE id = ?").run(groupId);
+  syncGroupStreakState(groupId);
   const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
   res.json({ message: 'Chat background reset', group });
 });

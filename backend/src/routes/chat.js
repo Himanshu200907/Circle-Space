@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import db from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
-import { ensureGroupMember } from './groups.js';
+import { ensureGroupMember, recordGroupDailyActivity } from './groups.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const voiceDir = path.join(__dirname, '..', '..', 'uploads', 'voice');
@@ -39,6 +39,7 @@ const router = express.Router();
 
 function emitGroupChatNotification(req, groupId, savedMsg) {
   const io = req.app.get('io');
+  recordGroupDailyActivity(groupId, io);
   if (!io) return;
   io.to(`group_${groupId}`).emit('receive_message', savedMsg);
   const members = db

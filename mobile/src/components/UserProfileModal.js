@@ -20,6 +20,7 @@ import Avatar from './Avatar';
 import FilteredPhoto from './FilteredPhoto';
 import StoryViewerModal from './StoryViewerModal';
 import ShareTargetModal from './ShareTargetModal';
+import AvatarPreviewModal from './AvatarPreviewModal';
 import { PostTextOverlays } from './StoryOverlayRenderer';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -54,6 +55,7 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(false);
   const [storyOpen, setStoryOpen] = useState(false);
+  const [pfpPreviewOpen, setPfpPreviewOpen] = useState(false);
   const [selectedPost, setSelectedPost] = useState(null);
   const [shareTargetMode, setShareTargetMode] = useState(null); // null | { kind: 'profile' } | { kind: 'post', postId }
 
@@ -138,8 +140,16 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
             <View style={[styles.profileSection, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
               <View style={styles.topRow}>
                 <TouchableOpacity
-                  disabled={!hasStories}
-                  onPress={() => hasStories && setStoryOpen(true)}
+                  onPress={() => {
+                    if (hasStories) {
+                      setStoryOpen(true);
+                    } else if (!profile.canViewContent) {
+                      Alert.alert('Private Account', 'Follow to view stories. Hold PFP to view profile photo.');
+                    } else {
+                      setPfpPreviewOpen(true);
+                    }
+                  }}
+                  onLongPress={() => setPfpPreviewOpen(true)}
                   style={[
                     styles.dpWrap,
                     hasStories && { borderColor: theme.accent, borderWidth: 3, padding: 2 },
@@ -181,6 +191,15 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
               </Text>
 
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                {profile.relationStatus !== 'self' && (
+                  <View style={[styles.pill, { backgroundColor: theme.surfaceMuted }]}>
+                    <Ionicons name="people-outline" size={12} color={theme.accent} />
+                    <Text style={{ color: theme.ink, fontSize: 11, fontWeight: '700' }}>
+                      {profile.mutualFriendsCount || 0} mutual friend{(profile.mutualFriendsCount || 0) === 1 ? '' : 's'}
+                      {profile.mutualFriendNames?.length ? ` (${profile.mutualFriendNames.join(', ')})` : ''}
+                    </Text>
+                  </View>
+                )}
                 {!!profile.profile_song && (
                   <View style={[styles.pill, { backgroundColor: theme.accentSoft }]}>
                     <Ionicons name="musical-notes" size={12} color={theme.accentText} />
@@ -452,6 +471,12 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
           }
           visible={storyOpen}
           onClose={() => setStoryOpen(false)}
+        />
+
+        <AvatarPreviewModal
+          visible={pfpPreviewOpen}
+          user={profile}
+          onClose={() => setPfpPreviewOpen(false)}
         />
 
         <ShareTargetModal

@@ -225,6 +225,30 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
     )
     .get(targetId, targetId).c;
 
+  let mutualFriendsCount = 0;
+  let mutualFriendNames = [];
+  if (targetId !== req.user.id) {
+    const myRows = db
+      .prepare(
+        `SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END AS fid
+         FROM friendships
+         WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'`
+      )
+      .all(req.user.id, req.user.id, req.user.id);
+    const mySet = new Set(myRows.map((r) => Number(r.fid)));
+    const theirRows = db
+      .prepare(
+        `SELECT CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END AS fid, u.name
+         FROM friendships f
+         JOIN users u ON u.id = (CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END)
+         WHERE (f.requester_id = ? OR f.addressee_id = ?) AND f.status = 'accepted'`
+      )
+      .all(targetId, targetId, targetId, targetId);
+    const mutuals = theirRows.filter((r) => mySet.has(Number(r.fid)));
+    mutualFriendsCount = mutuals.length;
+    mutualFriendNames = mutuals.slice(0, 3).map((m) => m.name);
+  }
+
   res.json({
     user: {
       ...target,
@@ -236,6 +260,8 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
       dmSentCount,
       friendsCount,
       postsCount,
+      mutualFriendsCount,
+      mutualFriendNames,
     },
   });
 });

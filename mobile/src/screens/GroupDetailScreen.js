@@ -298,6 +298,12 @@ export default function GroupDetailScreen({ route, navigation }) {
       setMessages((prev) => prev.filter((m) => m.id !== messageId));
     });
 
+    socket.on('group_streak_updated', (payload) => {
+      if (payload && Number(payload.groupId) === Number(groupId)) {
+        setGroupInfo((prev) => ({ ...prev, streak_count: payload.streak_count }));
+      }
+    });
+
     socket.on('memory_game_state', (state) => {
       if (state === null) {
         setMemoryGameState(null);
@@ -1356,7 +1362,7 @@ export default function GroupDetailScreen({ route, navigation }) {
                 🔥 {groupInfo.streak_count || 0} Day Group Streak
               </Text>
               <Text style={[styles.streakSub, { color: theme.textMuted }]}>
-                Photos from Wall & Group Chat • {photos.length} memories
+                Active daily in chat or photos to keep streak alive! ({photos.length} memories)
               </Text>
             </View>
             <TouchableOpacity
