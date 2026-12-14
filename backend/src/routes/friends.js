@@ -43,6 +43,26 @@ router.get('/', authenticateToken, (req, res) => {
   res.json({ friends, incomingRequests, outgoingRequests });
 });
 
+function countVisibleStories(targetId, isPublic, relationStatus, viewerId) {
+  if (!isPublic && relationStatus !== 'friends' && relationStatus !== 'self') {
+    return 0;
+  }
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS c
+       FROM stories s
+       WHERE s.user_id = ?
+         AND datetime(s.expires_at) > datetime('now')
+         AND (
+           s.is_private = 0
+           OR s.user_id = ?
+           OR EXISTS (SELECT 1 FROM story_recipients sr WHERE sr.story_id = s.id AND sr.user_id = ?)
+         )`
+    )
+    .get(targetId, viewerId, viewerId);
+  return row?.c || 0;
+}
+
 // Search users by username or name to send friend request
 router.get('/search', authenticateToken, (req, res) => {
   const query = (req.query.q || '').trim().toLowerCase();
@@ -52,14 +72,14 @@ router.get('/search', authenticateToken, (req, res) => {
 
   const users = db
     .prepare(
-      `SELECT id, name, username, avatar_color, avatar_url, bio, subscription_tier
+      `SELECT id, name, username, avatar_color, avatar_url, bio, is_public, subscription_tier
        FROM users
        WHERE id != ? AND (LOWER(username) LIKE ? OR LOWER(name) LIKE ?)
        LIMIT 20`
     )
     .all(req.user.id, `%${query}%`, `%${query}%`);
 
-  // Attach friendship status for each result
+  // Attach friendship status + whether viewer can open their active stories
   const enriched = users.map((u) => {
     const rel = db
       .prepare(
@@ -76,7 +96,13 @@ router.get('/search', authenticateToken, (req, res) => {
         relationStatus = rel.requester_id === req.user.id ? 'sent' : 'received';
       }
     }
-    return { ...u, relationStatus, friendshipId: rel?.id || null };
+    const visibleStoryCount = countVisibleStories(u.id, Boolean(u.is_public), relationStatus, req.user.id);
+    return {
+      ...u,
+      relationStatus,
+      friendshipId: rel?.id || null,
+      hasVisibleStory: visibleStoryCount > 0,
+    };
   });
 
   res.json({ users: enriched });
@@ -97,7 +123,7 @@ router.get('/suggestions', authenticateToken, (req, res) => {
 
   const candidates = db
     .prepare(
-      `SELECT u.id, u.name, u.username, u.avatar_color, u.avatar_url, u.bio
+      `SELECT u.id, u.name, u.username, u.avatar_color, u.avatar_url, u.bio, u.is_public
        FROM users u
        WHERE u.id != ?
          AND u.id NOT IN (
@@ -122,8 +148,11 @@ router.get('/suggestions', authenticateToken, (req, res) => {
     const mutualNames = theirFriendRows
       .filter((r) => myFriendSet.has(Number(r.fid)))
       .map((r) => r.name);
+    const visibleStoryCount = countVisibleStories(c.id, Boolean(c.is_public), 'none', userId);
     return {
       ...c,
+      relationStatus: 'none',
+      hasVisibleStory: visibleStoryCount > 0,
       mutual_count: mutualNames.length,
       mutual_names: mutualNames.slice(0, 3),
     };
@@ -202,9 +231,22 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
   const stories = canViewContent
     ? db
         .prepare(
-          `SELECT * FROM stories WHERE user_id = ? AND datetime(expires_at) > datetime('now') ORDER BY id DESC`
+          `SELECT s.*,
+                  (SELECT COUNT(*) FROM story_views sv WHERE sv.story_id = s.id AND sv.viewer_id != s.user_id) AS views_count,
+                  (SELECT COUNT(*) FROM story_replies sr WHERE sr.story_id = s.id) AS replies_count,
+                  (SELECT COUNT(*) FROM story_comments sc WHERE sc.story_id = s.id) AS comments_count,
+                  (SELECT emoji FROM story_reactions sr WHERE sr.story_id = s.id AND sr.user_id = ?) AS my_reaction
+           FROM stories s
+           WHERE s.user_id = ?
+             AND datetime(s.expires_at) > datetime('now')
+             AND (
+               s.is_private = 0
+               OR s.user_id = ?
+               OR EXISTS (SELECT 1 FROM story_recipients sr WHERE sr.story_id = s.id AND sr.user_id = ?)
+             )
+           ORDER BY s.id ASC`
         )
-        .all(targetId)
+        .all(req.user.id, targetId, req.user.id, req.user.id)
     : [];
 
   const dmSentCount = db

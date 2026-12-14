@@ -144,7 +144,7 @@ export default function UserProfileModal({ userId, visible, onClose, onChanged, 
                     if (hasStories) {
                       setStoryOpen(true);
                     } else if (!profile.canViewContent) {
-                      Alert.alert('Private Account', 'Follow to view stories. Hold PFP to view profile photo.');
+                      Alert.alert('Private Account', "You can't see their story without following. Hold PFP to view profile photo.");
                     } else {
                       setPfpPreviewOpen(true);
                     }

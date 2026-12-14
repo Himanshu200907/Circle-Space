@@ -558,6 +558,9 @@ export default function HomeScreen({ navigation }) {
               <Text style={[styles.appName, { color: theme.ink }]}>FriendSpace</Text>
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+              <TouchableOpacity onPress={() => navigation.navigate('Messages', { initialTab: 'add' })}>
+                <Ionicons name="search-outline" size={23} color={theme.ink} />
+              </TouchableOpacity>
               <TouchableOpacity onPress={() => navigation.navigate('Camera')}>
                 <Ionicons name="add-circle-outline" size={25} color={theme.ink} />
               </TouchableOpacity>

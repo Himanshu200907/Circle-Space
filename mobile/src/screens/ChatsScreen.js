@@ -18,6 +18,8 @@ import { useTheme } from '../context/ThemeContext';
 import ScreenBackground from '../components/ScreenBackground';
 import Avatar from '../components/Avatar';
 import UserProfileModal from '../components/UserProfileModal';
+import AvatarPreviewModal from '../components/AvatarPreviewModal';
+import StoryViewerModal from '../components/StoryViewerModal';
 import QRScannerModal from '../components/QRScannerModal';
 import SwipeTabWrapper from '../components/SwipeTabWrapper';
 
@@ -33,6 +35,8 @@ export default function ChatsScreen({ navigation, route }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState([]);
   const [inspectUserId, setInspectUserId] = useState(null);
+  const [pfpPreviewUser, setPfpPreviewUser] = useState(null);
+  const [storyViewerUser, setStoryViewerUser] = useState(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -70,6 +74,43 @@ export default function ChatsScreen({ navigation, route }) {
     setRefreshing(true);
     await loadAll();
     setRefreshing(false);
+  }
+
+  function handlePfpHold(person) {
+    if (!person) return;
+    setPfpPreviewUser(person);
+  }
+
+  async function handlePfpTap(person) {
+    if (!person) return;
+    if (person.hasVisibleStory) {
+      try {
+        const data = await apiFetch(`/api/friends/user/${person.id}`, { token });
+        const u = data.user;
+        if (u?.canViewContent && u?.stories?.length > 0) {
+          setStoryViewerUser({
+            userId: u.id,
+            name: u.name,
+            username: u.username,
+            avatar_color: u.avatar_color,
+            avatar_url: u.avatar_url,
+            items: u.stories,
+          });
+          return;
+        }
+      } catch (err) {
+        Alert.alert('Story', err.message);
+        return;
+      }
+    }
+    if (Number(person.is_public) === 0 && person.relationStatus !== 'friends') {
+      Alert.alert(
+        'Private Account',
+        "You can't view their story without following. Hold their PFP to see their profile photo."
+      );
+      return;
+    }
+    setInspectUserId(person.id);
   }
 
   async function handleSearch(text) {
@@ -348,10 +389,22 @@ export default function ChatsScreen({ navigation, route }) {
               style={[styles.chatRow, { backgroundColor: theme.surface, borderColor: theme.border }]}
               onPress={() => setInspectUserId(item.id)}
             >
-              <Avatar name={item.name} avatarUrl={item.avatar_url} color={item.avatar_color} size={42} />
+              <TouchableOpacity
+                onPress={() => handlePfpTap(item)}
+                onLongPress={() => handlePfpHold(item)}
+                delayLongPress={240}
+                style={[
+                  styles.avatarRingWrap,
+                  item.hasVisibleStory && { borderColor: theme.accent, borderWidth: 2.5, padding: 2 },
+                ]}
+              >
+                <Avatar name={item.name} avatarUrl={item.avatar_url} color={item.avatar_color} size={42} />
+              </TouchableOpacity>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.rowTitle, { color: theme.ink }]}>{item.name}</Text>
-                <Text style={[styles.rowSub, { color: theme.textMuted }]}>@{item.username}</Text>
+                <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                  @{item.username} · {Number(item.is_public) === 0 ? 'Private' : 'Public'}
+                </Text>
               </View>
               {item.relationStatus === 'none' && (
                 <TouchableOpacity
@@ -420,11 +473,21 @@ export default function ChatsScreen({ navigation, route }) {
                 style={[styles.chatRow, { backgroundColor: theme.surface, borderColor: theme.border }]}
                 onPress={() => setInspectUserId(s.id)}
               >
-                <Avatar name={s.name} avatarUrl={s.avatar_url} color={s.avatar_color} size={42} />
+                <TouchableOpacity
+                  onPress={() => handlePfpTap(s)}
+                  onLongPress={() => handlePfpHold(s)}
+                  delayLongPress={240}
+                  style={[
+                    styles.avatarRingWrap,
+                    s.hasVisibleStory && { borderColor: theme.accent, borderWidth: 2.5, padding: 2 },
+                  ]}
+                >
+                  <Avatar name={s.name} avatarUrl={s.avatar_url} color={s.avatar_color} size={42} />
+                </TouchableOpacity>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.rowTitle, { color: theme.ink }]}>{s.name}</Text>
                   <Text style={[styles.rowSub, { color: theme.textMuted }]} numberOfLines={1}>
-                    @{s.username} ·{' '}
+                    @{s.username} · {Number(s.is_public) === 0 ? 'Private' : 'Public'} ·{' '}
                     {s.mutual_count > 0
                       ? `${s.mutual_count} mutual friend${s.mutual_count > 1 ? 's' : ''}`
                       : 'Suggested for you'}
@@ -458,6 +521,18 @@ export default function ChatsScreen({ navigation, route }) {
         }}
         onMessagePress={(friend) => navigation.navigate('DirectChat', { friend })}
       />
+
+      <AvatarPreviewModal
+        visible={Boolean(pfpPreviewUser)}
+        user={pfpPreviewUser}
+        onClose={() => setPfpPreviewUser(null)}
+      />
+
+      <StoryViewerModal
+        storyUser={storyViewerUser}
+        visible={Boolean(storyViewerUser)}
+        onClose={() => setStoryViewerUser(null)}
+      />
       </SwipeTabWrapper>
     </ScreenBackground>
   );
@@ -471,6 +546,7 @@ const styles = StyleSheet.create({
   groupBarHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10 },
   newGrpBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 18 },
   chatRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 13, borderRadius: 15, borderWidth: 1, marginBottom: 9 },
+  avatarRingWrap: { borderRadius: 28 },
   rowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   rowTitle: { fontSize: 15, fontWeight: '700', flex: 1 },
   unreadPill: {

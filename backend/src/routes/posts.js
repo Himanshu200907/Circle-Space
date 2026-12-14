@@ -849,13 +849,10 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
            s.user_id = ?
            OR (
              s.is_private = 0
-             AND (
-               u.is_public = 1
-               OR s.user_id IN (
-                 SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END
-                 FROM friendships
-                 WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'
-               )
+             AND s.user_id IN (
+               SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END
+               FROM friendships
+               WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'
              )
            )
            OR (
