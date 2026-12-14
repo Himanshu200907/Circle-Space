@@ -1,7 +1,58 @@
 import React from 'react';
-import { View, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../context/ThemeContext';
+
+export function BrandWordmark({ compact = false }) {
+  const { theme } = useTheme();
+  const topSize = compact ? 20 : 34;
+  const bottomSize = compact ? 22 : 38;
+  const lineWidth = compact ? 24 : 52;
+
+  return (
+    <View style={styles.wordmarkWrap}>
+      <View style={styles.topWordRow}>
+        <Text
+          style={[
+            styles.friendsWord,
+            {
+              fontSize: topSize,
+              lineHeight: topSize + 4,
+              color: theme.ink,
+            },
+          ]}
+        >
+          Friends
+        </Text>
+        <View
+          style={[
+            styles.accentBar,
+            {
+              width: lineWidth,
+              height: compact ? 2.5 : 3.5,
+              backgroundColor: theme.accent,
+              marginTop: compact ? 8 : 12,
+            },
+          ]}
+        />
+      </View>
+      <Text
+        style={[
+          styles.spaceWord,
+          {
+            fontSize: bottomSize,
+            lineHeight: bottomSize + 4,
+            color: theme.accent,
+            marginLeft: compact ? 48 : 88,
+            marginTop: compact ? -6 : -9,
+          },
+        ]}
+      >
+        Space
+      </Text>
+    </View>
+  );
+}
 
 export default function BrandLogo({ size = 64 }) {
   const { theme } = useTheme();
@@ -74,6 +125,25 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.22,
     shadowRadius: 8,
     elevation: 6,
+  },
+  wordmarkWrap: {
+    justifyContent: 'center',
+  },
+  topWordRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  friendsWord: {
+    fontFamily: 'PlayfairDisplay_700Bold_Italic',
+    letterSpacing: -0.4,
+  },
+  accentBar: {
+    borderRadius: 4,
+  },
+  spaceWord: {
+    fontFamily: 'DancingScript_700Bold',
+    letterSpacing: 0.4,
   },
   sparkDot: {
     position: 'absolute',

@@ -23,7 +23,7 @@ import { useTheme } from '../context/ThemeContext';
 import { apiFetch } from '../api';
 import { getGoogleClientId, getServerUrl } from '../config';
 import ScreenBackground from '../components/ScreenBackground';
-import BrandLogo from '../components/BrandLogo';
+import BrandLogo, { BrandWordmark } from '../components/BrandLogo';
 
 WebBrowser.maybeCompleteAuthSession();
 const SAVED_GMAILS_KEY = 'circlespace_saved_gmails';
@@ -272,14 +272,20 @@ export default function LoginScreen() {
               /* Clean Modern Overview Front Page (No 4 AI cards, No Server/OAuth footer) */
               <View style={styles.overviewWrap}>
                 <View style={styles.topBrandRow}>
-                  <BrandLogo size={42} />
-                  <Text style={[styles.brandName, { color: theme.ink }]}>FriendSpace</Text>
+                  <BrandLogo size={50} />
+                  <BrandWordmark />
                 </View>
 
                 <View style={styles.heroBlock}>
+                  <View style={[styles.eyebrowPill, { backgroundColor: theme.accentSoft, borderColor: theme.accent }]}>
+                    <Ionicons name="sparkles" size={12} color={theme.accent} />
+                    <Text style={{ color: theme.accentText, fontSize: 10, fontWeight: '800', letterSpacing: 1 }}>
+                      PRIVATE CIRCLES · 24H STORIES · LIVE VIBES
+                    </Text>
+                  </View>
                   <Text style={[styles.heroHeadline, { color: theme.ink }]}>
                     Create{' '}
-                    <Text style={{ color: theme.accent }}>memories</Text>
+                    <Text style={{ color: theme.accent, fontFamily: 'PlayfairDisplay_700Bold_Italic' }}>memories</Text>
                     {'\n'}with us and{'\n'}your friends.
                   </Text>
                   <Text style={[styles.heroSub, { color: theme.textMuted }]}>
@@ -287,8 +293,14 @@ export default function LoginScreen() {
                   </Text>
                 </View>
 
-                {/* Floating Minimal Polaroid Stack */}
+                {/* Floating Designer Polaroid & Vinyl Stage */}
                 <Animated.View style={[styles.filmStage, { transform: [{ translateY: floatAnim }] }]}>
+                  <View
+                    style={[
+                      styles.orbitGlow,
+                      { borderColor: theme.accent, backgroundColor: theme.accentSoft },
+                    ]}
+                  />
                   <View
                     style={[
                       styles.filmBack,
@@ -296,10 +308,18 @@ export default function LoginScreen() {
                     ]}
                   >
                     <View style={[styles.filmPhotoBack, { backgroundColor: theme.warningSoft }]}>
-                      <Ionicons name="musical-notes-outline" size={28} color={theme.warning} />
+                      <Ionicons name="musical-notes" size={24} color={theme.warning} />
+                      <View style={styles.miniWaveRow}>
+                        {[10, 18, 12, 22, 15, 20, 11].map((h, i) => (
+                          <View
+                            key={i}
+                            style={{ width: 3, height: h, borderRadius: 2, backgroundColor: theme.warning }}
+                          />
+                        ))}
+                      </View>
                     </View>
-                    <Text style={{ color: theme.textMuted, fontSize: 10, fontWeight: '600', marginTop: 6 }}>
-                      night vibes
+                    <Text style={{ color: theme.textMuted, fontSize: 10, fontFamily: 'Caveat_700Bold', marginTop: 6 }}>
+                      night vibes ♪
                     </Text>
                   </View>
 
@@ -310,10 +330,15 @@ export default function LoginScreen() {
                     ]}
                   >
                     <View style={[styles.filmPhotoFront, { backgroundColor: theme.accentSoft }]}>
-                      <Ionicons name="camera-outline" size={34} color={theme.accent} />
+                      <View style={[styles.miniCameraBadge, { backgroundColor: theme.accent }]}>
+                        <Ionicons name="camera" size={24} color="#fff" />
+                      </View>
+                      <Text style={{ color: theme.accentText, fontFamily: 'DancingScript_700Bold', fontSize: 20, marginTop: 6 }}>
+                        Golden Hour
+                      </Text>
                     </View>
                     <View style={styles.filmCaptionRow}>
-                      <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>
+                      <Text style={{ color: theme.ink, fontSize: 13, fontFamily: 'Caveat_700Bold' }}>
                         close circle • memories
                       </Text>
                       <Ionicons name="heart" size={14} color={theme.accent} />
@@ -381,6 +406,7 @@ export default function LoginScreen() {
 
                 <View style={styles.authBrandRow}>
                   <BrandLogo size={42} />
+                  <BrandWordmark compact />
                 </View>
 
                 <Text style={[styles.pageTitle, { color: theme.ink }]}>
@@ -652,10 +678,37 @@ const styles = StyleSheet.create({
   overviewWrap: { flex: 1, justifyContent: 'space-between', paddingVertical: 6 },
   topBrandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   brandName: { fontSize: 21, fontWeight: '800', letterSpacing: -0.4 },
-  heroBlock: { marginTop: 18 },
-  heroHeadline: { fontSize: 36, fontWeight: '900', lineHeight: 42, letterSpacing: -1 },
+  heroBlock: { marginTop: 14 },
+  eyebrowPill: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 20,
+    borderWidth: 1,
+    marginBottom: 10,
+  },
+  heroHeadline: { fontSize: 35, fontWeight: '900', lineHeight: 41, letterSpacing: -0.9 },
   heroSub: { fontSize: 14, lineHeight: 20, marginTop: 10, paddingRight: 10 },
-  filmStage: { height: 200, alignItems: 'center', justifyContent: 'center', marginVertical: 10 },
+  filmStage: { height: 210, alignItems: 'center', justifyContent: 'center', marginVertical: 8 },
+  orbitGlow: {
+    position: 'absolute',
+    width: 190,
+    height: 190,
+    borderRadius: 95,
+    borderWidth: 1,
+    opacity: 0.35,
+  },
+  miniWaveRow: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 6 },
+  miniCameraBadge: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   filmBack: {
     position: 'absolute',
     width: 158,
@@ -699,7 +752,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     marginBottom: 18,
   },
-  authBrandRow: { marginBottom: 14 },
+  authBrandRow: { marginBottom: 14, flexDirection: 'row', alignItems: 'center', gap: 10 },
   pageTitle: { fontSize: 29, fontWeight: '800', letterSpacing: -0.7, marginBottom: 20 },
   googlePillBtn: {
     flexDirection: 'row',

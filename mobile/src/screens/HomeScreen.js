@@ -23,7 +23,7 @@ import { apiFetch, resolveMediaUrl } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import ScreenBackground from '../components/ScreenBackground';
-import BrandLogo from '../components/BrandLogo';
+import BrandLogo, { BrandWordmark } from '../components/BrandLogo';
 import Avatar from '../components/Avatar';
 import FilteredPhoto from '../components/FilteredPhoto';
 import StoryViewerModal from '../components/StoryViewerModal';
@@ -554,8 +554,8 @@ export default function HomeScreen({ navigation }) {
         <SafeAreaView edges={['top']} style={{ flex: 1 }}>
           <View style={[styles.topHeader, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <BrandLogo size={32} />
-              <Text style={[styles.appName, { color: theme.ink }]}>FriendSpace</Text>
+              <BrandLogo size={34} />
+              <BrandWordmark compact />
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
               <TouchableOpacity onPress={() => navigation.navigate('Messages', { initialTab: 'add' })}>
