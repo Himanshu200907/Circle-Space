@@ -85,6 +85,9 @@ export default function LoginScreen() {
   const isRegister = screenMode === 'register';
 
   useEffect(() => {
+    // Pre-warm backend server immediately on Login screen so Render wakes up before user taps Sign In
+    fetch(`${getServerUrl()}/api/health`).catch(() => {});
+
     AsyncStorage.getItem(SAVED_GMAILS_KEY).then((raw) => {
       if (raw) {
         try {

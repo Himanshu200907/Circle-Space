@@ -78,7 +78,7 @@ router.post('/register', async (req, res) => {
       );
 
     const user = db.prepare(`SELECT ${USER_PUBLIC_COLS} FROM users WHERE id = ?`).get(result.lastInsertRowid);
-    const token = jwt.sign({ userId: user.id }, JWT_SECRET, { expiresIn: '30d' });
+    const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, { expiresIn: '30d' });
 
     res.status(201).json({ token, user });
   } catch (err) {
@@ -109,7 +109,7 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
-    const token = jwt.sign({ userId: userRow.id }, JWT_SECRET, { expiresIn: '30d' });
+    const token = jwt.sign({ userId: userRow.id, email: userRow.email }, JWT_SECRET, { expiresIn: '30d' });
     const { password_hash, ...user } = userRow;
 
     res.json({ token, user });
@@ -151,7 +151,7 @@ async function findOrCreateGoogleUser({ email, name, avatarUrl = '' }) {
     userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userRow.id);
   }
 
-  const token = jwt.sign({ userId: userRow.id }, JWT_SECRET, { expiresIn: '30d' });
+  const token = jwt.sign({ userId: userRow.id, email: userRow.email }, JWT_SECRET, { expiresIn: '30d' });
   const { password_hash, ...user } = userRow;
   return { token, user, isNewUser };
 }

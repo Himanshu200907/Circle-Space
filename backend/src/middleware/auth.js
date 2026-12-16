@@ -20,8 +20,8 @@ export function authenticateToken(req, res, next) {
       .prepare(`SELECT ${USER_PUBLIC_COLS} FROM users WHERE id = ?`)
       .get(payload.userId);
 
-    if (!user) {
-      return res.status(401).json({ error: 'User no longer exists' });
+    if (!user || !payload.email || user.email !== payload.email) {
+      return res.status(401).json({ error: 'Session expired. Please sign in again.' });
     }
 
     req.user = user;

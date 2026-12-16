@@ -39,7 +39,7 @@ function uploadWithXhr(url, { method = 'POST', body, token, timeoutMs = 45000 })
   });
 }
 
-export async function apiFetch(path, { method = 'GET', body, token, isFormData = false, timeoutMs = 18000 } = {}) {
+export async function apiFetch(path, { method = 'GET', body, token, isFormData = false, timeoutMs = 60000 } = {}) {
   const baseUrl = getServerUrl();
   const fullUrl = `${baseUrl}${path}`;
 
