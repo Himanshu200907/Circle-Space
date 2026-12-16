@@ -11,6 +11,7 @@ import {
   Animated,
   Alert,
   BackHandler,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -318,7 +319,7 @@ export default function LoginScreen() {
   return (
     <ScreenBackground>
       <SafeAreaView style={{ flex: 1 }} edges={['top', 'bottom']}>
-        <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
             {screenMode === 'overview' ? (
               /* Clean Modern Overview Front Page (No 4 AI cards, No Server/OAuth footer) */
@@ -622,9 +623,16 @@ export default function LoginScreen() {
           </ScrollView>
 
           {/* Complete Profile Modal after Sign Up with Google */}
-          <Modal visible={googleSignupModal} transparent animationType="slide">
-            <View style={styles.sheetBackdrop}>
-              <View style={[styles.gChooserCard, { backgroundColor: theme.surface, borderColor: theme.border, padding: 22 }]}>
+          <Modal visible={googleSignupModal} transparent animationType="slide" onRequestClose={() => setGoogleSignupModal(false)}>
+            <KeyboardAvoidingView
+              style={styles.sheetBackdrop}
+              behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            >
+              <ScrollView
+                contentContainerStyle={{ flexGrow: 1, justifyContent: 'flex-end' }}
+                keyboardShouldPersistTaps="handled"
+              >
+                <View style={[styles.gChooserCard, { backgroundColor: theme.surface, borderColor: theme.border, padding: 22, paddingBottom: 30 }]}>
                 <Text style={{ color: theme.ink, fontSize: 20, fontWeight: '800', marginBottom: 4 }}>
                   Complete Your Sign Up
                 </Text>
@@ -676,7 +684,8 @@ export default function LoginScreen() {
                   </TouchableOpacity>
                 </View>
               </View>
-            </View>
+              </ScrollView>
+            </KeyboardAvoidingView>
           </Modal>
 
           {/* Server URL Config Modal (handy for standalone APK on different Wi-Fi IPs) */}

@@ -95,7 +95,7 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ error: 'Email/Username and password are required' });
     }
 
-    const identifier = emailOrUsername.trim().toLowerCase();
+    const identifier = emailOrUsername.trim().toLowerCase().replace(/^@+/, '');
     const userRow = db
       .prepare('SELECT * FROM users WHERE email = ? OR username = ?')
       .get(identifier, identifier);
@@ -341,7 +341,7 @@ router.post('/complete-google-signup', authenticateToken, async (req, res) => {
         error: 'Full name, username, birthdate, and password are required',
       });
     }
-    const cleanUsername = username.trim().toLowerCase().replace(/\s+/g, '');
+    const cleanUsername = username.trim().toLowerCase().replace(/^@+/, '').replace(/[^a-z0-9_]/g, '');
     if (cleanUsername.length < 3) {
       return res.status(400).json({ error: 'Username must be at least 3 characters' });
     }
