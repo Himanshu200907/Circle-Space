@@ -1,3 +1,5 @@
+// HINGLISH SUMMARY (FE-A): Login aur Home screen par apna cosmic FriendSpace circular app icon aur staggered designer logo ("Friend___" upar Cinzel me + neeche Pacifico me "Space") yahan banta hai.
+
 /**
  * @file BrandLogo.js
  * @description Brand identity components for FriendSpace: the two-line typographic wordmark and the rounded app-icon badge.

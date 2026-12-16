@@ -1,3 +1,5 @@
+// HINGLISH SUMMARY (FE-B): Kisi bhi Post, Story ya Profile ko apne dosto (DM) ya Groups me forward karne ke liye ye unified Share sheet khulti hai.
+
 /**
  * @file ShareTargetModal.js
  * @description Bottom-sheet modal for sharing posts, stories, or user profiles into Direct Chats or Groups.

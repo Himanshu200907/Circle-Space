@@ -1,3 +1,5 @@
+// HINGLISH SUMMARY (FE-A): Story aur Post ke upar lagaye hue custom-font text bubbles, @mentions, HSL rainbow color slider aur 3 music sticker styles screen par yahin render hote hain.
+
 /**
  * @file StoryOverlayRenderer.js
  * @description Shared typography catalog, color-picker bar, music sticker renderer, and overlay stage for Stories and Posts.

@@ -1,3 +1,6 @@
+// HINGLISH SUMMARY (FE-A): User ki apni Profile screen — DP hold-to-zoom, Followers/Following count, apni posts grid, Edit Profile, Change Password, Public/Private toggle aur Theme picker.
+// Isme SafeArea + KeyboardAvoidingView + ScrollView laga hai taaki Android ke bottom buttons aur keyboard inputs ko cover na karein.
+
 /**
  * @file ProfileScreen.js
  * @description Personal Instagram-style profile screen, posts grid, post composer, and settings drawer.

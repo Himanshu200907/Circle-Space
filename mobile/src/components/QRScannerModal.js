@@ -1,3 +1,5 @@
+// HINGLISH SUMMARY (FE-A): Phone ka camera khol kar dost ka QR code live scan karti hai aur turant uska profile open ya invite accept karwa deti hai.
+
 /**
  * @file QRScannerModal.js
  * @description Camera-based QR code scanner modal with permission recovery and manual username/ID/invite-code fallback input.

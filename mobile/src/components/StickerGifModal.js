@@ -1,3 +1,5 @@
+// HINGLISH SUMMARY (FE-B): DMs, Groups aur Post Comments ke liye Stickers & GIFs picker — isme live GIF search aur built-in Custom Photo Sticker Creator (photo + frame + text + emoji) milta hai.
+
 /**
  * @file StickerGifModal.js
  * @description Bottom-sheet picker for searching/sending GIFs, browsing FriendSpace & friends' sticker packs,

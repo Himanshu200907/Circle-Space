@@ -1,3 +1,6 @@
+// HINGLISH SUMMARY (BE-A): Ye backend ka Security Guard (Middleware) hai — har private API par pahunchne se pehle JWT (digital ID card) verify karta hai.
+// Ye token ke userId aur email dono ko database se match karta hai taaki bina login ya galat/purane token se koi kisi dusre ka account na khol sake (warna 401 error deta hai).
+
 /**
  * @fileoverview JWT Authentication Middleware & User Account Utility Helpers
  *

@@ -1,3 +1,6 @@
+// HINGLISH SUMMARY (BE-A): Ye backend ki sabse badi file hai jo Home Feed Posts aur 24-Hour Stories dono ki saari APIs handle karti hai (10-photo upload, Partial Delete, Collaborators, Comments/GIFs).
+// Stories me 24h auto-expiry, Public Comment vs Private DM Reply, Seen+Liked viewers list, @mentions notifications aur shared story link privacy check (/stories/resolve) yahin hota hai.
+
 /**
  * @fileoverview Personal Posts, Multi-Media Uploads, Threaded Comments, Notifications & 24h Stories Routes
  *

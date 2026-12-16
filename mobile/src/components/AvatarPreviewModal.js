@@ -1,3 +1,5 @@
+// HINGLISH SUMMARY (FE-A): Kisi bhi public ya private user ki DP par hold (long-press) karne par sirf uski DP full-screen zoom hokar is modal me khulti hai.
+
 /**
  * @file AvatarPreviewModal.js
  * @description Lightbox modal for inspecting a user's full-size profile photo (typically triggered by avatar tap or long-press).

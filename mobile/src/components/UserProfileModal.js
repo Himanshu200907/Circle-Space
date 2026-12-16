@@ -1,3 +1,6 @@
+// HINGLISH SUMMARY (FE-A): Kisi bhi friend ya random/NPC user par click karne par ye Instagram-style profile kholti hai — mutual friends count, Follow/Follow Back/Following button, top Refresh aur Share Profile.
+// Agar account Private hai aur viewer friend nahi hai, to posts hidden rehti hain.
+
 /**
  * @file UserProfileModal.js
  * @description Full-screen Instagram-style user profile viewer modal with privacy gating, relationship actions, posts grid, and nested media viewers.

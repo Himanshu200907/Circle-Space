@@ -1,3 +1,5 @@
+// HINGLISH SUMMARY (FE-B): WhatsApp-style Voice Mic — daba kar rakhne par record hota hai, upar slide karne par mic LOCK ho jata hai (lambi speech ke liye), aur Cancel par turant discard hota hai.
+
 /**
  * @file VoiceRecordingBar.js
  * @description Reusable live voice-note recording toolbar with elapsed timer, hands-free Lock toggle, Cancel, and Send controls.

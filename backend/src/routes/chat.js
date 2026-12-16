@@ -1,3 +1,6 @@
+// HINGLISH SUMMARY (BE-B): Is file me Group ke andar hone wali chat ki APIs hain — messages load karna, hold-to-lock Voice Notes, Documents/PDFs, GPS Location aur Memory Game voice clips upload karna.
+// File/audio upload hone ke baad Socket.IO ke through turant sabhi group members ki screen par message bhej diya jata hai.
+
 /**
  * @fileoverview Group chat REST routes for message history, read cursors, voice notes,
  *               files, location pins, GIFs/stickers, Memory Game voice notes, and deletions.

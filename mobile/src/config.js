@@ -1,3 +1,5 @@
+// HINGLISH SUMMARY (FE-A): Ye file app ko backend server ka address (Release APK me https://friends-space.onrender.com) aur Google OAuth Client IDs deti hai.
+
 /**
  * @file config.js
  * @description Runtime configuration for backend server URL discovery and Google OAuth Client ID.

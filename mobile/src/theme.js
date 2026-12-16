@@ -1,3 +1,5 @@
+// HINGLISH SUMMARY (FE-A): Ye chhoti styling file hai jo fallback colors (COLORS) aur cards ke soft shadows (SHADOW) ke constants deti hai.
+
 /**
  * @file theme.js
  * @description Static default design tokens (light palette & cross-platform card shadow).

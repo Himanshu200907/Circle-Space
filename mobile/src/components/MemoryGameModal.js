@@ -1,3 +1,6 @@
+// HINGLISH SUMMARY (FE-B): Live multiplayer "Dive Into Old Memories" game — Host date range set karke Dice ghumata hai aur sabhi dosto ke phone par ek saath same purani group photo aati hai.
+// Sab log photo zoom kar sakte hain, emoji react aur live chat/voice kar sakte hain, aur Host apni power transfer ya game end kar sakta hai.
+
 /**
  * @file MemoryGameModal.js
  * @description Fullscreen synchronized multiplayer "Dive into Old Memories" game modal for groups.

@@ -1,3 +1,6 @@
+// HINGLISH SUMMARY (FE-A): Story, Post aur Profile ke liye Music Picker — song search, camera filter vibe ke hisab se song recommendations, aur Instagram-style single waveform trimmer.
+// Ek time par sirf 1 song preview bajta hai (overlap nahi hota) aur user exact start second + clip duration trim kar sakta hai.
+
 /**
  * @file SongPickerModal.js
  * @description Instagram-inspired music search, mood recommender, local MP3 uploader,

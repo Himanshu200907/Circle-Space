@@ -1,3 +1,6 @@
+// HINGLISH SUMMARY (FE-B): Poora Camera aur Editing Studio — upar toggle se user "STORY" ya "POST" mode switch karta hai, aur photo/video capture ya multi-select gallery choose karta hai.
+// STORY mode me 2 ungliyon se photo zoom/move/tilt hoti hai aur text add karte hi photo LOCK ho jati hai; 20 designer fonts, custom color slider, @mentions, 14 filters, songs aur collaborators sab yahin lagte hain.
+
 /**
  * @file CameraScreen.js
  * @description Live Camera capture screen + Fullscreen Instagram-style Story Editor + Multi-Media Post Composer.

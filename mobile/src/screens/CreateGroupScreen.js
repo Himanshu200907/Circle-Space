@@ -1,3 +1,5 @@
+// HINGLISH SUMMARY (FE-B): Naya Friend Group banane ki screen — group ka naam, description, category (College/Trip/Friends) aur friends select karke ek click me group create karti hai.
+
 /**
  * @file CreateGroupScreen.js
  * @description Two-step wizard screen for creating a new FriendSpace group (Space Details -> Add Friends).

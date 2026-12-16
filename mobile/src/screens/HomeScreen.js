@@ -1,3 +1,6 @@
+// HINGLISH SUMMARY (FE-A): Home Feed screen — upar Stories tray (+ Add Story & dosto ke rings), Notification Bell (tags/mentions/collabs), aur neeche multi-photo/video Posts feed.
+// Scroll karte waqt jo post screen par saamne hoti hai sirf usi ka gaana auto-play hota hai; yahin like, threaded comments + GIFs, share aur collab accept/decline hota hai.
+
 /**
  * @file HomeScreen.js
  * @description Primary social feed screen: 24h stories bar, collab/mention banners, media posts,

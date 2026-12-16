@@ -1,3 +1,5 @@
+// HINGLISH SUMMARY (BE-B): Ye file Group ke "Polls" tab ke liye hai — voting ke liye poll create karna, har member ka single vote save karna (UNIQUE rule se double vote nahi hota) aur live % dikhana.
+
 /**
  * @fileoverview Group polls & voting routes.
  *

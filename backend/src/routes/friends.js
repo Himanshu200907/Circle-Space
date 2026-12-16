@@ -1,3 +1,6 @@
+// HINGLISH SUMMARY (BE-A): Ye file Social Graph aur Privacy chalati hai — Friends Search, Mutual-sorted Suggestions, Public Follow vs Private Friend Request, aur QR Invite Code.
+// Yahin canViewContent check hota hai taaki Private account ki posts aur stories sirf accepted friends ko dikhein, aur kisi bhi profile ko DM/Group me share kiya ja sake.
+
 /**
  * @fileoverview Social Graph, Friendships, Follows, Profile Inspection & Profile Sharing Routes
  *

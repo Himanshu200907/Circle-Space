@@ -1,3 +1,6 @@
+// HINGLISH SUMMARY (FE-A): Instagram-style full-screen 24h Story player — right tap par next story, left tap par previous, screen hold par photo/video pause, aur swipe-down par close.
+// Top 3-dots me Delete, Comments ON/OFF aur hidden @mention hai; neeche Seen+Liked sheet aur 2-way reply (Public Comment vs Private DM Reply) milta hai.
+
 /**
  * @file StoryViewerModal.js
  * @description Fullscreen Instagram-style 24-hour story viewer supporting photos, videos,

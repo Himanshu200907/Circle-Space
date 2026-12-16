@@ -1,3 +1,6 @@
+// HINGLISH SUMMARY (BE-B): Ye file Friend Groups manage karti hai — naya Group Circle banana, DP/wallpaper lagana, members add/remove karna aur Multi-Admin roles (admin banana/hatana).
+// Yahin recordGroupDailyActivity() chalta hai jo roz ki group activity dekh kar Daily Streak (+1) badhata hai ya din miss hone par streak reset karta hai.
+
 /**
  * @fileoverview Group spaces, membership, multi-admin role management, and daily streak routes.
  *

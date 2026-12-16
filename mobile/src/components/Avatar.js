@@ -1,3 +1,5 @@
+// HINGLISH SUMMARY (FE-A): Poori app me har jagah dikhne wala gol profile picture component — photo ho to image dikhati hai warna colorful circle me naam ka pehla letter.
+
 /**
  * @file Avatar.js
  * @description Reusable circular (or custom-radius) user avatar component with remote image resolution and monogram fallback.
