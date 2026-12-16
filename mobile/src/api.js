@@ -1,9 +1,10 @@
 import { getServerUrl } from './config';
 
-function uploadWithXhr(url, { method = 'POST', body, token }) {
+function uploadWithXhr(url, { method = 'POST', body, token, timeoutMs = 45000 }) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open(method, url);
+    xhr.timeout = timeoutMs;
     if (token) {
       xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     }
@@ -26,6 +27,10 @@ function uploadWithXhr(url, { method = 'POST', body, token }) {
       }
     };
 
+    xhr.ontimeout = () => {
+      reject(new Error('Upload timed out. Check your internet or server connection.'));
+    };
+
     xhr.onerror = () => {
       reject(new Error('Network error during upload. Check server connection.'));
     };
@@ -34,12 +39,12 @@ function uploadWithXhr(url, { method = 'POST', body, token }) {
   });
 }
 
-export async function apiFetch(path, { method = 'GET', body, token, isFormData = false } = {}) {
+export async function apiFetch(path, { method = 'GET', body, token, isFormData = false, timeoutMs = 18000 } = {}) {
   const baseUrl = getServerUrl();
   const fullUrl = `${baseUrl}${path}`;
 
   if (isFormData) {
-    return uploadWithXhr(fullUrl, { method, body, token });
+    return uploadWithXhr(fullUrl, { method, body, token, timeoutMs: Math.max(timeoutMs, 45000) });
   }
 
   const headers = { Accept: 'application/json' };
@@ -50,11 +55,27 @@ export async function apiFetch(path, { method = 'GET', body, token, isFormData =
     headers['Content-Type'] = 'application/json';
   }
 
-  const res = await fetch(fullUrl, {
-    method,
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  let res;
+  try {
+    res = await fetch(fullUrl, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller?.signal,
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      const timeoutErr = new Error('Server took too long to respond (waking up or slow network). Try again.');
+      timeoutErr.isTimeout = true;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 
   const data = await res.json().catch(() => ({}));
 

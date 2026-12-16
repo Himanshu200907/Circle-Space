@@ -109,14 +109,11 @@ export function AuthProvider({ children }) {
         ]);
         if (savedToken) {
           activeTokenRef.current = savedToken;
+          let parsedCachedUser = null;
           if (cachedUserRaw) {
             try {
               const cachedUser = JSON.parse(cachedUserRaw);
-              if (cachedUser && cachedUser.id) {
-                setToken(savedToken);
-                setUser(cachedUser);
-                setLoading(false);
-              }
+              if (cachedUser && cachedUser.id) parsedCachedUser = cachedUser;
             } catch {
               // ignore corrupt cache
             }
@@ -129,15 +126,22 @@ export function AuthProvider({ children }) {
               setToken(savedToken);
               await persistUser(data.user);
               if (data.stats) setStats(data.stats);
-              await fetchNotifications(savedToken);
+              setLoading(false);
+              fetchNotifications(savedToken);
             } catch (err) {
               if (err?.status === 401 || err?.status === 403) {
                 activeTokenRef.current = null;
                 setToken(null);
                 await persistUser(null);
                 await AsyncStorage.removeItem(TOKEN_KEY);
+                setLoading(false);
               } else if (activeTokenRef.current === savedToken) {
-                // Backend may be waking up from sleep — keep session alive and retry shortly
+                // Only show cached user on offline/cold-start once token exists, and retry verification shortly
+                if (parsedCachedUser) {
+                  setToken(savedToken);
+                  setUser(parsedCachedUser);
+                  setLoading(false);
+                }
                 retryTimer = setTimeout(() => {
                   if (activeTokenRef.current === savedToken) hydrateMe();
                 }, 4000);
@@ -252,10 +256,10 @@ export function AuthProvider({ children }) {
     await persistUser(data.user);
   }
 
-  async function loginWithGoogle(email, name, avatarUrl = '') {
+  async function loginWithGoogle(email, name, avatarUrl = '', accessToken = '') {
     const data = await apiFetch('/api/auth/google', {
       method: 'POST',
-      body: { email, name, avatarUrl },
+      body: { email, name, avatarUrl, accessToken },
     });
     activeTokenRef.current = data.token;
     await AsyncStorage.setItem(TOKEN_KEY, data.token);

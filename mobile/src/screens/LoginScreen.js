@@ -195,6 +195,13 @@ export default function LoginScreen() {
     await AsyncStorage.setItem(SAVED_GMAILS_KEY, JSON.stringify(updated));
   }
 
+  async function removeSavedGmail(emailToRemove) {
+    const updated = savedGmails.filter((g) => g.email !== emailToRemove);
+    setSavedGmails(updated);
+    if (!updated.length) setShowAddGoogleForm(true);
+    await AsyncStorage.setItem(SAVED_GMAILS_KEY, JSON.stringify(updated));
+  }
+
   async function handleGooglePress() {
     try {
       setBusy(true);
@@ -246,19 +253,25 @@ export default function LoginScreen() {
       if (result.type === 'success' && result.url) {
         const match = result.url.match(/access_token=([^&]+)/);
         if (match?.[1]) {
+          const accessToken = decodeURIComponent(match[1]);
           const userInfoRes = await fetch('https://www.googleapis.com/userinfo/v2/me', {
-            headers: { Authorization: `Bearer ${match[1]}` },
+            headers: { Authorization: `Bearer ${accessToken}` },
           });
           const profile = await userInfoRes.json();
           if (profile.email) {
             if (isRegister) {
               const gRes = await apiFetch('/api/auth/google', {
                 method: 'POST',
-                body: { email: profile.email, name: profile.name || '', avatarUrl: profile.picture || '' },
+                body: {
+                  email: profile.email,
+                  name: profile.name || '',
+                  avatarUrl: profile.picture || '',
+                  accessToken,
+                },
               });
               await openGoogleSignupCompletion(gRes.token, profile.name || '');
             } else {
-              await loginWithGoogle(profile.email, profile.name || '', profile.picture || '');
+              await loginWithGoogle(profile.email, profile.name || '', profile.picture || '', accessToken);
             }
             return;
           }
@@ -310,15 +323,17 @@ export default function LoginScreen() {
                 <View style={styles.topBrandRow}>
                   <BrandLogo size={50} />
                   <BrandWordmark />
-                  <TouchableOpacity
-                    onPress={() => {
-                      setServerInput(getServerUrl());
-                      setServerModal(true);
-                    }}
-                    style={[styles.serverChipBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
-                  >
-                    <Ionicons name="server-outline" size={14} color={theme.textMuted} />
-                  </TouchableOpacity>
+                  {__DEV__ && (
+                    <TouchableOpacity
+                      onPress={() => {
+                        setServerInput(getServerUrl());
+                        setServerModal(true);
+                      }}
+                      style={[styles.serverChipBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
+                    >
+                      <Ionicons name="server-outline" size={14} color={theme.textMuted} />
+                    </TouchableOpacity>
+                  )}
                 </View>
 
                 <View style={styles.heroBlock}>
@@ -716,22 +731,29 @@ export default function LoginScreen() {
                     const colors = ['#E05A2B', '#6366F1', '#0D9488', '#D97706', '#EC4899'];
                     const dotColor = colors[idx % colors.length];
                     return (
-                      <TouchableOpacity
+                      <View
                         key={g.email}
                         style={[styles.gAccountRow, { borderBottomColor: theme.border }]}
-                        onPress={() => signInGmailAccount(g.email, g.name)}
-                        disabled={busy}
                       >
-                        <View style={[styles.gAvatar, { backgroundColor: dotColor }]}>
-                          <Text style={{ color: '#fff', fontWeight: '700', fontSize: 15 }}>
-                            {g.name[0].toUpperCase()}
-                          </Text>
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 14 }}>{g.name}</Text>
-                          <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 1 }}>{g.email}</Text>
-                        </View>
-                      </TouchableOpacity>
+                        <TouchableOpacity
+                          style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 14 }}
+                          onPress={() => signInGmailAccount(g.email, g.name)}
+                          disabled={busy}
+                        >
+                          <View style={[styles.gAvatar, { backgroundColor: dotColor }]}>
+                            <Text style={{ color: '#fff', fontWeight: '700', fontSize: 15 }}>
+                              {g.name[0].toUpperCase()}
+                            </Text>
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 14 }}>{g.name}</Text>
+                            <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 1 }}>{g.email}</Text>
+                          </View>
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={() => removeSavedGmail(g.email)} style={{ padding: 6 }}>
+                          <Ionicons name="trash-outline" size={16} color={theme.textMuted} />
+                        </TouchableOpacity>
+                      </View>
                     );
                   })}
 

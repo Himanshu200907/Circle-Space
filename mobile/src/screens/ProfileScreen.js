@@ -88,6 +88,7 @@ export default function ProfileScreen({ navigation }) {
   const [newPostCaption, setNewPostCaption] = useState('');
   const [newPostSong, setNewPostSong] = useState(null);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [shareMyProfileOpen, setShareMyProfileOpen] = useState(false);
   const [songPickerTarget, setSongPickerTarget] = useState(null); // 'profile' | 'post' | null
   const [partialDeletePost, setPartialDeletePost] = useState(null);
   const [sharePostTarget, setSharePostTarget] = useState(null);
@@ -121,6 +122,8 @@ export default function ProfileScreen({ navigation }) {
   const [upiId, setUpiId] = useState('himanshu@okicici');
   const [paying, setPaying] = useState(false);
 
+  const lastProfileLoadRef = React.useRef(0);
+
   const loadMyContent = useCallback(async () => {
     try {
       const data = await apiFetch('/api/posts/me', { token });
@@ -133,12 +136,18 @@ export default function ProfileScreen({ navigation }) {
 
   useFocusEffect(
     useCallback(() => {
+      const now = Date.now();
+      if (lastProfileLoadRef.current > 0 && now - lastProfileLoadRef.current < 10000) {
+        return;
+      }
+      lastProfileLoadRef.current = now;
       refreshUser();
       loadMyContent();
     }, [refreshUser, loadMyContent])
   );
 
   async function onRefresh() {
+    lastProfileLoadRef.current = Date.now();
     setRefreshing(true);
     await Promise.all([refreshUser(), loadMyContent()]);
     setRefreshing(false);
@@ -784,27 +793,31 @@ export default function ProfileScreen({ navigation }) {
                   <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
                 </TouchableOpacity>
 
-                <View style={[styles.divider, { backgroundColor: theme.border }]} />
+                {__DEV__ && (
+                  <>
+                    <View style={[styles.divider, { backgroundColor: theme.border }]} />
 
-                {/* Server Connection */}
-                <TouchableOpacity
-                  style={styles.menuRow}
-                  onPress={() => {
-                    setSettingsModal(false);
-                    setServerModal(true);
-                  }}
-                >
-                  <View style={[styles.menuIconBox, { backgroundColor: theme.surfaceMuted }]}>
-                    <Ionicons name="server-outline" size={18} color={theme.inkSoft} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.menuTitle, { color: theme.ink }]}>Server Connection</Text>
-                    <Text style={{ color: theme.textMuted, fontSize: 11 }} numberOfLines={1}>
-                      {getServerUrl()}
-                    </Text>
-                  </View>
-                  <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
-                </TouchableOpacity>
+                    {/* Server Connection (dev builds only — hidden from end users in production APK) */}
+                    <TouchableOpacity
+                      style={styles.menuRow}
+                      onPress={() => {
+                        setSettingsModal(false);
+                        setServerModal(true);
+                      }}
+                    >
+                      <View style={[styles.menuIconBox, { backgroundColor: theme.surfaceMuted }]}>
+                        <Ionicons name="server-outline" size={18} color={theme.inkSoft} />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.menuTitle, { color: theme.ink }]}>Server Connection</Text>
+                        <Text style={{ color: theme.textMuted, fontSize: 11 }} numberOfLines={1}>
+                          {getServerUrl()}
+                        </Text>
+                      </View>
+                      <Ionicons name="chevron-forward" size={16} color={theme.placeholder} />
+                    </TouchableOpacity>
+                  </>
+                )}
 
                 <TouchableOpacity
                   style={[styles.logoutBtn, { backgroundColor: theme.dangerSoft, marginTop: 14 }]}
@@ -1366,6 +1379,20 @@ export default function ProfileScreen({ navigation }) {
           user={user}
           visible={qrModalOpen}
           onClose={() => setQrModalOpen(false)}
+          onShareInApp={() => setShareMyProfileOpen(true)}
+        />
+
+        <ShareTargetModal
+          visible={shareMyProfileOpen}
+          onClose={() => setShareMyProfileOpen(false)}
+          title="Share My Profile"
+          onSendToTarget={async (targetType, targetId, note) => {
+            await apiFetch(`/api/friends/user/${user.id}/share`, {
+              method: 'POST',
+              token,
+              body: { targetType, targetId, note },
+            });
+          }}
         />
 
         <SongPickerModal

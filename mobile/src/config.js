@@ -30,7 +30,8 @@ export async function initServerUrl() {
     AsyncStorage.getItem(SERVER_URL_KEY),
     AsyncStorage.getItem(GOOGLE_CLIENT_KEY),
   ]);
-  cachedUrl = savedUrl ? savedUrl.replace(/\/$/, '') : getDefaultServerUrl();
+  const isDev = typeof __DEV__ !== 'undefined' && __DEV__;
+  cachedUrl = isDev && savedUrl ? savedUrl.replace(/\/$/, '') : getDefaultServerUrl();
   cachedGoogleClientId = savedGoogleId || process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID || '';
   return cachedUrl;
 }

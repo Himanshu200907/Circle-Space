@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -9,6 +9,7 @@ import {
   TextInput,
   Alert,
   RefreshControl,
+  ActivityIndicator,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
@@ -34,11 +35,15 @@ export default function ChatsScreen({ navigation, route }) {
   const [incoming, setIncoming] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState([]);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState('');
   const [inspectUserId, setInspectUserId] = useState(null);
   const [pfpPreviewUser, setPfpPreviewUser] = useState(null);
   const [storyViewerUser, setStoryViewerUser] = useState(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const lastLoadRef = useRef(0);
+  const searchTimerRef = useRef(null);
 
   useEffect(() => {
     if (route.params?.initialTab) {
@@ -46,7 +51,12 @@ export default function ChatsScreen({ navigation, route }) {
     }
   }, [route.params?.initialTab]);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (!force && lastLoadRef.current > 0 && now - lastLoadRef.current < 8000) {
+      return;
+    }
+    lastLoadRef.current = now;
     try {
       const [dmData, grpData, frData, sugData] = await Promise.all([
         apiFetch('/api/dm/conversations', { token }),
@@ -58,21 +68,21 @@ export default function ChatsScreen({ navigation, route }) {
       setGroups(grpData.groups || []);
       setIncoming(frData.incomingRequests || []);
       setSuggestions(sugData.suggestions || []);
-      fetchNotifications(token);
     } catch (err) {
       console.log('Load messages error:', err.message);
     }
-  }, [token, fetchNotifications]);
+  }, [token]);
 
   useFocusEffect(
     useCallback(() => {
-      loadAll();
+      loadAll(false);
     }, [loadAll])
   );
 
   async function onRefresh() {
     setRefreshing(true);
-    await loadAll();
+    await loadAll(true);
+    fetchNotifications(token);
     setRefreshing(false);
   }
 
@@ -113,39 +123,93 @@ export default function ChatsScreen({ navigation, route }) {
     setInspectUserId(person.id);
   }
 
-  async function handleSearch(text) {
-    setSearchQuery(text);
-    if (!text.trim()) {
+  async function runSearch(text) {
+    const trimmed = text.trim();
+    if (!trimmed) {
       setSearchResults([]);
+      setSearching(false);
+      setSearchError('');
       return;
     }
+    setSearching(true);
+    setSearchError('');
     try {
-      const data = await apiFetch(`/api/friends/search?q=${encodeURIComponent(text)}`, { token });
+      const data = await apiFetch(`/api/friends/search?q=${encodeURIComponent(trimmed)}`, { token });
       setSearchResults(data.users || []);
-    } catch {
-      // ignore
+    } catch (err) {
+      setSearchError(err.message || 'Search failed');
+    } finally {
+      setSearching(false);
     }
+  }
+
+  function handleSearch(text) {
+    setSearchQuery(text);
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    if (!text.trim()) {
+      setSearchResults([]);
+      setSearching(false);
+      setSearchError('');
+      return;
+    }
+    setSearching(true);
+    searchTimerRef.current = setTimeout(() => {
+      runSearch(text);
+    }, 220);
   }
 
   async function handleQrScanned(rawData) {
     setScannerOpen(false);
     try {
-      const clean = rawData.trim();
-      if (clean.includes('circlespace://add/')) {
-        const uname = clean.split('circlespace://add/').pop().trim();
+      const clean = String(rawData || '').trim();
+      if (!clean) return;
+
+      // 1) Profile deep link: circlespace://add/<username> or friendspace://add/<username> or URL /add/<username>
+      const addMatch = clean.match(/(?:circlespace|friendspace):\/\/add\/([^/?#\s]+)|\/add\/([^/?#\s]+)/i);
+      if (addMatch) {
+        const uname = decodeURIComponent((addMatch[1] || addMatch[2] || '').replace(/^@/, '')).trim();
         const data = await apiFetch(`/api/friends/by-username/${encodeURIComponent(uname)}`, { token });
         if (data.user?.id) {
           setInspectUserId(data.user.id);
+          return;
         }
-      } else {
-        // Fallback if an invite code QR was scanned
-        const code = clean.includes('/') ? clean.split('/').pop() : clean;
-        const res = await apiFetch(`/api/friends/invite/${code}`, { method: 'POST', token });
+      }
+
+      // 2) Numeric User ID (#12 or 12)
+      if (/^#?\d+$/.test(clean)) {
+        const uid = clean.replace('#', '');
+        setInspectUserId(Number(uid));
+        return;
+      }
+
+      // 3) Explicit @username
+      if (clean.startsWith('@')) {
+        const uname = clean.slice(1).trim();
+        const data = await apiFetch(`/api/friends/by-username/${encodeURIComponent(uname)}`, { token });
+        if (data.user?.id) {
+          setInspectUserId(data.user.id);
+          return;
+        }
+      }
+
+      // 4) Try invite code first, then fallback to username lookup
+      const code = clean.includes('/') ? clean.split('/').pop().trim() : clean;
+      try {
+        const res = await apiFetch(`/api/friends/invite/${encodeURIComponent(code)}`, {
+          method: 'POST',
+          token,
+        });
         Alert.alert('Connected!', res.message);
-        loadAll();
+        loadAll(true);
+        if (res.friend?.id) setInspectUserId(res.friend.id);
+      } catch {
+        const data = await apiFetch(`/api/friends/by-username/${encodeURIComponent(code)}`, { token });
+        if (data.user?.id) {
+          setInspectUserId(data.user.id);
+        }
       }
     } catch (err) {
-      Alert.alert('QR Error', err.message || 'Could not recognize this QR code.');
+      Alert.alert('QR / Code Error', err.message || 'Could not recognize this QR code or ID.');
     }
   }
 
@@ -156,9 +220,10 @@ export default function ChatsScreen({ navigation, route }) {
         token,
         body: { targetUserId },
       });
-      Alert.alert('Request Sent', data.message);
-      handleSearch(searchQuery);
-      loadAll();
+      Alert.alert('Updated', data.message);
+      if (searchQuery.trim()) runSearch(searchQuery);
+      loadAll(true);
+      fetchNotifications(token);
     } catch (err) {
       Alert.alert('Error', err.message);
     }
@@ -171,7 +236,8 @@ export default function ChatsScreen({ navigation, route }) {
         token,
         body: { friendshipId, action },
       });
-      loadAll();
+      loadAll(true);
+      fetchNotifications(token);
     } catch (err) {
       Alert.alert('Error', err.message);
     }
@@ -362,7 +428,7 @@ export default function ChatsScreen({ navigation, route }) {
               <Ionicons name="search" size={18} color={theme.textMuted} />
               <TextInput
                 style={[styles.searchInput, { color: theme.ink }]}
-                placeholder="Search by @username or name..."
+                placeholder="Search @username, name, #ID, or code..."
                 placeholderTextColor={theme.placeholder}
                 autoCapitalize="none"
                 value={searchQuery}
@@ -382,6 +448,28 @@ export default function ChatsScreen({ navigation, route }) {
               <Ionicons name="qr-code-outline" size={20} color={theme.primaryText || '#fff'} />
             </TouchableOpacity>
           </View>
+
+          {searching && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+              <ActivityIndicator size="small" color={theme.accent} />
+              <Text style={{ color: theme.textMuted, fontSize: 12 }}>Searching...</Text>
+            </View>
+          )}
+
+          {!!searchError && (
+            <Text style={{ color: theme.danger || '#EF4444', fontSize: 12, marginBottom: 10 }}>
+              {searchError}
+            </Text>
+          )}
+
+          {!searching && !searchError && searchQuery.trim().length > 0 && searchResults.length === 0 && (
+            <View style={[styles.emptyCard, { backgroundColor: theme.surface, borderColor: theme.border, marginBottom: 10 }]}>
+              <Text style={{ color: theme.ink, fontWeight: '700', fontSize: 13 }}>No user found</Text>
+              <Text style={{ color: theme.textMuted, fontSize: 12, textAlign: 'center' }}>
+                No account matched "{searchQuery.trim()}" on the connected server. Check spelling or make sure both devices use the same server.
+              </Text>
+            </View>
+          )}
 
           {searchResults.map((item) => (
             <TouchableOpacity
@@ -403,19 +491,32 @@ export default function ChatsScreen({ navigation, route }) {
               <View style={{ flex: 1 }}>
                 <Text style={[styles.rowTitle, { color: theme.ink }]}>{item.name}</Text>
                 <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                  @{item.username} · {Number(item.is_public) === 0 ? 'Private' : 'Public'}
+                  @{item.username} · #{item.id} · {Number(item.is_public) === 0 ? 'Private' : 'Public'}
                 </Text>
               </View>
-              {item.relationStatus === 'none' && (
+              {(item.relationStatus === 'none' || item.relationStatus === 'follows_you') && (
                 <TouchableOpacity
                   style={[styles.addBtn, { backgroundColor: theme.accent }]}
                   onPress={() => sendRequest(item.id)}
                 >
-                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Add</Text>
+                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>
+                    {item.relationStatus === 'follows_you' ? 'Follow Back' : Number(item.is_public) === 0 ? 'Request' : 'Follow'}
+                  </Text>
                 </TouchableOpacity>
               )}
               {item.relationStatus === 'sent' && (
                 <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '600' }}>Requested</Text>
+              )}
+              {item.relationStatus === 'received' && item.friendshipId && (
+                <TouchableOpacity
+                  style={[styles.addBtn, { backgroundColor: theme.accent }]}
+                  onPress={() => respondRequest(item.friendshipId, 'accept')}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>Accept</Text>
+                </TouchableOpacity>
+              )}
+              {item.relationStatus === 'following' && (
+                <Text style={{ color: theme.accentText || theme.accent, fontSize: 12, fontWeight: '700' }}>Following</Text>
               )}
               {item.relationStatus === 'friends' && (
                 <Text style={{ color: theme.success, fontSize: 12, fontWeight: '700' }}>Friends</Text>
@@ -516,8 +617,8 @@ export default function ChatsScreen({ navigation, route }) {
         visible={Boolean(inspectUserId)}
         onClose={() => setInspectUserId(null)}
         onChanged={() => {
-          loadAll();
-          if (searchQuery) handleSearch(searchQuery);
+          loadAll(true);
+          if (searchQuery.trim()) runSearch(searchQuery);
         }}
         onMessagePress={(friend) => navigation.navigate('DirectChat', { friend })}
       />

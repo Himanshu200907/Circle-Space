@@ -285,14 +285,47 @@ router.get('/google/callback', async (req, res) => {
   }
 });
 
-// Continue with Google (direct email fallback for offline/local testing)
+// Continue with Google (verifies Google accessToken when provided; blocks passwordless hijack of existing accounts)
 router.post('/google', async (req, res) => {
   try {
-    const { email, name, avatarUrl = '' } = req.body;
-    if (!email || !email.trim()) {
-      return res.status(400).json({ error: 'Google email is required' });
+    const { email, name, avatarUrl = '', accessToken = '' } = req.body;
+    let verifiedEmail = '';
+    let verifiedName = name || '';
+    let verifiedAvatar = avatarUrl || '';
+
+    if (accessToken) {
+      const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!userInfoRes.ok) {
+        return res.status(401).json({ error: 'Google token verification failed' });
+      }
+      const profile = await userInfoRes.json();
+      if (!profile?.email) {
+        return res.status(400).json({ error: 'Google account did not return an email address' });
+      }
+      verifiedEmail = profile.email.trim().toLowerCase();
+      verifiedName = profile.name || verifiedName;
+      verifiedAvatar = profile.picture || verifiedAvatar;
+    } else {
+      if (!email || !email.trim()) {
+        return res.status(400).json({ error: 'Google email is required' });
+      }
+      const cleanEmail = email.trim().toLowerCase();
+      const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
+      if (existing) {
+        return res.status(401).json({
+          error: 'Account already exists. Please sign in with your password or verified Google Sign-In.',
+        });
+      }
+      verifiedEmail = cleanEmail;
     }
-    const { token, user, isNewUser } = await findOrCreateGoogleUser({ email, name, avatarUrl });
+
+    const { token, user, isNewUser } = await findOrCreateGoogleUser({
+      email: verifiedEmail,
+      name: verifiedName,
+      avatarUrl: verifiedAvatar,
+    });
     res.json({ token, user, isNewUser });
   } catch (err) {
     res.status(500).json({ error: err.message });

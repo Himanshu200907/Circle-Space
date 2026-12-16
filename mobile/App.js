@@ -112,8 +112,18 @@ function MainTabs() {
 const navigationRef = createNavigationContainerRef();
 
 function RootNavigator() {
-  const { user, loading, pendingGameInvite, clearPendingGameInvite } = useAuth();
+  const { user, loading, logout, pendingGameInvite, clearPendingGameInvite } = useAuth();
   const { theme } = useTheme();
+  const [slowBoot, setSlowBoot] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!loading) {
+      setSlowBoot(false);
+      return undefined;
+    }
+    const timer = setTimeout(() => setSlowBoot(true), 3500);
+    return () => clearTimeout(timer);
+  }, [loading]);
 
   const navTheme = {
     ...(theme.isDark ? DarkTheme : DefaultTheme),
@@ -129,12 +139,34 @@ function RootNavigator() {
 
   if (loading) {
     return (
-      <View style={{ flex: 1, backgroundColor: theme.bg, justifyContent: 'center', alignItems: 'center', gap: 16 }}>
+      <View style={{ flex: 1, backgroundColor: theme.bg, justifyContent: 'center', alignItems: 'center', gap: 16, padding: 24 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
           <BrandLogo size={48} />
           <BrandWordmark />
         </View>
         <ActivityIndicator size="large" color={theme.accent} style={{ marginTop: 8 }} />
+        {slowBoot && (
+          <View style={{ alignItems: 'center', gap: 10, marginTop: 8 }}>
+            <Text style={{ color: theme.textMuted, fontSize: 12, textAlign: 'center' }}>
+              Waking up server &amp; verifying session…
+            </Text>
+            <TouchableOpacity
+              onPress={logout}
+              style={{
+                paddingHorizontal: 16,
+                paddingVertical: 9,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: theme.border,
+                backgroundColor: theme.surface,
+              }}
+            >
+              <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '700' }}>
+                Switch Account / Back to Login
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
       </View>
     );
   }

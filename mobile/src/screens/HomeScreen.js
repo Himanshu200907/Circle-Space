@@ -89,6 +89,7 @@ export default function HomeScreen({ navigation }) {
   const playerRef = useRef(null);
   const songLoopRef = useRef(null);
   const musicNonceRef = useRef(0);
+  const lastFeedLoadRef = useRef(0);
   const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 60 }).current;
   const onViewableItemsChanged = useRef(({ viewableItems }) => {
     if (viewableItems?.length > 0) {
@@ -96,7 +97,12 @@ export default function HomeScreen({ navigation }) {
     }
   }).current;
 
-  const loadFeed = useCallback(async () => {
+  const loadFeed = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (!force && lastFeedLoadRef.current > 0 && now - lastFeedLoadRef.current < 10000) {
+      return;
+    }
+    lastFeedLoadRef.current = now;
     try {
       const [stData, feedData] = await Promise.all([
         apiFetch('/api/posts/stories/feed', { token }),
@@ -113,7 +119,7 @@ export default function HomeScreen({ navigation }) {
 
   useFocusEffect(
     useCallback(() => {
-      loadFeed();
+      loadFeed(false);
       return () => {
         if (playerRef.current) {
           try {
@@ -169,7 +175,7 @@ export default function HomeScreen({ navigation }) {
     setPlayingPostId(null);
   }, []);
 
-  // Automatically start the visible post's song and stop when scrolling away (like Instagram Reels/Feed!)
+  // Automatically start the visible post's song (debounced so fast scrolling stays smooth)
   useEffect(() => {
     stopFeedMusic();
     if (!isFocused || feedMuted || activeStoryUser || inspectUserId || !posts.length) {
@@ -186,7 +192,7 @@ export default function HomeScreen({ navigation }) {
     const startSec = Math.max(0, Number(currentPost.song_start_sec || 0));
     const clipLen = Math.max(5, Number(currentPost.song_duration_sec || 30));
 
-    (async () => {
+    const startTimer = setTimeout(async () => {
       try {
         await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
         if (musicNonceRef.current !== myNonce) return;
@@ -214,20 +220,21 @@ export default function HomeScreen({ navigation }) {
             if (typeof player.seekTo === 'function') player.seekTo(startSec);
             player.play();
           }
-        }, 260);
+        }, 350);
       } catch {
         if (musicNonceRef.current === myNonce) setPlayingPostId(null);
       }
-    })();
+    }, 420);
 
     return () => {
+      clearTimeout(startTimer);
       stopFeedMusic();
     };
   }, [activeVisiblePostId, posts, isFocused, feedMuted, activeStoryUser, inspectUserId, stopFeedMusic]);
 
   async function onRefresh() {
     setRefreshing(true);
-    await loadFeed();
+    await loadFeed(true);
     setRefreshing(false);
   }
 

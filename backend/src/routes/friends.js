@@ -63,44 +63,54 @@ function countVisibleStories(targetId, isPublic, relationStatus, viewerId) {
   return row?.c || 0;
 }
 
-// Search users by username or name to send friend request
+// Search users by @username, name, numeric user ID, or invite code
 router.get('/search', authenticateToken, (req, res) => {
-  const query = (req.query.q || '').trim().toLowerCase();
-  if (!query) {
+  const rawQuery = (req.query.q || '').trim().toLowerCase();
+  const cleanQuery = rawQuery.replace(/^[@#]+/, '');
+  if (!cleanQuery) {
     return res.json({ users: [] });
   }
 
   const users = db
     .prepare(
-      `SELECT id, name, username, avatar_color, avatar_url, bio, is_public, subscription_tier
+      `SELECT id, name, username, avatar_color, avatar_url, bio, is_public, subscription_tier, invite_code
        FROM users
-       WHERE id != ? AND (LOWER(username) LIKE ? OR LOWER(name) LIKE ?)
-       LIMIT 20`
+       WHERE id != ?
+         AND (
+           LOWER(username) LIKE ?
+           OR LOWER(name) LIKE ?
+           OR CAST(id AS TEXT) = ?
+           OR LOWER(invite_code) = ?
+         )
+       ORDER BY
+         CASE
+           WHEN LOWER(username) = ? OR CAST(id AS TEXT) = ? OR LOWER(invite_code) = ? THEN 0
+           WHEN LOWER(username) LIKE ? THEN 1
+           ELSE 2
+         END,
+         name ASC
+       LIMIT 25`
     )
-    .all(req.user.id, `%${query}%`, `%${query}%`);
+    .all(
+      req.user.id,
+      `%${cleanQuery}%`,
+      `%${cleanQuery}%`,
+      cleanQuery,
+      cleanQuery,
+      cleanQuery,
+      cleanQuery,
+      cleanQuery,
+      `${cleanQuery}%`
+    );
 
-  // Attach friendship status + whether viewer can open their active stories
+  // Attach full relation status (including user_follows) + active story visibility
   const enriched = users.map((u) => {
-    const rel = db
-      .prepare(
-        `SELECT id, requester_id, addressee_id, status
-         FROM friendships
-         WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`
-      )
-      .get(req.user.id, u.id, u.id, req.user.id);
-
-    let relationStatus = 'none';
-    if (rel) {
-      if (rel.status === 'accepted') relationStatus = 'friends';
-      else if (rel.status === 'pending') {
-        relationStatus = rel.requester_id === req.user.id ? 'sent' : 'received';
-      }
-    }
+    const { relationStatus, friendshipId } = getPairRelation(req.user.id, u.id);
     const visibleStoryCount = countVisibleStories(u.id, Boolean(u.is_public), relationStatus, req.user.id);
     return {
       ...u,
       relationStatus,
-      friendshipId: rel?.id || null,
+      friendshipId,
       hasVisibleStory: visibleStoryCount > 0,
     };
   });
@@ -108,7 +118,7 @@ router.get('/search', authenticateToken, (req, res) => {
   res.json({ users: enriched });
 });
 
-// Suggest non-friends sorted by mutual friends count
+// Suggest non-friends sorted by mutual friends count (batched queries instead of N+1)
 router.get('/suggestions', authenticateToken, (req, res) => {
   const userId = req.user.id;
 
@@ -131,28 +141,73 @@ router.get('/suggestions', authenticateToken, (req, res) => {
            FROM friendships
            WHERE (requester_id = ? OR addressee_id = ?) AND status IN ('accepted', 'pending')
          )
+         AND u.id NOT IN (
+           SELECT following_id FROM user_follows WHERE follower_id = ?
+         )
        ORDER BY u.id DESC
-       LIMIT 40`
+       LIMIT 30`
     )
-    .all(userId, userId, userId, userId);
+    .all(userId, userId, userId, userId, userId);
+
+  if (!candidates.length) {
+    return res.json({ suggestions: [] });
+  }
+
+  const candidateIds = candidates.map((c) => c.id);
+  const placeholders = candidateIds.map(() => '?').join(',');
+
+  // Batch fetch mutual friends across all candidates
+  const mutualByCandidate = new Map();
+  if (myFriendSet.size > 0) {
+    const friendIds = Array.from(myFriendSet);
+    const friendPlaceholders = friendIds.map(() => '?').join(',');
+    const mutualRows = db
+      .prepare(
+        `SELECT f.requester_id, f.addressee_id, u1.name AS req_name, u2.name AS addr_name
+         FROM friendships f
+         JOIN users u1 ON u1.id = f.requester_id
+         JOIN users u2 ON u2.id = f.addressee_id
+         WHERE f.status = 'accepted'
+           AND (
+             (f.requester_id IN (${placeholders}) AND f.addressee_id IN (${friendPlaceholders}))
+             OR (f.addressee_id IN (${placeholders}) AND f.requester_id IN (${friendPlaceholders}))
+           )`
+      )
+      .all(...candidateIds, ...friendIds, ...candidateIds, ...friendIds);
+
+    const candidateSet = new Set(candidateIds);
+    for (const r of mutualRows) {
+      if (candidateSet.has(r.requester_id) && myFriendSet.has(r.addressee_id)) {
+        if (!mutualByCandidate.has(r.requester_id)) mutualByCandidate.set(r.requester_id, []);
+        mutualByCandidate.get(r.requester_id).push(r.addr_name);
+      }
+      if (candidateSet.has(r.addressee_id) && myFriendSet.has(r.requester_id)) {
+        if (!mutualByCandidate.has(r.addressee_id)) mutualByCandidate.set(r.addressee_id, []);
+        mutualByCandidate.get(r.addressee_id).push(r.req_name);
+      }
+    }
+  }
+
+  // Batch fetch which public candidates currently have active stories
+  const storyOwners = new Set(
+    db
+      .prepare(
+        `SELECT DISTINCT user_id
+         FROM stories
+         WHERE user_id IN (${placeholders})
+           AND is_private = 0
+           AND datetime(expires_at) > datetime('now')`
+      )
+      .all(...candidateIds)
+      .map((r) => Number(r.user_id))
+  );
 
   const suggestions = candidates.map((c) => {
-    const theirFriendRows = db
-      .prepare(
-        `SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END AS fid, u.name
-         FROM friendships f
-         JOIN users u ON u.id = (CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END)
-         WHERE (f.requester_id = ? OR f.addressee_id = ?) AND f.status = 'accepted'`
-      )
-      .all(c.id, c.id, c.id, c.id);
-    const mutualNames = theirFriendRows
-      .filter((r) => myFriendSet.has(Number(r.fid)))
-      .map((r) => r.name);
-    const visibleStoryCount = countVisibleStories(c.id, Boolean(c.is_public), 'none', userId);
+    const mutualNames = mutualByCandidate.get(c.id) || [];
     return {
       ...c,
       relationStatus: 'none',
-      hasVisibleStory: visibleStoryCount > 0,
+      hasVisibleStory: Boolean(c.is_public) && storyOwners.has(c.id),
       mutual_count: mutualNames.length,
       mutual_names: mutualNames.slice(0, 3),
     };

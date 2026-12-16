@@ -193,9 +193,19 @@ router.post('/:friendId/read', authenticateToken, (req, res) => {
   res.json({ last_read_msg_id: maxId });
 });
 
-// List all friends + any pending 1-time intro DM conversations
+// List all friends + any pending 1-time intro DM conversations (batched queries)
 router.get('/conversations', authenticateToken, (req, res) => {
   const userId = req.user.id;
+
+  const friendRows = db
+    .prepare(
+      `SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END AS fid
+       FROM friendships
+       WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'`
+    )
+    .all(userId, userId, userId);
+  const friendSet = new Set(friendRows.map((r) => Number(r.fid)));
+
   const users = db
     .prepare(
       `SELECT DISTINCT u.id, u.name, u.username, u.avatar_color, u.avatar_url, u.status_text, u.subscription_tier
@@ -216,16 +226,37 @@ router.get('/conversations', authenticateToken, (req, res) => {
     )
     .all(userId, userId, userId, userId, userId, userId, userId);
 
-  const conversations = users.map((peer) => {
-    const lastMsg = db
-      .prepare(
-        `SELECT content, created_at, sender_id, type, file_name, location_label
+  // Batch fetch latest message per peer
+  const lastMsgs = db
+    .prepare(
+      `SELECT dm.content, dm.created_at, dm.sender_id, dm.receiver_id, dm.type, dm.file_name, dm.location_label,
+              CASE WHEN dm.sender_id = ? THEN dm.receiver_id ELSE dm.sender_id END AS peer_id
+       FROM direct_messages dm
+       INNER JOIN (
+         SELECT CASE WHEN sender_id = ? THEN receiver_id ELSE sender_id END AS peer_id,
+                MAX(id) AS max_id
          FROM direct_messages
-         WHERE (sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)
-         ORDER BY id DESC LIMIT 1`
-      )
-      .get(userId, peer.id, peer.id, userId);
+         WHERE sender_id = ? OR receiver_id = ?
+         GROUP BY peer_id
+       ) latest ON latest.max_id = dm.id`
+    )
+    .all(userId, userId, userId, userId);
+  const lastMsgByPeer = new Map(lastMsgs.map((m) => [Number(m.peer_id), m]));
 
+  // Batch fetch unread counts per peer
+  const unreadRows = db
+    .prepare(
+      `SELECT dm.sender_id AS peer_id, COUNT(*) AS cnt
+       FROM direct_messages dm
+       LEFT JOIN dm_read_state drs ON drs.user_id = ? AND drs.peer_id = dm.sender_id
+       WHERE dm.receiver_id = ? AND dm.id > COALESCE(drs.last_read_msg_id, 0)
+       GROUP BY dm.sender_id`
+    )
+    .all(userId, userId);
+  const unreadByPeer = new Map(unreadRows.map((r) => [Number(r.peer_id), Number(r.cnt)]));
+
+  const conversations = users.map((peer) => {
+    const lastMsg = lastMsgByPeer.get(Number(peer.id));
     let lastMessage = lastMsg?.content || null;
     if (lastMsg?.type === 'gif') lastMessage = 'GIF';
     else if (lastMsg?.type === 'sticker') lastMessage = 'Sticker';
@@ -238,22 +269,13 @@ router.get('/conversations', authenticateToken, (req, res) => {
     else if (lastMsg?.type === 'file') lastMessage = lastMsg.file_name || 'File';
     else if (lastMsg?.type === 'location') lastMessage = lastMsg.location_label || 'Location';
 
-    const unreadRow = db
-      .prepare(
-        `SELECT COUNT(*) AS cnt
-         FROM direct_messages dm
-         LEFT JOIN dm_read_state drs ON drs.user_id = ? AND drs.peer_id = ?
-         WHERE dm.sender_id = ? AND dm.receiver_id = ? AND dm.id > COALESCE(drs.last_read_msg_id, 0)`
-      )
-      .get(userId, peer.id, peer.id, userId);
-
     return {
       ...peer,
-      isFriend: areAcceptedFriends(userId, peer.id),
+      isFriend: friendSet.has(Number(peer.id)),
       last_message: lastMessage,
       last_message_at: lastMsg?.created_at || null,
       last_sender_id: lastMsg?.sender_id || null,
-      unread_count: unreadRow?.cnt || 0,
+      unread_count: unreadByPeer.get(Number(peer.id)) || 0,
     };
   });
 

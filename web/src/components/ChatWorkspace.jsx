@@ -195,7 +195,7 @@ export default function ChatWorkspace({ user, onOpenSharedStory, onUnreadChange 
             <>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Search size={15} color="#94a3b8" />
-                <input className="input" placeholder="Search @username..." value={searchQuery} onChange={(e) => searchUsers(e.target.value)} />
+                <input className="input" placeholder="Search @username, name, ID, or code..." value={searchQuery} onChange={(e) => searchUsers(e.target.value)} />
               </div>
               {searchResults.map((u) => (
                 <div key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 8, background: 'var(--surface-2)', borderRadius: 10 }}>

@@ -399,6 +399,25 @@ for (const sql of migrations) {
   }
 }
 
+// Performance indexes for hot queries (feed, stories, search, DMs, group chat, unread badges)
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_friendships_req_status ON friendships(requester_id, status);
+  CREATE INDEX IF NOT EXISTS idx_friendships_addr_status ON friendships(addressee_id, status);
+  CREATE INDEX IF NOT EXISTS idx_user_follows_follower ON user_follows(follower_id);
+  CREATE INDEX IF NOT EXISTS idx_user_follows_following ON user_follows(following_id);
+  CREATE INDEX IF NOT EXISTS idx_group_members_user ON group_members(user_id);
+  CREATE INDEX IF NOT EXISTS idx_messages_group_id ON messages(group_id, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_dm_pair ON direct_messages(sender_id, receiver_id, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_dm_receiver_id ON direct_messages(receiver_id, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_posts_user_id ON personal_posts(user_id, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_posts_collab ON personal_posts(collaborator_id, collab_status);
+  CREATE INDEX IF NOT EXISTS idx_stories_user_expires ON stories(user_id, expires_at);
+  CREATE INDEX IF NOT EXISTS idx_story_recipients_user ON story_recipients(user_id, story_id);
+  CREATE INDEX IF NOT EXISTS idx_post_likes_post ON post_likes(post_id);
+  CREATE INDEX IF NOT EXISTS idx_post_comments_post ON post_comments(post_id);
+  CREATE INDEX IF NOT EXISTS idx_tag_notif_target ON tag_notifications(target_user_id, is_read);
+`);
+
 export function seedDemoNpcs(targetDb = db) {
   const existingUsers = targetDb.prepare('SELECT COUNT(*) AS c FROM users').get().c;
   if (existingUsers > 0) return false;
