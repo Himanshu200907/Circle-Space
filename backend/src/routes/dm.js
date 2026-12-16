@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (BE-B): Is file me 1-on-1 Private DM (Direct Message) chat ki saari APIs hain — chat history lana, text/voice/multi-gallery media bhejna aur DM wallpaper set karna.
+// Module Overview (BE-B): Is file me 1-on-1 Private DM (Direct Message) chat ki saari APIs hain — chat history lana, text/voice/multi-gallery media bhejna aur DM wallpaper set karna.
 // Messages tab par jo unread badge number dikhta hai (/unread-summary), wo bhi yahin last_read_msg_id cursor se calculate hota hai.
 
 /**

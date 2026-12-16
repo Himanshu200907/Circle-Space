@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-A): Har screen ke peeche jo soft glowing background orbs dikhte hain aur active theme ke hisab se color badalte hain, wo is component se bante hain.
+// Module Overview (FE-A): Har screen ke peeche jo soft glowing background orbs dikhte hain aur active theme ke hisab se color badalte hain, wo is component se bante hain.
 
 /**
  * @file ScreenBackground.js

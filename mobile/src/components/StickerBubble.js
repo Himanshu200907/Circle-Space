@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-B): Chat aur comments me bheje gaye Custom Photo Stickers (circle/polaroid/badge frames) aur animated GIFs ko sahi design me render karne ka component.
+// Module Overview (FE-B): Chat aur comments me bheje gaye Custom Photo Stickers (circle/polaroid/badge frames) aur animated GIFs ko sahi design me render karne ka component.
 
 /**
  * @file StickerBubble.js

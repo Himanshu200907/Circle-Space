@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-A): Kisi bhi public ya private user ki DP par hold (long-press) karne par sirf uski DP full-screen zoom hokar is modal me khulti hai.
+// Module Overview (FE-A): Kisi bhi public ya private user ki DP par hold (long-press) karne par sirf uski DP full-screen zoom hokar is modal me khulti hai.
 
 /**
  * @file AvatarPreviewModal.js

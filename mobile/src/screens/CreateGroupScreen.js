@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-B): Naya Friend Group banane ki screen — group ka naam, description, category (College/Trip/Friends) aur friends select karke ek click me group create karti hai.
+// Module Overview (FE-B): Naya Friend Group banane ki screen — group ka naam, description, category (College/Trip/Friends) aur friends select karke ek click me group create karti hai.
 
 /**
  * @file CreateGroupScreen.js

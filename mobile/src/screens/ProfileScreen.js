@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-A): User ki apni Profile screen — DP hold-to-zoom, Followers/Following count, apni posts grid, Edit Profile, Change Password, Public/Private toggle aur Theme picker.
+// Module Overview (FE-A): User ki apni Profile screen — DP hold-to-zoom, Followers/Following count, apni posts grid, Edit Profile, Change Password, Public/Private toggle aur Theme picker.
 // Isme SafeArea + KeyboardAvoidingView + ScrollView laga hai taaki Android ke bottom buttons aur keyboard inputs ko cover na karein.
 
 /**

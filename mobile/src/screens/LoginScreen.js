@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-A): App ki Login & Signup screen — Email/@username login, naya account banana, aur Continue with Google (jisme naye user se Name, Username, Birthdate aur Password set karwate hain).
+// Module Overview (FE-A): App ki Login & Signup screen — Email/@username login, naya account banana, aur Continue with Google (jisme naye user se Name, Username, Birthdate aur Password set karwate hain).
 // Screen khulte hi ye silent /api/health ping bhej kar Render server ko pehle hi jaga deti hai taaki login fast ho.
 
 /**

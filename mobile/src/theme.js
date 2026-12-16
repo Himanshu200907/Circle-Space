@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-A): Ye chhoti styling file hai jo fallback colors (COLORS) aur cards ke soft shadows (SHADOW) ke constants deti hai.
+// Module Overview (FE-A): Ye chhoti styling file hai jo fallback colors (COLORS) aur cards ke soft shadows (SHADOW) ke constants deti hai.
 
 /**
  * @file theme.js

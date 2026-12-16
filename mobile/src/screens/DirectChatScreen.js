@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-B): Do dosto ke beech real-time private DM chat — Socket.IO room dm_min_max se instant messages aate hain, + Gallery se multiple photos/videos, voice notes, stickers/GIFs aur wallpaper set hota hai.
+// Module Overview (FE-B): Do dosto ke beech real-time private DM chat — Socket.IO room dm_min_max se instant messages aate hain, + Gallery se multiple photos/videos, voice notes, stickers/GIFs aur wallpaper set hota hai.
 
 /**
  * @file DirectChatScreen.js

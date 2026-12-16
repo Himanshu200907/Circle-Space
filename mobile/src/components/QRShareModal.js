@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-A): Profile par "Share Profile" dabane par user ke username aur invite code ka scannable SVG QR card banati hai.
+// Module Overview (FE-A): Profile par "Share Profile" dabane par user ke username aur invite code ka scannable SVG QR card banati hai.
 
 /**
  * @file QRShareModal.js

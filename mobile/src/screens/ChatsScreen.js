@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-B): Messages tab screen — upar Joined Groups (daily streak fire badge ke sath) aur neeche Private 1-on-1 DM chats ki list unread badge counts ke sath dikhati hai.
+// Module Overview (FE-B): Messages tab screen — upar Joined Groups (daily streak fire badge ke sath) aur neeche Private 1-on-1 DM chats ki list unread badge counts ke sath dikhati hai.
 
 /**
  * @file ChatsScreen.js

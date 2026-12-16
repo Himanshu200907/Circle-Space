@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (BE-B): Is file me Stickers aur GIFs ke liye backend APIs hain — yahan aapko GIF search (Tenor/Giphy + offline fallback library) aur Custom Photo Stickers save/list/delete karne ka saara code milega.
+// Module Overview (BE-B): Is file me Stickers aur GIFs ke liye backend APIs hain — yahan aapko GIF search (Tenor/Giphy + offline fallback library) aur Custom Photo Stickers save/list/delete karne ka saara code milega.
 
 /**
  * @fileoverview Animated GIF search and Custom Sticker Pack routes.

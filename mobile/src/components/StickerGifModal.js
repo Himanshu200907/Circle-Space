@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-B): DMs, Groups aur Post Comments ke liye Stickers & GIFs picker — isme live GIF search aur built-in Custom Photo Sticker Creator (photo + frame + text + emoji) milta hai.
+// Module Overview (FE-B): DMs, Groups aur Post Comments ke liye Stickers & GIFs picker — isme live GIF search aur built-in Custom Photo Sticker Creator (photo + frame + text + emoji) milta hai.
 
 /**
  * @file StickerGifModal.js

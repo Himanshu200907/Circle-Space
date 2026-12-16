@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-A): Story aur Post ke upar lagaye hue custom-font text bubbles, @mentions, HSL rainbow color slider aur 3 music sticker styles screen par yahin render hote hain.
+// Module Overview (FE-A): Story aur Post ke upar lagaye hue custom-font text bubbles, @mentions, HSL rainbow color slider aur 3 music sticker styles screen par yahin render hote hain.
 
 /**
  * @file StoryOverlayRenderer.js

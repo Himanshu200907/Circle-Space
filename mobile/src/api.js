@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-A): Poori mobile app backend se baat karne ke liye yahi file use karti hai — apiFetch har request me JWT token lagata hai aur Render cold-start ke liye 60s wait karta hai.
+// Module Overview (FE-A): Poori mobile app backend se baat karne ke liye yahi file use karti hai — apiFetch har request me JWT token lagata hai aur Render cold-start ke liye 60s wait karta hai.
 // Photo/video/audio bhejne ke liye uploadWithXhr (FormData) use hota hai, aur resolveMediaUrl relative paths ko full HTTPS URL me badalta hai.
 
 /**

@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (DB-A + DB-B): Ye poore app ka akela SQLite database engine hai (Node 24 built-in node:sqlite) — yahin 29 tables, WAL mode, Foreign Keys (ON DELETE CASCADE) aur 15 fast search indexes bante hain.
+// Module Overview (DB-A + DB-B): Ye poore app ka akela SQLite database engine hai (Node 24 built-in node:sqlite) — yahin 29 tables, WAL mode, Foreign Keys (ON DELETE CASCADE) aur 15 fast search indexes bante hain.
 // Agar cloud database khali ho (jaise Render redeploy par), to seedDemoNpcs() function automatically 8 demo public/private accounts, stories, posts aur mutual friendships bhar deta hai.
 
 /**

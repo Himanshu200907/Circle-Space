@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-B): Is file me 14 Snapchat-inspired camera filters (Sunlit Glow, Soft Beauty, Day Stamp, 35mm Kodak, DigiCam 05, Retro Cam, etc.) ka rendering code hai.
+// Module Overview (FE-B): Is file me 14 Snapchat-inspired camera filters (Sunlit Glow, Soft Beauty, Day Stamp, 35mm Kodak, DigiCam 05, Retro Cam, etc.) ka rendering code hai.
 // Shared component hone ki wajah se Camera me jo filter dikhta hai bilkul wahi Feed, Stories aur Group Photos me bhi dikhta hai.
 
 /**

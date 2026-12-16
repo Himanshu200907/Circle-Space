@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-B): All-in-one Group Circle workspace — isme 5 tabs hain: Live Chat, Day-Grouped Photos (July 4/July 5) + Play Game button, Plans (RSVPs), Polls (live voting) aur Members (Multi-Admin + Streak).
+// Module Overview (FE-B): All-in-one Group Circle workspace — isme 5 tabs hain: Live Chat, Day-Grouped Photos (July 4/July 5) + Play Game button, Plans (RSVPs), Polls (live voting) aur Members (Multi-Admin + Streak).
 
 /**
  * @file GroupDetailScreen.js

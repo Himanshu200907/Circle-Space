@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (BE-B): Ye file Group ke Photos tab aur Memory Game ke throwback photos handle karti hai — group photo upload (jisse streak badhti hai) aur photo par emoji reactions.
+// Module Overview (BE-B): Ye file Group ke Photos tab aur Memory Game ke throwback photos handle karti hai — group photo upload (jisse streak badhti hai) aur photo par emoji reactions.
 // Isme getAllGroupMemories() helper bhi hai jo Memory Game me dice roll hone par selected date range ki random photos server.js ko deta hai.
 
 /**

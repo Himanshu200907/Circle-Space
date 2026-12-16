@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-B): Chat ki photos/videos ko full-screen me kholta hai aur shared Story/Post/Profile cards dikhata hai (shared Story par tap karne par in-app friend privacy check karke kholti hai).
+// Module Overview (FE-B): Chat ki photos/videos ko full-screen me kholta hai aur shared Story/Post/Profile cards dikhata hai (shared Story par tap karne par in-app friend privacy check karke kholti hai).
 
 /**
  * @file ChatMediaViewerModal.js

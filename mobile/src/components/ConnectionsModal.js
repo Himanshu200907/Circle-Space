@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-A): Profile ke Followers ya Following par tap karne par ye list khulti hai — yahan se pending requests Accept/Reject, Unfollow ya Remove Follower kar sakte hain.
+// Module Overview (FE-A): Profile ke Followers ya Following par tap karne par ye list khulti hai — yahan se pending requests Accept/Reject, Unfollow ya Remove Follower kar sakte hain.
 
 /**
  * @file ConnectionsModal.js

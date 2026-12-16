@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-B): Agar user ne multi-photo post daal di aur baad me 1-2 specific photos hatani ho (poori post delete kiye bina), to is modal se checkbox tick karke remove kar sakta hai.
+// Module Overview (FE-B): Agar user ne multi-photo post daal di aur baad me 1-2 specific photos hatani ho (poori post delete kiye bina), to is modal se checkbox tick karke remove kar sakta hai.
 
 /**
  * @file PostPartialDeleteModal.js

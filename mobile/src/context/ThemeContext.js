@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-A): App ka multi-theme engine — isme saare dark/light themes (Midnight, Emerald, Sunset, Rose, etc.) stored hain aur user ki pasand phone me save rehti hai.
+// Module Overview (FE-A): App ka multi-theme engine — isme saare dark/light themes (Midnight, Emerald, Sunset, Rose, etc.) stored hain aur user ki pasand phone me save rehti hai.
 
 /**
  * @file ThemeContext.js

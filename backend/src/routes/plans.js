@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (BE-B): Ye file Group ke "Plans" tab ke liye hai — dosto ke sath trip ya hangout plan banana (title, date, location) aur har member ka Yes / No / Maybe RSVP save karna.
+// Module Overview (BE-B): Ye file Group ke "Plans" tab ke liye hai — dosto ke sath trip ya hangout plan banana (title, date, location) aur har member ka Yes / No / Maybe RSVP save karna.
 
 /**
  * @fileoverview Group hangout plans & RSVP routes.

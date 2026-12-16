@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-A): Ye poori mobile app ka entry point hai — app khulte hi 16 designer Google Fonts load karta hai aur Login vs MainTabs (Home, Camera, Messages badge, Profile) dikhata hai.
+// Module Overview (FE-A): Ye poori mobile app ka entry point hai — app khulte hi 16 designer Google Fonts load karta hai aur Login vs MainTabs (Home, Camera, Messages badge, Profile) dikhata hai.
 // Isme Stack screens (DirectChat, GroupDetail, CreateGroup) aur global "Dive Into Old Memories" game invite banner bhi mounted rehta hai.
 
 /**

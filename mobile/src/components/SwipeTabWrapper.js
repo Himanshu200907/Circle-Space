@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-A): Is wrapper ki wajah se user Home <-> Camera <-> Messages <-> Profile tabs ke beech left/right swipe karke easily switch kar sakta hai.
+// Module Overview (FE-A): Is wrapper ki wajah se user Home <-> Camera <-> Messages <-> Profile tabs ke beech left/right swipe karke easily switch kar sakta hai.
 
 /**
  * @file SwipeTabWrapper.js

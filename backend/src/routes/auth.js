@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (BE-A): Is file me Login, Signup, Google OAuth, Profile Edit, Avatar DP upload aur Password Change ka saara backend code hai.
+// Module Overview (BE-A): Is file me Login, Signup, Google OAuth, Profile Edit, Avatar DP upload aur Password Change ka saara backend code hai.
 // Password bcryptjs se hash (secret code) hota hai, Google token server-side verify hota hai, aur /me API user ke profile ke saath Followers/Following counts bhi bhejti hai.
 
 /**

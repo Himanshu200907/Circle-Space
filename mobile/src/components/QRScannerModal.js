@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-A): Phone ka camera khol kar dost ka QR code live scan karti hai aur turant uska profile open ya invite accept karwa deti hai.
+// Module Overview (FE-A): Phone ka camera khol kar dost ka QR code live scan karti hai aur turant uska profile open ya invite accept karwa deti hai.
 
 /**
  * @file QRScannerModal.js

@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (BE-A + BE-B): Ye poore backend server ka main gate hai — Express APIs, /uploads photos/videos, /downloads APK aur UptimeRobot /api/health yahin se start hote hain.
+// Module Overview (BE-A + BE-B): Ye poore backend server ka main gate hai — Express APIs, /uploads photos/videos, /downloads APK aur UptimeRobot /api/health yahin se start hote hain.
 // Iske neeche wale part me Socket.IO real-time server chalta hai jo live 1-on-1 DMs, Group Chats aur "Dive Into Old Memories" multiplayer game ko sabke phone par ek saath sync rakhta hai.
 
 /**

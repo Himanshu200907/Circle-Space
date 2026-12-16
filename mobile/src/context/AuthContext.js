@@ -1,4 +1,4 @@
-// HINGLISH SUMMARY (FE-A): User ka login session yahan store rehta hai — AsyncStorage se cached user turant khulta hai (logout sirf 401/403 par hota hai, cold-start timeout par nahi).
+// Module Overview (FE-A): User ka login session yahan store rehta hai — AsyncStorage se cached user turant khulta hai (logout sirf 401/403 par hota hai, cold-start timeout par nahi).
 // Saath hi Socket.IO user_<id> room, unread chat badge polling aur phone ke local notifications bhi yahi file chalati hai.
 
 /**
