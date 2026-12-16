@@ -1,3 +1,19 @@
+/**
+ * @file ChatsScreen.js
+ * @description Messages & Friends hub combining Direct Chats, Groups, and Add Friend (Search + QR + Requests + Suggestions).
+ * @layer Mobile Screen (mobile/src/screens)
+ *
+ * Key Symbols & API Calls:
+ * - `loadAll(force)`: Parallel-fetches `/api/dm/conversations`, `/api/groups`, `/api/friends`, `/api/friends/suggestions`
+ *   with an 8-second focus-throttle (`lastLoadRef`) to avoid redundant reloads on quick tab switches.
+ * - `handleSearch(text)` / `runSearch(text)`: Debounced (220ms) user search via `GET /api/friends/search`.
+ * - `handleQrScanned(rawData)`: Parses `friendspace://add/<username>`, `circlespace://add/<username>`, numeric `#ID`,
+ *   `@username`, or invite codes (`POST /api/friends/invite/:code`).
+ * - `handlePfpTap` / `handlePfpHold`: Opens visible stories (with private-account guard) or long-press avatar lightbox.
+ *
+ * User Flow:
+ * Segment switcher toggles Direct Chats | Groups (with Free 7-group cap & streak badges) | Add Friend (search, QR, requests, mutuals).
+ */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
@@ -24,11 +40,18 @@ import StoryViewerModal from '../components/StoryViewerModal';
 import QRScannerModal from '../components/QRScannerModal';
 import SwipeTabWrapper from '../components/SwipeTabWrapper';
 
+/**
+ * Main Messages tab screen with segmented navigation between Direct Chats, Groups, and Friend Discovery.
+ * @param {object} props
+ * @param {object} props.navigation - React Navigation tab/stack controller.
+ * @param {object} props.route - Route params optionally specifying `initialTab` (`'direct' | 'groups' | 'add'`).
+ */
 export default function ChatsScreen({ navigation, route }) {
   const { token, user, pendingRequests, fetchNotifications } = useAuth();
   const { theme } = useTheme();
   const [segment, setSegment] = useState(route.params?.initialTab || 'direct');
 
+  // Conversation, group, friend request, and search/modal states
   const [dms, setDms] = useState([]);
   const [groups, setGroups] = useState([]);
   const [suggestions, setSuggestions] = useState([]);
@@ -42,15 +65,21 @@ export default function ChatsScreen({ navigation, route }) {
   const [storyViewerUser, setStoryViewerUser] = useState(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  // Throttle timer for focus reloads and debounce timer for live user search
   const lastLoadRef = useRef(0);
   const searchTimerRef = useRef(null);
 
+  // Respect navigation deep-links that jump directly to a specific segment (e.g. Add Friend)
   useEffect(() => {
     if (route.params?.initialTab) {
       setSegment(route.params.initialTab);
     }
   }, [route.params?.initialTab]);
 
+  /**
+   * Loads DM conversations, groups, incoming requests, and mutual suggestions in parallel.
+   * Skips reload if called within 8 seconds unless `force === true`.
+   */
   const loadAll = useCallback(async (force = false) => {
     const now = Date.now();
     if (!force && lastLoadRef.current > 0 && now - lastLoadRef.current < 8000) {
@@ -73,12 +102,16 @@ export default function ChatsScreen({ navigation, route }) {
     }
   }, [token]);
 
+  // Refresh data whenever the Messages tab gains focus
   useFocusEffect(
     useCallback(() => {
       loadAll(false);
     }, [loadAll])
   );
 
+  /**
+   * Pull-to-refresh handler forcing a fresh server sync plus unread notification badge update.
+   */
   async function onRefresh() {
     setRefreshing(true);
     await loadAll(true);
@@ -86,11 +119,18 @@ export default function ChatsScreen({ navigation, route }) {
     setRefreshing(false);
   }
 
+  /**
+   * Long-press on an avatar opens the fullscreen PFP preview modal (allowed even for private accounts).
+   */
   function handlePfpHold(person) {
     if (!person) return;
     setPfpPreviewUser(person);
   }
 
+  /**
+   * Tap on an avatar opens their active story if visible, enforces private-account story protection,
+   * or falls back to opening `UserProfileModal`.
+   */
   async function handlePfpTap(person) {
     if (!person) return;
     if (person.hasVisibleStory) {
@@ -123,6 +163,9 @@ export default function ChatsScreen({ navigation, route }) {
     setInspectUserId(person.id);
   }
 
+  /**
+   * Queries `GET /api/friends/search` for matching accounts by name, @username, or #ID.
+   */
   async function runSearch(text) {
     const trimmed = text.trim();
     if (!trimmed) {
@@ -143,6 +186,9 @@ export default function ChatsScreen({ navigation, route }) {
     }
   }
 
+  /**
+   * Debounces search input (220ms) so typing smoothly queries the server without spamming requests.
+   */
   function handleSearch(text) {
     setSearchQuery(text);
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
@@ -158,6 +204,13 @@ export default function ChatsScreen({ navigation, route }) {
     }, 220);
   }
 
+  /**
+   * Parses scanned QR payloads across 4 supported formats:
+   * 1) `circlespace://add/` or `friendspace://add/` URLs
+   * 2) Numeric `#ID`
+   * 3) `@username` handle
+   * 4) Shareable invite code (with username fallback)
+   */
   async function handleQrScanned(rawData) {
     setScannerOpen(false);
     try {
@@ -213,6 +266,9 @@ export default function ChatsScreen({ navigation, route }) {
     }
   }
 
+  /**
+   * Sends a follow/friend request to `targetUserId` and refreshes search results & badges.
+   */
   async function sendRequest(targetUserId) {
     try {
       const data = await apiFetch('/api/friends/request', {
@@ -229,6 +285,9 @@ export default function ChatsScreen({ navigation, route }) {
     }
   }
 
+  /**
+   * Accepts or rejects an incoming friend request (`friendshipId`) and updates badges.
+   */
   async function respondRequest(friendshipId, action) {
     try {
       await apiFetch('/api/friends/respond', {
@@ -246,6 +305,7 @@ export default function ChatsScreen({ navigation, route }) {
   return (
     <ScreenBackground>
       <SwipeTabWrapper prevTab="Camera" nextTab="Profile" navigation={navigation}>
+        {/* Top Segmented Control: Direct | Groups | Add Friend */}
         <View style={[styles.switchBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
         <View style={[styles.segmentWrap, { backgroundColor: theme.surfaceMuted }]}>
           {[
@@ -606,6 +666,7 @@ export default function ChatsScreen({ navigation, route }) {
         </ScrollView>
       )}
 
+      {/* Modals: QR Code Scanner, User Profile Inspector, PFP Lightbox, Story Viewer */}
       <QRScannerModal
         visible={scannerOpen}
         onClose={() => setScannerOpen(false)}

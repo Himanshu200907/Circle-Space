@@ -1,9 +1,31 @@
+/**
+ * @file BrandLogo.js
+ * @description Brand identity components for FriendSpace: the two-line typographic wordmark and the rounded app-icon badge.
+ *
+ * Layer / Owner: Mobile UI Component (`src/components`)
+ * Key Symbols:
+ *   - `BrandWordmark` (named export) — Stacked "Friend — / Space" wordmark using Cinzel + Pacifico fonts with theme accent colors.
+ *   - `BrandLogo` (default export) — Rounded-square app icon badge wrapping `assets/icon.png` with proportional shadow/radius scaling.
+ *
+ * Data / Render Flow:
+ *   1. `BrandWordmark` pulls `theme` from `useTheme()` and computes compact (header) vs. full (auth/splash) typography metrics.
+ *   2. An invisible spacer duplicates the width of `"Friend"` + accent bar on the second row so `"Space"` aligns cleanly below the bar.
+ *   3. `BrandLogo` scales `iconSize` (88% of `size`) and `radius` (24% of `size`) to render a crisp squircle-like icon container.
+ */
 import React from 'react';
 import { View, Text, Image, StyleSheet } from 'react-native';
 import { useTheme } from '../context/ThemeContext';
 
+/**
+ * Renders the stylized two-line "FriendSpace" typographic wordmark.
+ * @param {object} props
+ * @param {boolean} [props.compact=false] - Uses smaller sizing suitable for navigation bars when true.
+ * @returns {JSX.Element}
+ */
 export function BrandWordmark({ compact = false }) {
+  // Pull active theme palette for ink and accent colors
   const { theme } = useTheme();
+  // Scale typography and accent rule thickness based on compact vs. hero mode
   const topSize = compact ? 15 : 24;
   const bottomSize = compact ? 15 : 24;
   const lineWidth = compact ? 18 : 34;
@@ -18,6 +40,7 @@ export function BrandWordmark({ compact = false }) {
 
   return (
     <View style={styles.wordmarkWrap}>
+      {/* Top row: "Friend" in display serif followed by horizontal accent dash */}
       <View style={styles.topWordRow}>
         <Text style={friendsStyle}>Friend</Text>
         <View
@@ -32,6 +55,7 @@ export function BrandWordmark({ compact = false }) {
           ]}
         />
       </View>
+      {/* Bottom row: hidden spacer mirrors row-1 width so "Space" sits indented under the accent bar */}
       <View style={[styles.bottomWordRow, { marginTop: compact ? -2 : -3 }]}>
         <View style={styles.indentSpacer} pointerEvents="none" accessible={false}>
           <Text style={[friendsStyle, styles.hiddenText]}>Friend</Text>
@@ -54,12 +78,20 @@ export function BrandWordmark({ compact = false }) {
   );
 }
 
+/**
+ * Renders the FriendSpace app icon inside a proportionally rounded elevated badge.
+ * @param {object} props
+ * @param {number} [props.size=64] - Outer square wrapper dimension in density-independent pixels.
+ * @returns {JSX.Element}
+ */
 export default function BrandLogo({ size = 64 }) {
+  // Derive corner radius and inner icon dimensions proportionally from requested badge size
   const radius = Math.round(size * 0.24);
   const iconSize = Math.round(size * 0.88);
 
   return (
     <View style={[styles.wrap, { width: size, height: size }]}>
+      {/* Elevated rounded container clipping the bundled app icon */}
       <View
         style={[
           styles.badgeFront,
@@ -81,6 +113,9 @@ export default function BrandLogo({ size = 64 }) {
   );
 }
 
+/**
+ * Typography, alignment, and badge shadow styles for `BrandWordmark` and `BrandLogo`.
+ */
 const styles = StyleSheet.create({
   wrap: { alignItems: 'center', justifyContent: 'center', position: 'relative' },
   circleLeft: {

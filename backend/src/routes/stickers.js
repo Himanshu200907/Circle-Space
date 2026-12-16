@@ -1,3 +1,23 @@
+/**
+ * @fileoverview Animated GIF search and Custom Sticker Pack routes.
+ *
+ * Layer / Owner : Backend Express Router, mounted in `backend/src/index.js`.
+ * Storage       : SQLite (`stickers`, `friendships`, `users`) and Multer disk storage
+ *                 under `backend/uploads/stickers/`.
+ *
+ * Key Exports   : `router` (default).
+ *
+ * Data Flow:
+ *  1. `GET /gifs/search` queries Giphy (if `GIPHY_API_KEY` set), else Tenor (if `TENOR_API_KEY`
+ *     set), else Rappid public endpoint with short abort timeouts, gracefully falling back to
+ *     the curated `BUILTIN_GIFS` Noto Emoji animated GIF library on error or empty query.
+ *  2. `GET /stickers` returns the caller's custom stickers, shared stickers (`is_shared = 1`)
+ *     from accepted friends (limit 60), and the built-in `BUILTIN_STICKER_PACKS` preset badges.
+ *  3. `POST /stickers` creates a custom photo sticker (multipart or base64) with frame style,
+ *     overlay text, badge emoji, and friend-sharing toggle.
+ *  4. `DELETE /stickers/:stickerId` restricts deletion to `creator_id` and removes the file.
+ */
+
 import express from 'express';
 import multer from 'multer';
 import path from 'node:path';
@@ -6,10 +26,16 @@ import { fileURLToPath } from 'node:url';
 import db from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
 
+// ============================================================================
+// Sticker Upload Storage & Multer Configuration
+// ============================================================================
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const stickersDir = path.join(__dirname, '..', '..', 'uploads', 'stickers');
+// Ensure custom sticker upload directory exists at startup
 fs.mkdirSync(stickersDir, { recursive: true });
 
+// 10 MB upload limit per custom sticker image
 const uploadSticker = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, stickersDir),
@@ -22,6 +48,10 @@ const uploadSticker = multer({
 });
 
 const router = express.Router();
+
+// ============================================================================
+// Built-In GIF & Sticker Fallbacks
+// ============================================================================
 
 // Curated animated GIF reaction library (Noto Color Emoji animated GIFs + clean keywords)
 // Always works offline/online cleanly and combines with live search when available.
@@ -58,6 +88,7 @@ const BUILTIN_GIFS = [
   { id: 'gif_popcorn', title: 'Drama Popcorn', url: 'https://fonts.gstatic.com/s/e/notoemoji/latest/1f37f/512.gif', emoji: '🍿', tags: 'drama popcorn movie tea gossip' },
 ];
 
+// Preset colored reaction sticker badges rendered natively in chat bubbles without image assets
 const BUILTIN_STICKER_PACKS = [
   { id: 'pack_bro', kind: 'preset', title: 'KYA SCENE?', emoji: '😎', bg: '#6366F1', textColor: '#FFFFFF' },
   { id: 'pack_op', kind: 'preset', title: 'BHAI OP!', emoji: '🔥', bg: '#EF4444', textColor: '#FFFFFF' },
@@ -73,6 +104,18 @@ const BUILTIN_STICKER_PACKS = [
   { id: 'pack_gm', kind: 'preset', title: 'GOOD MORNING', emoji: '☀️', bg: '#06B6D4', textColor: '#FFFFFF' },
 ];
 
+// ============================================================================
+// GIF Search & Sticker CRUD Routes
+// ============================================================================
+
+/**
+ * GET /api/gifs/search?q=...
+ * Searches animated GIFs using a tiered provider chain:
+ *   1. Giphy API (`GIPHY_API_KEY`)
+ *   2. Tenor API (`TENOR_API_KEY`)
+ *   3. Rappid public GIF search (when a query string is provided)
+ * Always merges matching `BUILTIN_GIFS` and falls back to the top 12 curated GIFs if empty.
+ */
 // Search or browse animated GIFs (combines optional Giphy/Tenor/Rappid live results + reliable curated GIFs)
 router.get('/gifs/search', authenticateToken, async (req, res) => {
   const q = String(req.query.q || '').trim().toLowerCase();
@@ -85,6 +128,7 @@ router.get('/gifs/search', authenticateToken, async (req, res) => {
       const url = q
         ? `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(giphyKey)}&q=${encodeURIComponent(q)}&limit=20&rating=pg-13`
         : `https://api.giphy.com/v1/gifs/trending?api_key=${encodeURIComponent(giphyKey)}&limit=20&rating=pg-13`;
+      // Short timeout prevents slow upstream GIF APIs from stalling the chat picker
       const resp = await fetch(url, { signal: AbortSignal.timeout(2500) });
       if (resp.ok) {
         const json = await resp.json();
@@ -114,6 +158,7 @@ router.get('/gifs/search', authenticateToken, async (req, res) => {
           .filter((g) => Boolean(g.url));
       }
     } else if (q) {
+      // Unkeyed fallback when neither Giphy nor Tenor API keys are configured in environment
       const resp = await fetch(`https://rappid.org/apis/gifs.php?query=${encodeURIComponent(q)}`, {
         signal: AbortSignal.timeout(2000),
       });
@@ -143,9 +188,15 @@ router.get('/gifs/search', authenticateToken, async (req, res) => {
     : BUILTIN_GIFS;
 
   const gifs = [...liveResults, ...filteredBuiltin];
+  // Guarantee non-empty picker results even if a niche query matches zero live or built-in items
   res.json({ gifs: gifs.length > 0 ? gifs : BUILTIN_GIFS.slice(0, 12) });
 });
 
+/**
+ * GET /api/stickers
+ * Returns the caller's custom stickers, shared stickers created by accepted friends (limit 60),
+ * and the built-in `BUILTIN_STICKER_PACKS` preset array.
+ */
 // List user's custom stickers, friends' shared stickers, and built-in packs
 router.get('/stickers', authenticateToken, (req, res) => {
   const userId = req.user.id;
@@ -159,6 +210,7 @@ router.get('/stickers', authenticateToken, (req, res) => {
     )
     .all(userId);
 
+  // Only expose friend stickers that are both explicitly shared (`is_shared = 1`) and from accepted friends
   const friendsStickers = db
     .prepare(
       `SELECT s.*, u.name AS creator_name, u.username AS creator_username
@@ -183,12 +235,18 @@ router.get('/stickers', authenticateToken, (req, res) => {
   });
 });
 
+/**
+ * POST /api/stickers
+ * Creates a custom sticker from an uploaded image (multipart or base64 JSON) with validated
+ * `frameStyle`, bounded `title`/`overlayText`/`badgeEmoji`, and `isShared` visibility flag.
+ */
 // Create a custom sticker from any photo (e.g. a friend's photo) + frame + overlay text
 router.post('/stickers', authenticateToken, uploadSticker.single('image'), (req, res) => {
   let imageUrl = '';
   if (req.file) {
     imageUrl = `/uploads/stickers/${req.file.filename}`;
   } else if (req.body?.base64) {
+    // Web/base64 fallback writes decoded PNG bytes directly to uploads/stickers
     const raw = String(req.body.base64).replace(/^data:image\/\w+;base64,/, '');
     const filename = `stk_${Date.now()}_${Math.round(Math.random() * 1e6)}.png`;
     fs.writeFileSync(path.join(stickersDir, filename), Buffer.from(raw, 'base64'));
@@ -199,6 +257,7 @@ router.post('/stickers', authenticateToken, uploadSticker.single('image'), (req,
     return res.status(400).json({ error: 'Sticker photo is required' });
   }
 
+  // Whitelist allowed decorative frames; default to 'circle' if omitted or unknown
   const allowedFrames = ['circle', 'rounded', 'polaroid', 'pop_pink', 'pop_gold', 'none'];
   const frameStyle = allowedFrames.includes(req.body?.frameStyle) ? req.body.frameStyle : 'circle';
   const title = String(req.body?.title || '').trim().slice(0, 40);
@@ -225,6 +284,10 @@ router.post('/stickers', authenticateToken, uploadSticker.single('image'), (req,
   res.status(201).json({ sticker });
 });
 
+/**
+ * DELETE /api/stickers/:stickerId
+ * Deletes a custom sticker (creator-only) and removes its local image file from `uploads/stickers/`.
+ */
 router.delete('/stickers/:stickerId', authenticateToken, (req, res) => {
   const stickerId = Number(req.params.stickerId);
   const sticker = db.prepare('SELECT * FROM stickers WHERE id = ?').get(stickerId);

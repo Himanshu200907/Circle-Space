@@ -1,3 +1,24 @@
+/**
+ * @file SongPickerModal.js
+ * @description Instagram-inspired music search, mood recommender, local MP3 uploader,
+ * and interactive waveform segment trimmer.
+ *
+ * Layer / Owner: Mobile Shared Media Component (`src/components/SongPickerModal.js`).
+ * Key Symbols:
+ *   - `getFilterVibeQuery`: Maps the active camera/photo filter to a mood search query.
+ *   - `formatSec`: Converts seconds into `M:SS` labels.
+ *   - `SongPickerModal`: Dual-mode modal (Track Browser/Search + Fullscreen Waveform Clip Trimmer).
+ *
+ * Step-by-Step User & Audio Flow:
+ *   1. On open, queries Audius (full streamable tracks 20s–10m) and iTunes Search API (30s previews)
+ *      in parallel via `Promise.allSettled`, falling back to `OFFLINE_FALLBACK` if offline.
+ *   2. Users can filter by mood chip, type a debounced search (320ms), or pick a local MP3/audio file
+ *      via `DocumentPicker` and upload it to `/api/posts/audio`.
+ *   3. Selecting a song with `allowTrim === true` enters the dark Instagram-style trimmer where users
+ *      choose sticker style (`music_only` | `pill` | `card`), clip length (10/15/20/30s or synced video length),
+ *      and drag across the 40-bar waveform to scrub `startSec` with a looping audio preview.
+ *   4. Every async `createAudioPlayer` load checks `sessionNonceRef.current` to prevent overlapping audio.
+ */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
@@ -20,19 +41,23 @@ import { apiFetch, resolveMediaUrl } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 
+// Static fallback list shown if both Audius and iTunes APIs are unreachable offline
 const OFFLINE_FALLBACK = [
   { id: 't1', title: 'Kesariya', artist: 'Arijit Singh', previewUrl: '', artwork: '', durationSec: 30, isFull: false },
   { id: 't2', title: 'Apna Bana Le', artist: 'Arijit Singh', previewUrl: '', artwork: '', durationSec: 30, isFull: false },
   { id: 't3', title: 'Husn', artist: 'Anuv Jain', previewUrl: '', artwork: '', durationSec: 30, isFull: false },
 ];
 
+// Selectable music clip durations for photo stories/posts
 const PHOTO_DURATION_OPTIONS = [10, 15, 20, 30];
 
+// Decorative 40-bar waveform amplitudes used in the segment trimmer UI
 const WAVE_HEIGHTS = [
   12, 22, 16, 30, 24, 34, 18, 28, 36, 26, 14, 32, 28, 20, 36, 30, 16, 26, 34, 24,
   18, 32, 28, 16, 30, 26, 34, 22, 18, 24, 30, 20, 26, 32, 22, 16, 28, 20, 14, 24,
 ];
 
+/** Maps the active camera filter preset to a matching music vibe recommendation query. */
 function getFilterVibeQuery(activeFilter = 'original') {
   switch (activeFilter) {
     case 'sunlit':
@@ -57,6 +82,7 @@ function getFilterVibeQuery(activeFilter = 'original') {
   }
 }
 
+/** Formats a duration in seconds as `m:ss` (e.g. `1:05`). */
 function formatSec(sec) {
   const total = Math.max(0, Math.round(sec));
   const m = Math.floor(total / 60);
@@ -64,6 +90,9 @@ function formatSec(sec) {
   return `${m}:${s < 10 ? '0' : ''}${s}`;
 }
 
+/**
+ * Music browser & segment trimmer modal used by CameraScreen and ProfileScreen.
+ */
 export default function SongPickerModal({
   visible,
   onClose,
@@ -76,6 +105,8 @@ export default function SongPickerModal({
   const { token } = useAuth();
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
+
+  // Browser & search state
   const [query, setQuery] = useState('');
   const [activeMood, setActiveMood] = useState('✨ For Your Vibe');
   const [results, setResults] = useState(OFFLINE_FALLBACK);
@@ -92,6 +123,7 @@ export default function SongPickerModal({
   const [trimPlaying, setTrimPlaying] = useState(false);
   const [playheadSec, setPlayheadSec] = useState(0);
 
+  // Mutable refs for waveform width measurement, active player tracking, and async cancellation
   const waveWidthRef = useRef(300);
   const activePlayersRef = useRef(new Set());
   const sessionNonceRef = useRef(0);
@@ -99,6 +131,7 @@ export default function SongPickerModal({
   const scrubThrottleRef = useRef(0);
   const searchDebounceRef = useRef(null);
 
+  // Mood filter pills dynamically led by the active photo filter's vibe
   const moodChips = useMemo(() => {
     const vibe = getFilterVibeQuery(activeFilter);
     return [
@@ -111,6 +144,7 @@ export default function SongPickerModal({
     ];
   }, [activeFilter]);
 
+  /** Immediately halts and disposes all active `expo-audio` players and loop intervals. */
   function stopAudio() {
     sessionNonceRef.current += 1;
     if (loopTimerRef.current) {
@@ -130,6 +164,10 @@ export default function SongPickerModal({
     setTrimPlaying(false);
   }
 
+  /**
+   * Queries Audius (full streamable tracks) and iTunes Search (30s previews) in parallel.
+   * Falls back to `OFFLINE_FALLBACK` if no playable results are returned.
+   */
   async function fetchTracks(searchTerm) {
     try {
       setLoading(true);
@@ -192,6 +230,7 @@ export default function SongPickerModal({
     }
   }
 
+  // Fetch default mood tracks whenever the modal opens without an active search query
   useEffect(() => {
     if (!visible) {
       stopAudio();
@@ -204,6 +243,7 @@ export default function SongPickerModal({
     }
   }, [visible, moodChips]);
 
+  // Clean up search debounce timer and audio players on unmount
   useEffect(() => {
     return () => {
       if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
@@ -211,6 +251,7 @@ export default function SongPickerModal({
     };
   }, []);
 
+  /** Debounces search input (320ms) before querying Audius/iTunes APIs. */
   function handleSearchChange(text) {
     setQuery(text);
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
@@ -224,12 +265,14 @@ export default function SongPickerModal({
     }, 320);
   }
 
+  /** Switches active mood chip and clears custom search input. */
   function selectMood(mood) {
     setActiveMood(mood.label);
     setQuery('');
     fetchTracks(mood.query);
   }
 
+  /** Plays or pauses a quick track preview directly inside the track list. */
   async function toggleListPreview(song) {
     if (!song.previewUrl) return;
     if (playingId === song.id) {
@@ -266,6 +309,10 @@ export default function SongPickerModal({
     }
   }
 
+  /**
+   * Plays and loops `[targetStart, targetStart + targetLen]` for the waveform trimmer,
+   * updating `playheadSec` every 180ms and calibrating `trackTotalSec` once real duration loads.
+   */
   async function playTrimSegment(songObj, targetStart, targetLen) {
     if (!songObj?.previewUrl) return;
     stopAudio();
@@ -316,6 +363,7 @@ export default function SongPickerModal({
     }
   }
 
+  /** Opens device file picker for `audio/*`, uploads to `/api/posts/audio`, and launches trimmer. */
   async function pickFullSongFromPhone() {
     try {
       stopAudio();
@@ -362,6 +410,7 @@ export default function SongPickerModal({
     }
   }
 
+  /** Selects a song immediately (if `!allowTrim`) or opens the waveform segment trimmer. */
   function handleChooseSong(song) {
     stopAudio();
     const total = Math.max(10, Math.min(600, song.durationSec || 30));
@@ -393,6 +442,7 @@ export default function SongPickerModal({
     }
   }
 
+  /** Clamps `[nextStart, nextLen]` inside `[0, trackTotalSec]` and throttles audio re-seeks to 200ms. */
   function slideWindow(nextStart, nextLen, shouldPlay = false) {
     const safeLen = Math.max(5, Math.min(trackTotalSec, nextLen));
     const maxStart = Math.max(0, trackTotalSec - safeLen);
@@ -409,6 +459,7 @@ export default function SongPickerModal({
     }
   }
 
+  /** Converts touch `locationX` on the waveform track into a normalized `startSec` offset. */
   function handleWaveTouch(e, isFinal = false) {
     const x = e?.nativeEvent?.locationX;
     if (typeof x !== 'number' || waveWidthRef.current <= 0) return;
@@ -417,6 +468,7 @@ export default function SongPickerModal({
     slideWindow(Math.round(ratio * maxStart), clipSec, isFinal);
   }
 
+  /** Cycles clip length through `10s -> 15s -> 20s -> 30s` (or locks to video duration). */
   function cycleClipDuration() {
     if (isVideo && videoDurationSec > 0) {
       const synced = Math.max(5, Math.min(trackTotalSec, Math.round(videoDurationSec)));
@@ -431,6 +483,7 @@ export default function SongPickerModal({
     slideWindow(startSec, nextLen, true);
   }
 
+  /** Emits the trimmed song selection (`startSec`, `durationSec`, `cardStyle`) back to the caller. */
   function confirmTrimmedSong() {
     if (!editingSong) return;
     stopAudio();
@@ -448,6 +501,7 @@ export default function SongPickerModal({
     onClose();
   }
 
+  // Precompute waveform selection window coordinates as CSS percentages
   const endSec = Math.min(trackTotalSec, startSec + clipSec);
   const windowLeftPct = trackTotalSec > 0 ? Math.min(82, (startSec / trackTotalSec) * 100) : 0;
   const windowWidthPct = trackTotalSec > 0 ? Math.max(14, Math.min(100 - windowLeftPct, (clipSec / trackTotalSec) * 100)) : 25;
@@ -471,6 +525,7 @@ export default function SongPickerModal({
           ]}
         >
           {!editingSong ? (
+            /* Track Browser View: Search Bar, Device MP3 Picker, Mood Chips & Results List */
             <>
               <View style={styles.header}>
                 <Text style={[styles.title, { color: theme.ink }]}>Music Recommendations</Text>

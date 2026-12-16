@@ -1,3 +1,27 @@
+/**
+ * @file StoryViewerModal.js
+ * @description Fullscreen Instagram-style 24-hour story viewer supporting photos, videos,
+ * synced background songs, touch gestures, reactions, public comments, private DM replies,
+ * hidden mentions, story forwarding, and owner insights.
+ *
+ * Layer / Owner: Mobile Feature Modal Component (`src/components/StoryViewerModal.js`).
+ * Key Symbols:
+ *   - `StoryVideoContent`: `expo-video` player with progress/end event bridges and pause/mute sync.
+ *   - `StoryViewerModal`: Main modal managing story ring navigation, wall-clock timers, audio playback,
+ *     touch gestures (`onStageTouch*`), and 5 nested bottom sheets (Menu, Insights, Comments, Hidden Mentions, Share).
+ *
+ * Step-by-Step Viewer & Gesture Flow:
+ *   1. Displays segmented progress bars across `storyUser.items`; photo stories run a 50ms wall-clock timer
+ *      matched to `song_duration_sec` (or 5s default), while video stories drive progress via `timeUpdate`.
+ *   2. Direct native touch handlers on `photoWrap` detect:
+ *      - Hold >260ms -> pause story & audio (`holdPaused`).
+ *      - Drag Down >85px -> slide down & close modal (`dragY` Animated.Value).
+ *      - Horizontal Swipe >55px -> switch to next/previous friend's story ring.
+ *      - Quick Tap (<34% width) -> previous item; (>=34% width) -> next item.
+ *   3. Automatically records a view (`POST /api/posts/stories/:id/view`) once per story when non-owners watch.
+ *   4. Viewers can react (`❤️ 😂 😮 🔥 👏`), post public comments, reply privately via DM, or repost if mentioned;
+ *      owners can inspect Seen vs Liked vs Just Watched viewers, toggle comments, add hidden mentions, or delete.
+ */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
@@ -25,10 +49,12 @@ import Avatar from './Avatar';
 import FilteredPhoto from './FilteredPhoto';
 import { StoryTextBubble, StoryMusicSticker } from './StoryOverlayRenderer';
 
+// Default duration for photo stories without an attached song clip
 const PHOTO_DURATION_MS = 5000;
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const STORY_REACTIONS = ['❤️', '😂', '😮', '🔥', '👏'];
 
+/** Formats story expiration timestamp into a compact `"Xh left"` countdown badge. */
 function timeLeftLabel(expiresAt) {
   if (!expiresAt) return 'Story';
   const exp = new Date(expiresAt.replace(' ', 'T') + (expiresAt.includes('Z') ? '' : 'Z')).getTime();
@@ -36,6 +62,7 @@ function timeLeftLabel(expiresAt) {
   return `${hrs}h left`;
 }
 
+/** Formats viewer/comment UTC timestamps into local `HH:MM` display strings. */
 function formatViewedTime(dateStr) {
   if (!dateStr) return '';
   const d = new Date(dateStr.replace(' ', 'T') + (dateStr.includes('Z') ? '' : 'Z'));
@@ -43,6 +70,7 @@ function formatViewedTime(dateStr) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+/** Safely parses `media_transform` JSON (position, scale, rotation, text overlays, music sticker). */
 function parseMediaTransform(raw) {
   if (!raw) return null;
   if (typeof raw === 'object') return raw;
@@ -53,8 +81,13 @@ function parseMediaTransform(raw) {
   }
 }
 
+/**
+ * Video renderer for video stories using `expo-video`, emitting normalized playback progress
+ * and guaranteeing `onFinish` fires once at end-of-stream.
+ */
 function StoryVideoContent({ uri, paused, muted, restartTick, onProgress, onFinish }) {
   const [loading, setLoading] = useState(true);
+  // Prevents duplicate advance calls if `playToEnd` fires more than once
   const finishCalledRef = useRef(false);
 
   const player = useVideoPlayer(uri, (p) => {
@@ -64,11 +97,13 @@ function StoryVideoContent({ uri, paused, muted, restartTick, onProgress, onFini
     p.play();
   });
 
+  // Reset completion guard & spinner when switching to a new video URI
   useEffect(() => {
     finishCalledRef.current = false;
     setLoading(true);
   }, [uri]);
 
+  // Seek back to 0 when user taps/swipes back to restart the current story
   useEffect(() => {
     if (!player || restartTick === 0) return;
     try {
@@ -80,6 +115,7 @@ function StoryVideoContent({ uri, paused, muted, restartTick, onProgress, onFini
     }
   }, [player, restartTick]);
 
+  // Sync hold/modal pause and mute button state to the native video player
   useEffect(() => {
     if (!player) return;
     try {
@@ -91,6 +127,7 @@ function StoryVideoContent({ uri, paused, muted, restartTick, onProgress, onFini
     }
   }, [player, paused, muted]);
 
+  // Subscribe to readiness, progress ticks, and end-of-playback events
   useEffect(() => {
     if (!player) return undefined;
     const statusSub = player.addListener('statusChange', ({ status }) => {
@@ -135,6 +172,10 @@ function StoryVideoContent({ uri, paused, muted, restartTick, onProgress, onFini
   );
 }
 
+/**
+ * Fullscreen interactive Story Viewer modal with multi-user ring switching,
+ * synchronized background music playback, owner insights, comments, and DM replies.
+ */
 export default function StoryViewerModal({
   storyUser,
   storyUsers,
@@ -146,6 +187,8 @@ export default function StoryViewerModal({
   const { user, token } = useAuth();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+
+  // Playback, mute, menu & deletion state
   const [commentsDisabledOverride, setCommentsDisabledOverride] = useState({});
   const [index, setIndex] = useState(0);
   const [restartTick, setRestartTick] = useState(0);
@@ -193,6 +236,7 @@ export default function StoryViewerModal({
   const [sendingReply, setSendingReply] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
 
+  // Mutable refs for vertical dismiss drag, elapsed timer, view deduplication & audio cleanup
   const dragY = useRef(new Animated.Value(0)).current;
   const elapsedMsRef = useRef(0);
   const toastTimerRef = useRef(null);
@@ -200,6 +244,7 @@ export default function StoryViewerModal({
   const recordedViewsRef = useRef(new Set());
   const playerRef = useRef(null);
 
+  // Tracks active touch coordinates and disambiguates hold vs dragDown vs horizontal swipe
   const touchRef = useRef({
     startX: SCREEN_WIDTH * 0.5,
     startY: 0,
@@ -207,11 +252,13 @@ export default function StoryViewerModal({
     holdTimer: null,
   });
 
+  // Active story slice excluding locally deleted items
   const items = (storyUser?.items || []).filter((item) => !deletedIds.includes(item.id));
   const safeIndex = Math.min(index, Math.max(0, items.length - 1));
   const current = items[safeIndex];
   const isVideo = current?.media_type === 'video';
   const isOwner = Boolean(user?.id && storyUser?.userId === user.id);
+  // Pause story progression and audio whenever user holds screen or opens any overlay/input
   const effectivePaused =
     holdPaused ||
     menuOpen ||
@@ -222,12 +269,14 @@ export default function StoryViewerModal({
     replyFocused ||
     deleteConfirmOpen;
 
+  /** Shows a temporary centered toast pill inside the story stage for 1.8s. */
   const showToast = useCallback((msg) => {
     setToastMsg(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToastMsg(''), 1800);
   }, []);
 
+  /** Resets all modal/timer state and closes the viewer. */
   const closeViewer = useCallback(() => {
     elapsedMsRef.current = 0;
     setProgressRatio(0);
@@ -245,6 +294,7 @@ export default function StoryViewerModal({
     onClose();
   }, [onClose, dragY]);
 
+  /** Advances to the next user's story ring in `storyUsers`, returning `false` at the end. */
   const switchToNextUser = useCallback(() => {
     if (Array.isArray(storyUsers) && onSelectUser && storyUser) {
       const userPos = storyUsers.findIndex((su) => su.userId === storyUser.userId);
@@ -257,6 +307,7 @@ export default function StoryViewerModal({
     return false;
   }, [storyUsers, onSelectUser, storyUser]);
 
+  /** Steps back to the previous user's last story item in `storyUsers`, if available. */
   const switchToPrevUser = useCallback(() => {
     if (Array.isArray(storyUsers) && onSelectUser && storyUser) {
       const userPos = storyUsers.findIndex((su) => su.userId === storyUser.userId);
@@ -270,6 +321,7 @@ export default function StoryViewerModal({
     return false;
   }, [storyUsers, onSelectUser, storyUser]);
 
+  /** Advances to the next story slide, next user's ring, or closes the viewer. */
   const handleNext = useCallback(() => {
     elapsedMsRef.current = 0;
     setProgressRatio(0);
@@ -284,6 +336,7 @@ export default function StoryViewerModal({
     }
   }, [safeIndex, items.length, switchToNextUser, closeViewer]);
 
+  /** Returns to the previous story slide, previous user's ring, or restarts the first slide. */
   const handlePrev = useCallback(() => {
     elapsedMsRef.current = 0;
     setProgressRatio(0);
@@ -298,6 +351,7 @@ export default function StoryViewerModal({
     }
   }, [safeIndex, switchToPrevUser]);
 
+  // Ref mirrors avoid stale closures inside timer intervals and native touch callbacks
   const handleNextRef = useRef(handleNext);
   const handlePrevRef = useRef(handlePrev);
   const closeViewerRef = useRef(closeViewer);
@@ -482,6 +536,7 @@ export default function StoryViewerModal({
     };
   }, [visible, current?.id, current?.song_preview_url, current?.song_start_sec, current?.song_duration_sec, isVideo]);
 
+  // Keep background song muted/paused state synchronized with `effectivePaused` and mute toggle
   useEffect(() => {
     if (!playerRef.current) return;
     try {
@@ -493,11 +548,13 @@ export default function StoryViewerModal({
     }
   }, [effectivePaused, muted]);
 
+  /** Progress callback passed into `StoryVideoContent`. */
   const handleVideoProgress = useCallback((ratio) => {
     setProgressRatio(ratio);
   }, []);
 
   // Native touch handlers directly on photoWrap (guaranteed Android touch delivery for tap, hold, drag down, swipe)
+  /** Records touch origin and starts the 260ms long-press timer to pause the story. */
   function onStageTouchStart(e) {
     const t = e.nativeEvent.touches?.[0] || e.nativeEvent;
     if (touchRef.current.holdTimer) clearTimeout(touchRef.current.holdTimer);
@@ -512,6 +569,7 @@ export default function StoryViewerModal({
     }, 260);
   }
 
+  /** Classifies drag direction (vertical dismiss vs horizontal ring swipe) and updates dragY. */
   function onStageTouchMove(e) {
     const t = e.nativeEvent.touches?.[0] || e.nativeEvent;
     const dx = (t.pageX ?? touchRef.current.startX) - touchRef.current.startX;
@@ -539,6 +597,7 @@ export default function StoryViewerModal({
     }
   }
 
+  /** Completes the active gesture: dismisses modal, switches user ring, resumes hold, or taps prev/next. */
   function onStageTouchEnd(e) {
     if (touchRef.current.holdTimer) {
       clearTimeout(touchRef.current.holdTimer);
@@ -602,6 +661,7 @@ export default function StoryViewerModal({
     }
   }
 
+  /** Resets gesture state and springs the stage back if the OS cancels the touch sequence. */
   function onStageTouchCancel() {
     if (touchRef.current.holdTimer) {
       clearTimeout(touchRef.current.holdTimer);
@@ -612,6 +672,7 @@ export default function StoryViewerModal({
     Animated.spring(dragY, { toValue: 0, useNativeDriver: true }).start();
   }
 
+  /** Fetches story viewers, emoji reactions, and private DM replies for the story owner. */
   async function openInsightsSheet(initialTab = 'viewers') {
     if (!current || !isOwner) return;
     setMenuOpen(false);
@@ -635,6 +696,7 @@ export default function StoryViewerModal({
     }
   }
 
+  /** Enables or disables public comments for the current story. */
   async function toggleStoryCommentsDisabled() {
     if (!current || !isOwner) return;
     setMenuOpen(false);
@@ -650,6 +712,7 @@ export default function StoryViewerModal({
     }
   }
 
+  /** Closes viewer and navigates to Camera pre-loaded with this story for one-tap mention reposting. */
   function handleAddMentionToMyStory() {
     if (!current || !storyUser) return;
     closeViewer();
@@ -670,6 +733,7 @@ export default function StoryViewerModal({
     }, 180);
   }
 
+  /** Opens the public story comments bottom sheet and refreshes comments from the server. */
   async function openCommentsSheet() {
     if (!current) return;
     setMenuOpen(false);
@@ -679,6 +743,7 @@ export default function StoryViewerModal({
     setCommentsLoading(false);
   }
 
+  /** Loads friends list so the story owner can secretly mention friends post-publish. */
   async function openHiddenMentionSheet() {
     if (!current || !isOwner) return;
     setMenuOpen(false);
@@ -690,6 +755,7 @@ export default function StoryViewerModal({
     } catch {}
   }
 
+  /** Persists post-publish hidden mentions for the selected friends. */
   async function submitHiddenMentions() {
     if (!current || selectedHiddenIds.length === 0) return;
     try {
@@ -708,6 +774,7 @@ export default function StoryViewerModal({
     }
   }
 
+  /** Opens the story forwarding sheet and loads friends + groups in parallel. */
   async function openShareSheet() {
     if (!current) return;
     setMenuOpen(false);
@@ -730,6 +797,7 @@ export default function StoryViewerModal({
     }
   }
 
+  /** Forwards the current story into a specific DM or Group conversation. */
   async function sendShareTarget(targetType, targetId, labelName) {
     if (!current) return;
     const key = `${targetType}_${targetId}`;
@@ -753,6 +821,7 @@ export default function StoryViewerModal({
     }
   }
 
+  /** Posts a new public comment on the active story. */
   async function submitPublicComment() {
     const clean = commentInput.trim();
     if (!clean || !current || postingComment) return;
@@ -777,6 +846,7 @@ export default function StoryViewerModal({
     }
   }
 
+  /** Deletes a public story comment (allowed for comment author or story owner). */
   async function deletePublicComment(commentId) {
     if (!current) return;
     try {
@@ -793,6 +863,7 @@ export default function StoryViewerModal({
     }
   }
 
+  /** Optimistically applies or toggles an emoji reaction on the active story. */
   async function sendReaction(emoji, toggle = false) {
     if (!current) return;
     const prevEmoji =
@@ -817,6 +888,7 @@ export default function StoryViewerModal({
     }
   }
 
+  /** Sends a private direct-message reply linked to this story to the creator. */
   async function sendPrivateDmReply() {
     const clean = replyText.trim();
     if (!clean || !current || sendingReply) return;
@@ -838,6 +910,7 @@ export default function StoryViewerModal({
     }
   }
 
+  /** Confirms and permanently deletes the active story item. */
   function confirmDeleteStory() {
     if (!current || deleting) return;
     setMenuOpen(false);
@@ -879,6 +952,7 @@ export default function StoryViewerModal({
 
   if (!storyUser || !items.length || !current) return null;
 
+  // Derived counters, transforms, mentions list, and search-filtered share targets
   const displayedViewsCount =
     viewsCountOverride[current.id] !== undefined
       ? viewsCountOverride[current.id]

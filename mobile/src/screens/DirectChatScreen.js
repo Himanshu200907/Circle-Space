@@ -1,3 +1,20 @@
+/**
+ * @file DirectChatScreen.js
+ * @description Real-time 1-on-1 Direct Message screen supporting Socket.IO text chat, intro-message lock for
+ * non-friends, gallery photo/video uploads, files, live location, Pro voice notes, GIFs/stickers, shared
+ * stories/posts/profiles, and synced custom chat wallpapers.
+ * @layer Mobile Screen (mobile/src/screens)
+ *
+ * Key Symbols & Socket/API Events:
+ * - Socket.IO (`socketRef`): Joins `join_dm` room, listens for `receive_dm` and `dm_background_updated`,
+ *   emits `send_dm` and `leave_dm`.
+ * - REST Endpoints: `GET /api/dm/:id`, `POST /api/dm/:id/read`, `POST/DELETE /api/dm/:id/chat-bg`,
+ *   `POST /api/dm/:id/attachments` (FormData & location JSON), `POST /api/dm/:id/media-item` (GIF/Sticker).
+ *
+ * User Flow:
+ * Screen mounts -> sets `activeChat` context (suppressing duplicate global toast notifications) -> loads DM
+ * history & wallpaper -> connects Socket.IO room -> renders multi-type bubbles and Pro voice/attachment composer.
+ */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
@@ -51,6 +68,9 @@ import ChatMediaViewerModal, {
   SharedPostViewerModal,
 } from '../components/ChatMediaViewerModal';
 
+/**
+ * Formats a database UTC timestamp into local `HH:MM` bubble time.
+ */
 function formatTime(dateStr) {
   if (!dateStr) return '';
   const d = new Date(dateStr.replace(' ', 'T') + (dateStr.includes('Z') ? '' : 'Z'));
@@ -58,21 +78,32 @@ function formatTime(dateStr) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+/**
+ * Ensures Android/iOS file paths carry a valid `file://` or `content://` scheme for FormData uploads.
+ */
 function toFileUri(uri) {
   return uri.startsWith('file://') || uri.startsWith('content://') ? uri : `file://${uri}`;
 }
 
+/**
+ * 1-on-1 Direct Chat screen with real-time Socket.IO messaging, rich attachments, and custom wallpapers.
+ * @param {object} props
+ * @param {object} props.route - Expects `route.params.friend` (`{ id, name, username, avatar_url, avatar_color }`).
+ * @param {object} props.navigation - React Navigation stack controller.
+ */
 export default function DirectChatScreen({ route, navigation }) {
   const { friend } = route.params;
   const { user, token, setActiveChat, fetchNotifications } = useAuth();
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
 
+  // Chat history, non-friend 1-intro-message gate (`isFriend`, `canSend`), and synced wallpaper URL
   const [messages, setMessages] = useState([]);
   const [isFriend, setIsFriend] = useState(true);
   const [canSend, setCanSend] = useState(true);
   const [text, setText] = useState('');
   const [chatBgUrl, setChatBgUrl] = useState('');
+  // Modal/picker & voice-recording states
   const [attachModal, setAttachModal] = useState(false);
   const [stickerGifOpen, setStickerGifOpen] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -89,11 +120,19 @@ export default function DirectChatScreen({ route, navigation }) {
   const socketRef = useRef(null);
   const flatListRef = useRef(null);
 
+  /**
+   * Appends an incoming or uploaded message while deduplicating by `message.id`
+   * (prevents duplicates between optimistic REST responses and Socket.IO broadcasts).
+   */
   const appendMessage = useCallback((message) => {
     if (!message) return;
     setMessages((prev) => (prev.some((item) => item.id === message.id) ? prev : [...prev, message]));
   }, []);
 
+  /**
+   * Fetches DM message history, friendship/intro-message status, and chat wallpaper,
+   * and refreshes unread notification counts (the backend marks incoming DMs read on fetch).
+   */
   const loadHistory = useCallback(async () => {
     try {
       const data = await apiFetch(`/api/dm/${friend.id}`, { token });
@@ -107,6 +146,9 @@ export default function DirectChatScreen({ route, navigation }) {
     }
   }, [friend.id, token, fetchNotifications]);
 
+  /**
+   * Picks a photo from gallery and uploads it via multipart FormData as the shared DM wallpaper.
+   */
   async function pickChatBackground() {
     try {
       const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -140,6 +182,9 @@ export default function DirectChatScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Confirms and resets the shared DM wallpaper for both participants (`DELETE /api/dm/:id/chat-bg`).
+   */
   function resetChatBackground() {
     Alert.alert('Reset wallpaper?', 'This resets the wallpaper for both people in this chat.', [
       { text: 'Cancel', style: 'cancel' },
@@ -161,10 +206,12 @@ export default function DirectChatScreen({ route, navigation }) {
     ]);
   }
 
+  // Hide default React Navigation header so custom blended wallpaper header renders instead
   useEffect(() => {
     navigation.setOptions({ headerShown: false });
   }, [navigation]);
 
+  // Connect Socket.IO, join DM room, mark incoming messages read, and sync live wallpaper changes
   useEffect(() => {
     setActiveChat({ kind: 'dm', id: friend.id });
     loadHistory();
@@ -190,6 +237,7 @@ export default function DirectChatScreen({ route, navigation }) {
             .then(() => fetchNotifications(token))
             .catch(() => {});
         }
+        // Lock composer immediately after a non-friend sends their single allowed intro message
         if (msg.sender_id === user.id && !isFriend) {
           setCanSend(false);
         }
@@ -211,6 +259,7 @@ export default function DirectChatScreen({ route, navigation }) {
     };
   }, [appendMessage, friend.id, isFriend, loadHistory, token, user.id, setActiveChat, fetchNotifications]);
 
+  // Scroll to newest message whenever the soft keyboard opens
   useEffect(() => {
     const sub = Keyboard.addListener('keyboardDidShow', () => {
       setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
@@ -218,6 +267,9 @@ export default function DirectChatScreen({ route, navigation }) {
     return () => sub.remove();
   }, []);
 
+  /**
+   * Emits a text DM via Socket.IO and enforces the 1-intro-message lock when not yet friends.
+   */
   function handleSend() {
     if (!text.trim() || !socketRef.current || !canSend) return;
     socketRef.current.emit('send_dm', { friendId: friend.id, content: text.trim() });
@@ -225,6 +277,9 @@ export default function DirectChatScreen({ route, navigation }) {
     if (!isFriend) setCanSend(false);
   }
 
+  /**
+   * Shared FormData uploader for voice notes and media attachments (`POST /api/dm/:id/attachments`).
+   */
   async function sendAttachment(form) {
     const data = await apiFetch(`/api/dm/${friend.id}/attachments`, {
       method: 'POST',
@@ -236,6 +291,9 @@ export default function DirectChatScreen({ route, navigation }) {
     setCanSend(Boolean(data.canSend));
   }
 
+  /**
+   * Selects up to 10 photos/videos from the gallery and uploads them sequentially to preserve chat order.
+   */
   async function pickAndSendGallery() {
     setAttachModal(false);
     try {
@@ -280,6 +338,9 @@ export default function DirectChatScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Opens the system document picker and uploads any file attachment to DM.
+   */
   async function pickAndSendFile() {
     setAttachModal(false);
     try {
@@ -307,6 +368,9 @@ export default function DirectChatScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Captures current GPS coordinates, reverse-geocodes a readable street/city label, and shares a location card.
+   */
   async function sendLiveLocation() {
     setAttachModal(false);
     try {
@@ -343,6 +407,9 @@ export default function DirectChatScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Starts voice-note recording (Pro-gated on `subscription_tier === 'pro'`).
+   */
   async function startRecording() {
     if (user?.subscription_tier !== 'pro') {
       Alert.alert('Pro Feature', 'Voice messages are available on FriendSpace Pro (₹99/mo).', [
@@ -371,6 +438,9 @@ export default function DirectChatScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Stops and discards an active voice recording.
+   */
   async function cancelRecording() {
     try {
       await audioRecorder.stop();
@@ -382,6 +452,9 @@ export default function DirectChatScreen({ route, navigation }) {
     } catch {}
   }
 
+  /**
+   * Stops recording and uploads the `.m4a` / `.3gp` voice note via `sendAttachment`.
+   */
   async function stopAndSendRecording() {
     if (!recording) return;
     try {
@@ -410,6 +483,9 @@ export default function DirectChatScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Sends a selected GIF URL as a rich DM media item (`POST /api/dm/:id/media-item`).
+   */
   async function sendDmGif(gif) {
     try {
       const data = await apiFetch(`/api/dm/${friend.id}/media-item`, {
@@ -424,6 +500,9 @@ export default function DirectChatScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Sends a selected FriendSpace preset or custom photo sticker to the DM (`POST /api/dm/:id/media-item`).
+   */
   async function sendDmSticker(sticker) {
     try {
       const data = await apiFetch(`/api/dm/${friend.id}/media-item`, {
@@ -443,6 +522,9 @@ export default function DirectChatScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Plays or stops a received/sent voice note message via `expo-audio`.
+   */
   async function playVoiceNote(message) {
     try {
       if (playerRef.current) {
@@ -468,16 +550,21 @@ export default function DirectChatScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Opens external URLs (Google Maps coordinates or downloadable file attachments).
+   */
   function openUrl(url) {
     Linking.openURL(url).catch((err) => Alert.alert('Unable to open attachment', err.message));
   }
 
+  // Blended dark-glass header/footer styling activates whenever a chat wallpaper is set
   const chatBgFullUrl = chatBgUrl ? resolveMediaUrl(chatBgUrl) : null;
   const isBlendedBg = Boolean(chatBgFullUrl);
 
   return (
     <ScreenBackground>
       <View style={{ flex: 1 }}>
+        {/* Full-bleed synced chat wallpaper + subtle readability scrim */}
         {chatBgFullUrl && (
           <>
             <Image
@@ -497,6 +584,7 @@ export default function DirectChatScreen({ route, navigation }) {
           behavior="padding"
           keyboardVerticalOffset={0}
         >
+          {/* Custom Blended Header: Back, Peer Avatar/Handle, Wallpaper Picker & Reset */}
           <View
             style={[
               styles.header,
@@ -547,6 +635,7 @@ export default function DirectChatScreen({ route, navigation }) {
             )}
           </View>
 
+          {/* Non-Friend 1-Intro-Message Restriction Banner */}
           {!isFriend && (
             <View
               style={[
@@ -566,6 +655,7 @@ export default function DirectChatScreen({ route, navigation }) {
             </View>
           )}
 
+          {/* Message Feed: Voice, Location, Shared Story/Post/Profile, GIF/Sticker, Image/Video/File, Text */}
           <FlatList
             ref={flatListRef}
             data={messages}
@@ -728,6 +818,7 @@ export default function DirectChatScreen({ route, navigation }) {
             }}
           />
 
+          {/* Bottom Composer Bar (or Locked Banner after 1 intro message) */}
           {canSend ? (
             <View
               style={[
@@ -823,6 +914,7 @@ export default function DirectChatScreen({ route, navigation }) {
           )}
         </KeyboardAvoidingView>
 
+        {/* Attachment Picker Sheet + Media/Story/Post/Profile/Sticker Modals */}
         <Modal visible={attachModal} transparent animationType="slide" onRequestClose={() => setAttachModal(false)}>
           <TouchableOpacity
             activeOpacity={1}

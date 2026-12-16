@@ -1,3 +1,22 @@
+/**
+ * @file HomeScreen.js
+ * @description Primary social feed screen: 24h stories bar, collab/mention banners, media posts,
+ * auto-playing post background music, threaded comments with GIFs, and notifications bell sheet.
+ *
+ * Layer / Owner: Mobile Main Tab Screen (`src/screens/HomeScreen.js`).
+ * Key Symbols:
+ *   - `FeedVideoCard`: Inline looping video player (`expo-video`) for feed posts and carousels.
+ *   - `HomeScreen`: Main feed controller managing stories, posts, likes, comments, shares, and audio.
+ *
+ * Step-by-Step User & Data Flow:
+ *   1. On tab focus (`useFocusEffect`), `loadFeed(false)` throttles redundant reloads (<10s) and fetches
+ *      `/api/posts/stories/feed` + `/api/posts/feed` in parallel.
+ *   2. FlatList `onViewableItemsChanged` tracks the post occupying >=60% of the viewport (`activeVisiblePostId`).
+ *   3. An effect debounced by 420ms starts looping the visible post's song clip (`startSec`..`startSec+clipLen`)
+ *      and automatically pauses/cleans up whenever the user mutes, opens a modal, or switches tabs.
+ *   4. Users can open `StoryViewerModal`, inspect friend profiles, reply/like comments (with GIFs & author badges),
+ *      accept/decline post collaborations, forward posts via `ShareTargetModal`, or manage notifications.
+ */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
@@ -36,6 +55,9 @@ import ShareTargetModal from '../components/ShareTargetModal';
 import PostPartialDeleteModal from '../components/PostPartialDeleteModal';
 import AvatarPreviewModal from '../components/AvatarPreviewModal';
 
+/**
+ * Looping video card rendered inside feed posts and multi-media carousels.
+ */
 function FeedVideoCard({ uri, style }) {
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
@@ -51,23 +73,33 @@ function FeedVideoCard({ uri, style }) {
   );
 }
 
+// Slide width leaves 13px horizontal card margins on each side
 const FEED_SLIDE_WIDTH = Dimensions.get('window').width - 26;
 
+/**
+ * Home feed screen combining Stories, notification banners, multi-media posts,
+ * auto-playing feed music, threaded comments, and activity notifications.
+ */
 export default function HomeScreen({ navigation }) {
   const { user, token, pendingRequests, notifBadgeCount, fetchNotifications } = useAuth();
   const { theme } = useTheme();
   const isFocused = useIsFocused();
+
+  // Feed & story collections
   const [storyUsers, setStoryUsers] = useState([]);
   const [mentionedStories, setMentionedStories] = useState([]);
   const [posts, setPosts] = useState([]);
   const [pendingCollabs, setPendingCollabs] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
 
+  // Active modals & media playback state
   const [activeStoryUser, setActiveStoryUser] = useState(null);
   const [inspectUserId, setInspectUserId] = useState(null);
   const [playingPostId, setPlayingPostId] = useState(null);
   const [activeVisiblePostId, setActiveVisiblePostId] = useState(null);
   const [feedMuted, setFeedMuted] = useState(false);
+
+  // Threaded comments sheet state
   const [commentPost, setCommentPost] = useState(null);
   const [postComments, setPostComments] = useState([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
@@ -75,6 +107,8 @@ export default function HomeScreen({ navigation }) {
   const [replyToComment, setReplyToComment] = useState(null);
   const [postingComment, setPostingComment] = useState(false);
   const [commentGifOpen, setCommentGifOpen] = useState(false);
+
+  // Sharing, partial deletion, avatar preview & notifications modal state
   const [sharePostTarget, setSharePostTarget] = useState(null);
   const [partialDeletePost, setPartialDeletePost] = useState(null);
   const [pfpPreviewUser, setPfpPreviewUser] = useState(null);
@@ -86,10 +120,14 @@ export default function HomeScreen({ navigation }) {
     commentTags: [],
     collabInvites: [],
   });
+
+  // Audio player lifecycle refs & feed throttle/viewability refs
   const playerRef = useRef(null);
   const songLoopRef = useRef(null);
+  // Incremented on every stop to cancel stale async audio loads
   const musicNonceRef = useRef(0);
   const lastFeedLoadRef = useRef(0);
+  // Consider a post "active" for music playback when at least 60% visible
   const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 60 }).current;
   const onViewableItemsChanged = useRef(({ viewableItems }) => {
     if (viewableItems?.length > 0) {
@@ -97,6 +135,9 @@ export default function HomeScreen({ navigation }) {
     }
   }).current;
 
+  /**
+   * Fetches active story rings and feed posts. Throttled to once per 10s unless `force === true`.
+   */
   const loadFeed = useCallback(async (force = false) => {
     const now = Date.now();
     if (!force && lastFeedLoadRef.current > 0 && now - lastFeedLoadRef.current < 10000) {
@@ -117,6 +158,7 @@ export default function HomeScreen({ navigation }) {
     }
   }, [token]);
 
+  // Reload feed on focus and cleanly pause/release audio when leaving the Home tab
   useFocusEffect(
     useCallback(() => {
       loadFeed(false);
@@ -139,6 +181,7 @@ export default function HomeScreen({ navigation }) {
     }, [loadFeed])
   );
 
+  // Unmount cleanup for any active audio player instance
   useEffect(() => {
     return () => {
       if (playerRef.current) {
@@ -157,6 +200,7 @@ export default function HomeScreen({ navigation }) {
     };
   }, []);
 
+  /** Stops and disposes the currently playing feed song clip and clears its loop timer. */
   const stopFeedMusic = useCallback(() => {
     musicNonceRef.current += 1;
     if (songLoopRef.current) {
@@ -232,12 +276,14 @@ export default function HomeScreen({ navigation }) {
     };
   }, [activeVisiblePostId, posts, isFocused, feedMuted, activeStoryUser, inspectUserId, stopFeedMusic]);
 
+  /** Pull-to-refresh handler forcing a fresh feed and story fetch. */
   async function onRefresh() {
     setRefreshing(true);
     await loadFeed(true);
     setRefreshing(false);
   }
 
+  /** Toggles global feed music mute/unmute when tapping a post's song pill. */
   function togglePostSong(post) {
     if (!post.song_preview_url) return;
     if (playingPostId === post.id && !feedMuted) {
@@ -249,6 +295,7 @@ export default function HomeScreen({ navigation }) {
     }
   }
 
+  /** Optimistically toggles post like state and rolls back via `loadFeed()` on API error. */
   async function toggleLike(postId) {
     setPosts((prev) =>
       prev.map((p) => {
@@ -268,6 +315,7 @@ export default function HomeScreen({ navigation }) {
     }
   }
 
+  /** Loads grouped notifications (friend requests, story mentions, comment tags, collab invites) and marks them read. */
   async function openNotifModal() {
     setNotifOpen(true);
     setNotifLoading(true);
@@ -288,6 +336,7 @@ export default function HomeScreen({ navigation }) {
     }
   }
 
+  /** Accepts or rejects a pending friend request directly from the notifications sheet. */
   async function respondFriendReq(friendshipId, action) {
     try {
       await apiFetch('/api/friends/respond', {
@@ -302,6 +351,7 @@ export default function HomeScreen({ navigation }) {
     }
   }
 
+  /** Accepts or declines a co-authored post collaboration invite. */
   async function respondCollab(postId, action) {
     try {
       await apiFetch(`/api/posts/${postId}/collab-respond`, {
@@ -315,6 +365,7 @@ export default function HomeScreen({ navigation }) {
     }
   }
 
+  /** Opens the comments modal and fetches threaded comments for `post`. */
   async function openPostComments(post) {
     setCommentPost(post);
     setCommentDraft('');
@@ -330,6 +381,7 @@ export default function HomeScreen({ navigation }) {
     }
   }
 
+  /** Submits a text or GIF comment (optionally nested as a reply) and increments post comment count. */
   async function submitPostComment(gifUrl = '') {
     const clean = gifUrl ? '' : commentDraft.trim();
     const cleanGif = typeof gifUrl === 'string' ? gifUrl.trim() : '';
@@ -362,6 +414,7 @@ export default function HomeScreen({ navigation }) {
     }
   }
 
+  /** Toggles like on a post comment and updates `liked_by_author` badge status. */
   async function toggleCommentLike(commentId) {
     try {
       const res = await apiFetch(`/api/posts/comments/${commentId}/like`, {
@@ -385,6 +438,7 @@ export default function HomeScreen({ navigation }) {
     }
   }
 
+  /** Toggles whether comments are enabled or disabled for a post owned/co-authored by the user. */
   async function togglePostCommentsDisabled(postId) {
     try {
       const data = await apiFetch(`/api/posts/${postId}/comments-toggle`, {
@@ -402,6 +456,7 @@ export default function HomeScreen({ navigation }) {
     }
   }
 
+  /** Prompts for single-post deletion or opens `PostPartialDeleteModal` for multi-photo posts. */
   function confirmDeletePost(postObj) {
     if (!postObj?.id) return;
     const hasMulti = (postObj.media_items?.length || 0) > 1;
@@ -448,8 +503,10 @@ export default function HomeScreen({ navigation }) {
     ]);
   }
 
+  // FlatList header containing horizontal Stories ring tray & actionable notification banners
   const storiesHeader = (
     <View>
+      {/* Horizontal 24-Hour Stories Tray */}
       <View style={[styles.storiesBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
         <ScrollView
           horizontal
@@ -491,6 +548,7 @@ export default function HomeScreen({ navigation }) {
         </ScrollView>
       </View>
 
+      {/* Actionable Friend Request, Story Mention & Post Collab Banners */}
       {pendingRequests.length > 0 && (
         <TouchableOpacity
           style={[styles.notifBar, { backgroundColor: theme.accentSoft, borderColor: theme.accent }]}
@@ -559,6 +617,7 @@ export default function HomeScreen({ navigation }) {
     <ScreenBackground>
       <SwipeTabWrapper nextTab="Camera" navigation={navigation}>
         <SafeAreaView edges={['top']} style={{ flex: 1 }}>
+          {/* Top App Header: Brand Wordmark + Search, Quick Create & Notification Bell */}
           <View style={[styles.topHeader, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <BrandLogo size={28} />
@@ -584,6 +643,7 @@ export default function HomeScreen({ navigation }) {
             </View>
           </View>
 
+        {/* Main Virtualized Social Feed */}
         <FlatList
           data={posts}
           keyExtractor={(item) => String(item.id)}
@@ -802,6 +862,7 @@ export default function HomeScreen({ navigation }) {
           )}
         />
 
+        {/* Story Viewer, Profile Inspector & Fullscreen Avatar Preview Modals */}
         <StoryViewerModal
           storyUser={activeStoryUser}
           storyUsers={storyUsers}

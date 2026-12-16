@@ -1,3 +1,17 @@
+/**
+ * @file PostPartialDeleteModal.js
+ * @description Bottom-sheet modal allowing a post owner to selectively delete individual photos/videos from a multi-media carousel post.
+ *
+ * Layer / Owner: Mobile Content Management UI (`src/components`)
+ * Key Symbols:
+ *   - `PostPartialDeleteModal` (default export) — Displays a 3-column selectable media grid and submits `PATCH /api/posts/:id/media`.
+ *
+ * Data / Render Flow:
+ *   1. Resets `selectedIndices` whenever the modal opens or targets a different `post.id`.
+ *   2. Normalizes single-media (`image_url`) or carousel (`media_items`) posts into `mediaList`.
+ *   3. Warns the user if all media items are selected (since backend removes the entire post when zero items remain).
+ *   4. Calls `PATCH /api/posts/:id/media` with `{ removeIndices }`, closes modal, and notifies parent via `onUpdated(res)`.
+ */
 import React, { useEffect, useState } from 'react';
 import {
   View,
@@ -15,16 +29,28 @@ import { apiFetch, resolveMediaUrl } from '../api';
 import { useTheme } from '../context/ThemeContext';
 import FilteredPhoto from './FilteredPhoto';
 
+/**
+ * Bottom-sheet modal for removing specific media items from an existing post.
+ * @param {object} props
+ * @param {object|null} props.post - Target post object containing `id`, `media_items`, `image_url`, and `filter`.
+ * @param {boolean} props.visible - Controls modal visibility.
+ * @param {string} props.token - Auth bearer token used for the `PATCH` request.
+ * @param {() => void} props.onClose - Closes the modal.
+ * @param {(res: object) => void} [props.onUpdated] - Receives server response after partial or full post deletion.
+ * @returns {JSX.Element|null}
+ */
 export default function PostPartialDeleteModal({ post, visible, token, onClose, onUpdated }) {
   const { theme } = useTheme();
   const [selectedIndices, setSelectedIndices] = useState([]);
   const [deleting, setDeleting] = useState(false);
 
+  // Clear stale selections whenever modal re-opens or post changes
   useEffect(() => {
     if (visible) setSelectedIndices([]);
   }, [visible, post?.id]);
 
   if (!post) return null;
+  // Normalize carousel array vs. legacy single-media post shape
   const mediaList =
     post.media_items?.length > 0
       ? post.media_items
@@ -32,12 +58,19 @@ export default function PostPartialDeleteModal({ post, visible, token, onClose, 
       ? [{ url: post.image_url, mediaType: post.media_type || 'image' }]
       : [];
 
+  /**
+   * Toggles selection state of a media tile by its zero-based index.
+   * @param {number} idx - Index within `mediaList`.
+   */
   function toggleIdx(idx) {
     setSelectedIndices((prev) =>
       prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx]
     );
   }
 
+  /**
+   * Confirms deletion and sends selected indices to `PATCH /api/posts/:id/media`.
+   */
   async function deleteSelectedPhotos() {
     if (!selectedIndices.length) return;
     Alert.alert(
@@ -78,6 +111,7 @@ export default function PostPartialDeleteModal({ post, visible, token, onClose, 
           edges={['bottom']}
           style={[styles.card, { backgroundColor: theme.surface }]}
         >
+          {/* Sheet Header */}
           <View style={styles.header}>
             <View>
               <Text style={[styles.title, { color: theme.ink }]}>Delete Particular Photo(s)</Text>
@@ -90,6 +124,7 @@ export default function PostPartialDeleteModal({ post, visible, token, onClose, 
             </TouchableOpacity>
           </View>
 
+          {/* Selectable 3-Column Media Grid */}
           <ScrollView style={{ maxHeight: 340 }} contentContainerStyle={styles.grid}>
             {mediaList.map((m, idx) => {
               const selected = selectedIndices.includes(idx);
@@ -131,6 +166,7 @@ export default function PostPartialDeleteModal({ post, visible, token, onClose, 
             })}
           </ScrollView>
 
+          {/* Footer Cancel & Destructive Submit Actions */}
           <View style={styles.footer}>
             <TouchableOpacity onPress={onClose} style={{ padding: 10 }}>
               <Text style={{ color: theme.textMuted, fontWeight: '700' }}>Cancel</Text>
@@ -158,6 +194,9 @@ export default function PostPartialDeleteModal({ post, visible, token, onClose, 
   );
 }
 
+/**
+ * Bottom-sheet container, 3-column media grid, and selection badge styles.
+ */
 const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'flex-end' },
   card: { borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 18, gap: 12 },

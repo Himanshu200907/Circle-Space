@@ -1,3 +1,21 @@
+/**
+ * @fileoverview Group hangout plans & RSVP routes.
+ *
+ * Layer / Owner : Backend Express Router, mounted in `backend/src/index.js`.
+ * Storage       : SQLite (`plans`, `plan_rsvps`, `users`), guarded by `ensureGroupMember`.
+ *
+ * Key Exports   : `router` (default).
+ *
+ * Data Flow:
+ *  1. `GET /:groupId/plans` returns all plans for a group enriched with attendee RSVP lists,
+ *     aggregated `'yes'`/`'no'`/`'maybe'` counts, and the caller's current `myRsvp`.
+ *  2. `POST /:groupId/plans` validates title and event date, saves optional alarm timestamp,
+ *     auto-RSVPs the creator as `'yes'`, and updates the group's daily streak.
+ *  3. `POST /plans/:planId/rsvp` enforces allowed statuses (`'yes' | 'no' | 'maybe'`) and
+ *     upserts `(plan_id, user_id)` so each member holds at most one RSVP per plan.
+ *  4. `DELETE /plans/:planId` restricts deletion to the plan creator or a group `'admin'`.
+ */
+
 import express from 'express';
 import db from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
@@ -5,6 +23,14 @@ import { ensureGroupMember, recordGroupDailyActivity } from './groups.js';
 
 const router = express.Router();
 
+// ============================================================================
+// Plan Listing, Creation, RSVP & Deletion Routes
+// ============================================================================
+
+/**
+ * GET /api/groups/:groupId/plans
+ * Lists all hangout plans for `:groupId` (newest-first) with RSVP counts and current user's status.
+ */
 // List plans for a group
 router.get('/:groupId/plans', authenticateToken, (req, res) => {
   const groupId = Number(req.params.groupId);
@@ -52,6 +78,11 @@ router.get('/:groupId/plans', authenticateToken, (req, res) => {
   res.json({ plans: enriched });
 });
 
+/**
+ * POST /api/groups/:groupId/plans
+ * Creates a new plan/event in `:groupId`, automatically inserts a `'yes'` RSVP for the creator,
+ * and records daily group activity for the streak counter.
+ */
 // Create a new plan/event in a group
 router.post('/:groupId/plans', authenticateToken, (req, res) => {
   const groupId = Number(req.params.groupId);
@@ -92,11 +123,17 @@ router.post('/:groupId/plans', authenticateToken, (req, res) => {
   res.status(201).json({ plan });
 });
 
+/**
+ * POST /api/plans/:planId/rsvp
+ * Submits or updates the caller's RSVP (`'yes'`, `'no'`, or `'maybe'`) for `:planId`.
+ * Enforces group membership on `plan.group_id` and single-row-per-user uniqueness via `ON CONFLICT`.
+ */
 // RSVP to a plan (yes / no / maybe)
 router.post('/plans/:planId/rsvp', authenticateToken, (req, res) => {
   const planId = Number(req.params.planId);
   const { status } = req.body;
 
+  // Constraint: only the 3 canonical RSVP states are accepted
   if (!['yes', 'no', 'maybe'].includes(status)) {
     return res.status(400).json({ error: 'Status must be yes, no, or maybe' });
   }
@@ -110,6 +147,7 @@ router.post('/plans/:planId/rsvp', authenticateToken, (req, res) => {
     return res.status(403).json({ error: 'Not a member of this group' });
   }
 
+  // Upsert ensures a member can change their RSVP cleanly without duplicate rows
   db.prepare(
     `INSERT INTO plan_rsvps (plan_id, user_id, status, updated_at)
      VALUES (?, ?, ?, datetime('now'))
@@ -119,6 +157,10 @@ router.post('/plans/:planId/rsvp', authenticateToken, (req, res) => {
   res.json({ message: `RSVP updated to ${status}` });
 });
 
+/**
+ * DELETE /api/plans/:planId
+ * Deletes a group plan (restricted to the plan's `created_by` user or a group `'admin'`).
+ */
 // Delete a plan (creator or group admin)
 router.delete('/plans/:planId', authenticateToken, (req, res) => {
   const planId = Number(req.params.planId);

@@ -1,3 +1,31 @@
+/**
+ * @fileoverview Authentication, Google OAuth 2.0, Profile Management & Subscription Routes
+ *
+ * Purpose:
+ *   Exposes all `/api/auth/*` endpoints for user registration, email/username login,
+ *   Google OAuth 2.0 browser & token sign-in, Google onboarding completion, current user
+ *   stats (`/me`), profile editing, Multer/base64 avatar upload, password updates, and
+ *   simulated subscription tier switching.
+ *
+ * Layer / Owner:
+ *   Route Controller Layer (`/api/auth`) — mounted in `server.js`.
+ *
+ * Key Routes & Symbols:
+ *   - `uploadAvatar`: Multer disk storage middleware saving avatars under `uploads/avatars/`.
+ *   - `POST /register`, `POST /login`: Standard bcrypt + 30-day JWT auth.
+ *   - `GET /google/config`, `GET /google/start`, `GET /google/callback`, `POST /google`,
+ *     `POST /complete-google-signup`: Google OAuth 2.0 flow with deep-link redirect back to app.
+ *   - `GET /me`, `PUT /profile`, `POST /avatar`, `POST /password`, `POST /subscription`.
+ *
+ * Step-by-Step Auth & Profile Flow:
+ *   1. Email registration validates username/password rules, hashes via `bcrypt.hash(10)`,
+ *      assigns invite code & avatar color, and returns `{ token, user }`.
+ *   2. Google OAuth starts via `/google/start` (encoding `appRedirect` in base64url `state`),
+ *      exchanges code for access token at `/google/callback`, calls `findOrCreateGoogleUser`,
+ *      and redirects back into the mobile app via `circlespace://auth?token=...`.
+ *   3. Protected routes run `authenticateToken` before reading/updating `users`.
+ */
+
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -14,10 +42,14 @@ import {
   USER_PUBLIC_COLS,
 } from '../middleware/auth.js';
 
+// =========================================================================
+// MULTER AVATAR UPLOAD CONFIGURATION
+// =========================================================================
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const avatarDir = path.join(__dirname, '..', '..', 'uploads', 'avatars');
 fs.mkdirSync(avatarDir, { recursive: true });
 
+/** Multer middleware persisting uploaded profile avatars to `uploads/avatars/` (max 10 MB). */
 const uploadAvatar = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, avatarDir),
@@ -31,6 +63,15 @@ const uploadAvatar = multer({
 
 const router = express.Router();
 
+// =========================================================================
+// EMAIL / PASSWORD REGISTRATION & LOGIN
+// =========================================================================
+
+/**
+ * POST /api/auth/register
+ * Registers a new user account with normalized username/email, bcrypt-hashed password,
+ * unique friend invite code, random avatar color, and 30-day JWT session token.
+ */
 // Register a new user
 router.post('/register', async (req, res) => {
   try {
@@ -40,6 +81,7 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ error: 'All fields (name, username, email, password) are required' });
     }
 
+    // Sanitize username to lowercase alphanumeric + underscores; normalize email
     const cleanUsername = username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
     const cleanEmail = email.trim().toLowerCase();
 
@@ -50,6 +92,7 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ error: 'Password must be at least 6 characters' });
     }
 
+    // Prevent duplicate accounts across either username or email
     const existing = db
       .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
       .get(cleanUsername, cleanEmail);
@@ -58,6 +101,7 @@ router.post('/register', async (req, res) => {
       return res.status(409).json({ error: 'Username or email is already taken' });
     }
 
+    // Hash password with cost factor 10 and generate account defaults
     const passwordHash = await bcrypt.hash(password, 10);
     const inviteCode = generateInviteCode();
     const avatarColor = pickAvatarColor();
@@ -77,6 +121,7 @@ router.post('/register', async (req, res) => {
         inviteCode
       );
 
+    // Re-fetch public columns only and sign 30-day JWT
     const user = db.prepare(`SELECT ${USER_PUBLIC_COLS} FROM users WHERE id = ?`).get(result.lastInsertRowid);
     const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, { expiresIn: '30d' });
 
@@ -86,6 +131,10 @@ router.post('/register', async (req, res) => {
   }
 });
 
+/**
+ * POST /api/auth/login
+ * Authenticates an existing user by email or `@username` + password, issuing a 30-day JWT.
+ */
 // Login
 router.post('/login', async (req, res) => {
   try {
@@ -95,6 +144,7 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ error: 'Email/Username and password are required' });
     }
 
+    // Allow users to type `@username` or `email` seamlessly
     const identifier = emailOrUsername.trim().toLowerCase().replace(/^@+/, '');
     const userRow = db
       .prepare('SELECT * FROM users WHERE email = ? OR username = ?')
@@ -104,12 +154,14 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
+    // Verify password against stored bcrypt digest
     const isMatch = await bcrypt.compare(password, userRow.password_hash);
     if (!isMatch) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
     const token = jwt.sign({ userId: userRow.id, email: userRow.email }, JWT_SECRET, { expiresIn: '30d' });
+    // Strip password_hash before returning user object
     const { password_hash, ...user } = userRow;
 
     res.json({ token, user });
@@ -118,6 +170,17 @@ router.post('/login', async (req, res) => {
   }
 });
 
+// =========================================================================
+// GOOGLE OAUTH 2.0 HELPERS & FLOW
+// =========================================================================
+
+/**
+ * Finds an existing user by verified Google email or provisions a new `auth_provider = 'google'`
+ * account with a guaranteed-unique username handle, returning a 30-day JWT and `isNewUser` flag.
+ *
+ * @param {{ email: string, name?: string, avatarUrl?: string }} profile
+ * @returns {Promise<{ token: string, user: object, isNewUser: boolean }>}
+ */
 async function findOrCreateGoogleUser({ email, name, avatarUrl = '' }) {
   const cleanEmail = email.trim().toLowerCase();
   let userRow = db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail);
@@ -128,12 +191,14 @@ async function findOrCreateGoogleUser({ email, name, avatarUrl = '' }) {
     const displayName = (name || cleanEmail.split('@')[0] || 'Friend').trim();
     const baseHandle =
       displayName.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 12) || 'user';
+    // Append numeric suffix until generated username is unique
     let uniqueUsername = baseHandle;
     let suffix = 1;
     while (db.prepare('SELECT id FROM users WHERE username = ?').get(uniqueUsername)) {
       uniqueUsername = `${baseHandle}_${suffix++}`;
     }
 
+    // Store an unguessable placeholder bcrypt hash until user sets a password during onboarding
     const randomHash = await bcrypt.hash(`google_${Date.now()}_${Math.random()}`, 10);
     const inviteCode = generateInviteCode();
     const avatarColor = pickAvatarColor();
@@ -147,6 +212,7 @@ async function findOrCreateGoogleUser({ email, name, avatarUrl = '' }) {
 
     userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid);
   } else if (avatarUrl && !userRow.avatar_url) {
+    // Backfill avatar from Google only if user doesn't already have a custom avatar
     db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?').run(avatarUrl, userRow.id);
     userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userRow.id);
   }
@@ -156,11 +222,19 @@ async function findOrCreateGoogleUser({ email, name, avatarUrl = '' }) {
   return { token, user, isNewUser };
 }
 
+/**
+ * Resolves Google OAuth client credentials and callback URL dynamically from environment
+ * variables and incoming proxy/host headers (falls back to `localhost` over HTTP for LAN dev).
+ *
+ * @param {import('express').Request} req
+ * @returns {{ clientId: string, clientSecret: string, callbackUrl: string, callbackNeedsLocalhost: boolean }}
+ */
 function getGoogleOAuthConfig(req) {
   const clientId = process.env.GOOGLE_CLIENT_ID || '';
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET || '';
   const proto = req.get('x-forwarded-proto') || req.protocol || 'http';
   const host = req.get('host') || 'localhost:4000';
+  // Google rejects non-localhost plain HTTP callbacks; detect if localhost fallback is needed
   const isHttpsOrLocal = proto === 'https' || host.startsWith('localhost') || host.startsWith('127.0.0.1');
   const port = host.includes(':') ? host.split(':')[1] : '4000';
   const callbackUrl =
@@ -176,6 +250,10 @@ function getGoogleOAuthConfig(req) {
   };
 }
 
+/**
+ * GET /api/auth/google/config
+ * Returns whether server-side Google OAuth is configured and the active callback URL.
+ */
 router.get('/google/config', (req, res) => {
   const { clientId, clientSecret, callbackUrl, callbackNeedsLocalhost } = getGoogleOAuthConfig(req);
   res.json({
@@ -186,6 +264,11 @@ router.get('/google/config', (req, res) => {
   });
 });
 
+/**
+ * GET /api/auth/google/start
+ * Initiates the server-side Google OAuth 2.0 authorization code flow, packing the mobile
+ * app's return deep-link (`app_redirect`) and `callbackUrl` into the OAuth `state` parameter.
+ */
 // Start real Google OAuth 2.0 browser flow
 router.get('/google/start', (req, res) => {
   const { clientId, clientSecret, callbackUrl } = getGoogleOAuthConfig(req);
@@ -202,6 +285,12 @@ router.get('/google/start', (req, res) => {
   res.redirect(authUrl);
 });
 
+/**
+ * GET /api/auth/google/callback
+ * Handles Google's OAuth 2.0 redirect: exchanges the authorization `code` for an access token,
+ * fetches the user's Google profile, provisions/loads the local user, and renders an HTML
+ * interstitial that deep-links back into the FriendSpace app with `?token=...`.
+ */
 // Google OAuth 2.0 callback: exchanges authorization code and redirects back into CircleSpace app
 router.get('/google/callback', async (req, res) => {
   try {
@@ -210,6 +299,7 @@ router.get('/google/callback', async (req, res) => {
       return res.status(400).send(`Google Sign-In failed: ${error || 'Missing code'}`);
     }
 
+    // Decode base64url OAuth state containing appRedirect & callbackUrl
     let parsedState = {};
     if (typeof state === 'string' && state) {
       try {
@@ -222,6 +312,7 @@ router.get('/google/callback', async (req, res) => {
     const { clientId, clientSecret, callbackUrl } = getGoogleOAuthConfig(req);
     const redirectUri = parsedState.callbackUrl || callbackUrl;
 
+    // Exchange authorization code for Google OAuth access token
     const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -238,6 +329,7 @@ router.get('/google/callback', async (req, res) => {
       return res.status(400).send(`Google token error: ${tokenData.error_description || tokenData.error || 'Unknown'}`);
     }
 
+    // Fetch verified email, name, and avatar from Google UserInfo API
     const profileRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
       headers: { Authorization: `Bearer ${tokenData.access_token}` },
     });
@@ -252,6 +344,7 @@ router.get('/google/callback', async (req, res) => {
       avatarUrl: profile.picture || '',
     });
 
+    // Build deep-link target URL and safely escape for HTML attribute + JS string literal
     const appRedirect = parsedState.appRedirect || 'circlespace://auth';
     const sep = appRedirect.includes('?') ? '&' : '?';
     const targetUrl = `${appRedirect}${sep}token=${encodeURIComponent(token)}`;
@@ -285,6 +378,12 @@ router.get('/google/callback', async (req, res) => {
   }
 });
 
+/**
+ * POST /api/auth/google
+ * Client-assisted Google sign-in endpoint. When `accessToken` is supplied, validates it
+ * directly against Google's UserInfo endpoint. When `accessToken` is omitted (demo/mock),
+ * strictly blocks signing into an existing email to prevent passwordless account hijacking.
+ */
 // Continue with Google (verifies Google accessToken when provided; blocks passwordless hijack of existing accounts)
 router.post('/google', async (req, res) => {
   try {
@@ -294,6 +393,7 @@ router.post('/google', async (req, res) => {
     let verifiedAvatar = avatarUrl || '';
 
     if (accessToken) {
+      // Security: verify token server-side with Google before trusting email/profile
       const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
@@ -312,6 +412,7 @@ router.post('/google', async (req, res) => {
         return res.status(400).json({ error: 'Google email is required' });
       }
       const cleanEmail = email.trim().toLowerCase();
+      // Security check: disallow unverified email claims for already-registered accounts
       const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
       if (existing) {
         return res.status(401).json({
@@ -332,6 +433,11 @@ router.post('/google', async (req, res) => {
   }
 });
 
+/**
+ * POST /api/auth/complete-google-signup
+ * Finalizes a newly created Google user's onboarding details (full name, chosen unique
+ * username, birthdate, and a real bcrypt password for fallback login).
+ */
 // Complete Sign Up details (Full Name, Username, Birthdate, Password) after Google auth
 router.post('/complete-google-signup', authenticateToken, async (req, res) => {
   try {
@@ -349,6 +455,7 @@ router.post('/complete-google-signup', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'Password must be at least 4 characters' });
     }
 
+    // Ensure desired username isn't already owned by another account
     const taken = db
       .prepare('SELECT id FROM users WHERE username = ? AND id != ?')
       .get(cleanUsername, req.user.id);
@@ -370,14 +477,25 @@ router.post('/complete-google-signup', authenticateToken, async (req, res) => {
   }
 });
 
+// =========================================================================
+// CURRENT USER STATS, PROFILE UPDATES & MEDIA AVATAR UPLOAD
+// =========================================================================
+
+/**
+ * GET /api/auth/me
+ * Returns the authenticated user's public profile along with aggregated social and
+ * activity counters (friends, followers, following, groups, photos, and best group streak).
+ */
 // Get current user profile + quick stats
 router.get('/me', authenticateToken, (req, res) => {
   const userId = req.user.id;
+  // Count accepted mutual friendships
   const friendsCount = db
     .prepare(
       "SELECT COUNT(*) AS c FROM friendships WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'"
     )
     .get(userId, userId).c;
+  // Followers = accepted friends UNION one-way followers from user_follows (deduplicated via UNION)
   const followersCount = db
     .prepare(
       `SELECT COUNT(*) AS c FROM (
@@ -388,6 +506,7 @@ router.get('/me', authenticateToken, (req, res) => {
        )`
     )
     .get(userId, userId, userId, userId).c;
+  // Following = accepted friends UNION one-way accounts I follow (deduplicated via UNION)
   const followingCount = db
     .prepare(
       `SELECT COUNT(*) AS c FROM (
@@ -404,6 +523,7 @@ router.get('/me', authenticateToken, (req, res) => {
   const photosCount = db
     .prepare('SELECT COUNT(*) AS c FROM photos WHERE uploaded_by = ?')
     .get(userId).c;
+  // Highest streak across all groups the user belongs to
   const bestStreak = db
     .prepare(
       `SELECT COALESCE(MAX(g.streak_count), 0) AS s
@@ -418,6 +538,11 @@ router.get('/me', authenticateToken, (req, res) => {
   });
 });
 
+/**
+ * PUT /api/auth/profile
+ * Dynamically builds a parameterized `UPDATE users` query for any provided profile fields
+ * (name, unique username, bio, birthday, status text, public/private visibility, profile song).
+ */
 // Update profile details (name, username, bio, birthday, status_text, is_public)
 router.put('/profile', authenticateToken, (req, res) => {
   try {
@@ -435,6 +560,7 @@ router.put('/profile', authenticateToken, (req, res) => {
       if (cleanUsername.length < 3) {
         return res.status(400).json({ error: 'Username must be at least 3 alphanumeric characters' });
       }
+      // Verify new username does not collide with another user
       const conflict = db
         .prepare('SELECT id FROM users WHERE username = ? AND id != ?')
         .get(cleanUsername, req.user.id);
@@ -489,6 +615,11 @@ router.put('/profile', authenticateToken, (req, res) => {
   }
 });
 
+/**
+ * POST /api/auth/avatar
+ * Updates the user's profile picture from either a multipart `avatar` file (via Multer)
+ * or a base64-encoded image string in JSON (used as web/fallback upload path).
+ */
 // Upload / update profile picture (supports both multipart file and base64 JSON)
 router.post('/avatar', authenticateToken, uploadAvatar.single('avatar'), (req, res) => {
   try {
@@ -497,6 +628,7 @@ router.post('/avatar', authenticateToken, uploadAvatar.single('avatar'), (req, r
     if (req.file) {
       avatarUrl = `/uploads/avatars/${req.file.filename}`;
     } else if (req.body?.base64) {
+      // Strip optional data URI prefix and decode raw base64 bytes to disk
       const raw = req.body.base64.replace(/^data:image\/\w+;base64,/, '');
       const filename = `dp_${Date.now()}_${Math.round(Math.random() * 1e6)}.jpg`;
       fs.writeFileSync(path.join(avatarDir, filename), Buffer.from(raw, 'base64'));
@@ -513,6 +645,10 @@ router.post('/avatar', authenticateToken, uploadAvatar.single('avatar'), (req, r
   }
 });
 
+/**
+ * POST /api/auth/password
+ * Changes the authenticated user's password after verifying `currentPassword` with bcrypt.
+ */
 // Change password
 router.post('/password', authenticateToken, async (req, res) => {
   try {
@@ -539,6 +675,10 @@ router.post('/password', authenticateToken, async (req, res) => {
   }
 });
 
+/**
+ * POST /api/auth/subscription
+ * Switches the authenticated user's subscription tier (`free` or `pro`) for demo/evaluation.
+ */
 // Upgrade or switch subscription plan (Simulated checkout for demo/viva)
 router.post('/subscription', authenticateToken, (req, res) => {
   const { tier } = req.body;

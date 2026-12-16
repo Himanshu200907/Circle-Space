@@ -1,3 +1,22 @@
+/**
+ * @file CameraScreen.js
+ * @description Live Camera capture screen + Fullscreen Instagram-style Story Editor + Multi-Media Post Composer.
+ * @layer Mobile Screen (mobile/src/screens)
+ *
+ * Key Symbols & API Calls:
+ * - `CapturedVideoPreview` / `PostVideoPreview`: `expo-video` players that also report `player.duration` for SongPicker trimming.
+ * - `handleCanvasTouchStart/Move/End` & `onStickerTouchStart/Move/End`: Custom multi-touch gesture engine supporting
+ *   1-finger drag, 2-finger pinch-to-scale & two-finger rotation (tilt), plus tap-anywhere-to-type text overlays.
+ *   Note: Background photo auto-locks (`imageLocked`) once text overlays exist, unless manually unlocked via pill button.
+ * - `submitStory(isPrivate)`: Uploads single photo/video (`base64` JSON, `FormData` multipart, or `repostStoryId` clone)
+ *   to `POST /api/posts/stories` with serialized `mediaTransform`, `mentions`, `commentsDisabled`, and Close Friends `recipientIds`.
+ * - `submitToPost()`: Uploads up to 10 carousel photos/videos (`FormData`) to `POST /api/posts` with optional `collaboratorId`.
+ *
+ * User Flow:
+ * 1) Live Camera Viewfinder (`CameraView` with Photo/Video toggle, Flash, Front/Back, Live Filter strip, Gallery picker, Story/Post mode).
+ * 2) If `targetMode === 'story'`: Fullscreen Story Studio with Aa text styles, `@mention` inline autocomplete, Song Cutter, Filters, Comments toggle.
+ * 3) If `targetMode === 'post'`: Multi-Media Post Composer supporting up to 10 slides, Collaborator invite, Song Cutter, and Comments toggle.
+ */
 import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
@@ -38,6 +57,10 @@ import {
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
+/**
+ * Looping, controls-free video preview used inside the fullscreen Story Editor canvas.
+ * Reports detected duration to `onDuration` so `SongPickerModal` can match video length.
+ */
 function CapturedVideoPreview({ uri, style, onDuration }) {
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
@@ -61,6 +84,9 @@ function CapturedVideoPreview({ uri, style, onDuration }) {
   );
 }
 
+/**
+ * Looping video preview with native playback controls used inside the Post Composer carousel.
+ */
 function PostVideoPreview({ uri, style, onDuration }) {
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
@@ -84,11 +110,17 @@ function PostVideoPreview({ uri, style, onDuration }) {
   );
 }
 
+/**
+ * Euclidean distance between two active finger touches for pinch-to-zoom calculation.
+ */
 function getPinchDistance(touches) {
   const [a, b] = touches;
   return Math.hypot((b.pageX || 0) - (a.pageX || 0), (b.pageY || 0) - (a.pageY || 0));
 }
 
+/**
+ * Midpoint between two touches so simultaneous 2-finger pan + pinch feels anchored.
+ */
 function getPinchMidpoint(touches) {
   const [a, b] = touches;
   return {
@@ -97,11 +129,20 @@ function getPinchMidpoint(touches) {
   };
 }
 
+/**
+ * Angle (in degrees) of the vector between two touches for two-finger rotation/tilt gestures.
+ */
 function getPinchAngle(touches) {
   const [a, b] = touches;
   return (Math.atan2((b.pageY || 0) - (a.pageY || 0), (b.pageX || 0) - (a.pageX || 0)) * 180) / Math.PI;
 }
 
+/**
+ * Unified Camera, Fullscreen Story Studio, and Multi-Media Post Composer screen.
+ * @param {object} props
+ * @param {object} props.navigation - React Navigation controller.
+ * @param {object} props.route - Optional `route.params.repostStory` when opened from a story mention notification/card.
+ */
 export default function CameraScreen({ navigation, route }) {
   const { token } = useAuth();
   const { theme } = useTheme();
@@ -110,6 +151,7 @@ export default function CameraScreen({ navigation, route }) {
   const [micPermission, requestMicPermission] = useMicrophonePermissions();
   const cameraRef = useRef(null);
 
+  // Camera capture configuration (`story` vs `post`, `picture` vs `video`, lens, flash, filter)
   const [targetMode, setTargetMode] = useState('story'); // 'story' | 'post'
   const [captureMode, setCaptureMode] = useState('picture'); // 'picture' | 'video'
   const [facing, setFacing] = useState('back');
@@ -186,6 +228,7 @@ export default function CameraScreen({ navigation, route }) {
   const [selectedFriends, setSelectedFriends] = useState([]);
   const [posting, setPosting] = useState(false);
 
+  // Eagerly load accepted friends so `@mention` autocomplete and Close Friends/Collab sheets work offline-fast
   useEffect(() => {
     if (token) {
       apiFetch('/api/friends', { token })
@@ -242,6 +285,10 @@ export default function CameraScreen({ navigation, route }) {
     measuredVideoSec ||
     (primaryAsset?.duration ? Math.round(Number(primaryAsset.duration) / 1000) : 0);
 
+  /**
+   * Stops the looping background editor song preview and cancels any pending async audio initialization
+   * via `editorAudioNonceRef` to prevent race conditions.
+   */
   function stopEditorSong() {
     editorAudioNonceRef.current += 1;
     if (editorAudioLoopRef.current) {
@@ -304,6 +351,10 @@ export default function CameraScreen({ navigation, route }) {
     };
   }, [hasMedia, isFocused, songModal, editorAudioMuted, selectedSong]);
 
+  /**
+   * Applies the chosen song clip from `SongPickerModal` and creates/updates the draggable music sticker
+   * unless `cardStyle === 'music_only'` (audio without visual sticker).
+   */
   function handleSelectSong(song) {
     setSelectedSong(song);
     setEditorAudioMuted(false);
@@ -323,6 +374,9 @@ export default function CameraScreen({ navigation, route }) {
     }
   }
 
+  /**
+   * Removes a slide from the Post carousel and resets the composer if the last slide was removed.
+   */
   function removeMediaSlideAt(idx) {
     setMediaAssets((prev) => {
       const next = prev.filter((_, i) => i !== idx);
@@ -333,6 +387,9 @@ export default function CameraScreen({ navigation, route }) {
     });
   }
 
+  /**
+   * Clears captured media, audio preview, canvas transforms, overlays, and social tags back to viewfinder mode.
+   */
   function resetComposer() {
     stopEditorSong();
     setMediaAssets([]);
@@ -356,6 +413,10 @@ export default function CameraScreen({ navigation, route }) {
     setCollaborator(null);
   }
 
+  /**
+   * Captures a still photo or starts/stops a 60s max video recording.
+   * When `appendCameraCapture` is true (from Post Composer "+ Camera"), appends up to 10 carousel items.
+   */
   async function handleShutterPress() {
     if (!cameraRef.current) return;
     if (captureMode === 'picture') {
@@ -427,6 +488,9 @@ export default function CameraScreen({ navigation, route }) {
     }
   }
 
+  /**
+   * Opens system gallery picker (single item for Story; up to 10 images/videos for Post carousel).
+   */
   async function pickFromGallery(append = false) {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
@@ -461,16 +525,28 @@ export default function CameraScreen({ navigation, route }) {
     }
   }
 
+  /**
+   * Toggles a friend's ID in the Close Friends story audience list.
+   */
   function toggleCloseFriend(id) {
     setSelectedFriends((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
   }
 
+  /**
+   * Normalizes local media paths to include `file://` or `content://` for React Native FormData uploads.
+   */
   function toFileUri(uri) {
     return uri.startsWith('file://') || uri.startsWith('content://') ? uri : `file://${uri}`;
   }
 
+  /**
+   * Publishes the active Story (`POST /api/posts/stories`), choosing among 3 payload strategies:
+   * 1) `repostStoryId` JSON (server clones media from original mentioned story),
+   * 2) `base64` JSON (fast still image upload when base64 is present), or
+   * 3) multipart `FormData` (for camera/gallery videos and URI-only photos).
+   */
   async function submitStory(isPrivate) {
     if (!primaryAsset) return;
     if (isPrivate && selectedFriends.length === 0) {
@@ -584,6 +660,10 @@ export default function CameraScreen({ navigation, route }) {
     }
   }
 
+  /**
+   * Publishes a multi-media Post (up to 10 slides) via multipart `FormData` to `POST /api/posts`,
+   * including optional song trim metadata, `commentsDisabled`, `collaboratorId`, and primary-slide overlays.
+   */
   async function submitToPost() {
     if (!mediaAssets.length) return;
     try {
@@ -731,6 +811,10 @@ export default function CameraScreen({ navigation, route }) {
     }
   }
 
+  /**
+   * Handles 1-finger panning (on unlocked canvas) and 2-finger pinch-scale + twist-rotation
+   * on either the selected sticker/text overlay or the background photo.
+   */
   function handleCanvasTouchMove(e) {
     const touches = e.nativeEvent.touches || [];
     const g = canvasGestureRef.current;
@@ -822,6 +906,9 @@ export default function CameraScreen({ navigation, route }) {
     }
   }
 
+  /**
+   * Ends active canvas gesture; if the user tapped without dragging, opens the text editor at tap coordinates.
+   */
   function handleCanvasTouchEnd(e) {
     const g = canvasGestureRef.current;
     if (g.mode === 'pan' && !g.moved) {
@@ -834,6 +921,10 @@ export default function CameraScreen({ navigation, route }) {
     canvasGestureRef.current.mode = 'none';
   }
 
+  /**
+   * Captures touch-start on a text overlay or music sticker, stopping propagation from the background canvas.
+   * Escalates 2-finger touches to `handleCanvasTouchStart` so stickers can be pinch-resized and tilted.
+   */
   function onStickerTouchStart(e, overlay) {
     e.stopPropagation();
     const touches = e.nativeEvent.touches || [];
@@ -858,6 +949,9 @@ export default function CameraScreen({ navigation, route }) {
     };
   }
 
+  /**
+   * Handles 1-finger sticker dragging (clamped within visible canvas bounds) or 2-finger pinch/tilt.
+   */
   function onStickerTouchMove(e) {
     e.stopPropagation();
     const touches = e.nativeEvent.touches || [];
@@ -901,6 +995,10 @@ export default function CameraScreen({ navigation, route }) {
     }
   }
 
+  /**
+   * Distinguishes a clean second tap on an already-selected sticker (opens text editor or flips music card/pill style)
+   * from a drag or multi-touch release.
+   */
   function onStickerTouchEnd(e, overlay) {
     e.stopPropagation();
     const remaining = e.nativeEvent.touches?.length || 0;
@@ -930,6 +1028,9 @@ export default function CameraScreen({ navigation, route }) {
     canvasGestureRef.current.mode = 'none';
   }
 
+  /**
+   * Opens the floating text-overlay editor either for an existing sticker or at a tapped spawn coordinate.
+   */
   function openTextEditor(existing = null, spawnPos = null) {
     if (existing) {
       setEditingTextId(existing.id);
@@ -947,6 +1048,9 @@ export default function CameraScreen({ navigation, route }) {
     setTextModalOpen(true);
   }
 
+  /**
+   * Commits the drafted text overlay (or deletes it if cleared to empty) and updates selection state.
+   */
   function saveTextOverlay() {
     const clean = draftText.trim();
     if (!clean) {
@@ -987,6 +1091,9 @@ export default function CameraScreen({ navigation, route }) {
     setTextModalOpen(false);
   }
 
+  /**
+   * Toggles a friend in the story's `@mention` list.
+   */
   function toggleMentionFriend(friendObj) {
     setMentions((prev) => {
       const exists = prev.some((m) => m.id === friendObj.id);
@@ -1013,6 +1120,9 @@ export default function CameraScreen({ navigation, route }) {
             .slice(0, 8)
         : [];
 
+    /**
+     * Replaces the trailing `@partial` token in `draftText` with `@username ` and records the mention recipient.
+     */
     function insertInlineMention(f) {
       setDraftText((prev) => prev.replace(/@([a-zA-Z0-9_.-]*)$/, `@${f.username} `));
       setMentions((prev) =>
@@ -1022,6 +1132,10 @@ export default function CameraScreen({ navigation, route }) {
       );
     }
 
+    /**
+     * Shared fullscreen text-overlay editor modal with 20 typography styles, inline `@mention` chips,
+     * preset color swatches, and custom RGB/hex color bar.
+     */
     const renderTextEditorModal = () => (
       <Modal
         visible={textModalOpen}
@@ -1137,6 +1251,10 @@ export default function CameraScreen({ navigation, route }) {
       </Modal>
     );
 
+    /**
+     * Shared bottom-sheet friend picker serving 3 modes: Close Friends story audience, Story `@mentions`,
+     * and Post Co-Author Collaborator selection.
+     */
     const renderFriendPickerModal = () => (
       <Modal
         visible={Boolean(friendPickerMode)}
@@ -1859,6 +1977,7 @@ export default function CameraScreen({ navigation, route }) {
     );
   }
 
+  // Render loading screen while camera permissions initialize, or permission prompt with gallery fallback
   if (!permission) return <View style={{ flex: 1, backgroundColor: '#000' }} />;
 
   if (!permission.granted) {
@@ -1884,6 +2003,7 @@ export default function CameraScreen({ navigation, route }) {
     );
   }
 
+  /* LIVE CAMERA VIEWFINDER (Mounted only when tab is focused to save hardware camera battery) */
   return (
     <SwipeTabWrapper
       prevTab="Home"
@@ -1892,6 +2012,7 @@ export default function CameraScreen({ navigation, route }) {
       enabled={!hasMedia && !recording}
       style={styles.liveWrap}
     >
+      {/* Active Camera Preview */}
       {isFocused && (
         <CameraView
           ref={cameraRef}
@@ -1904,8 +2025,10 @@ export default function CameraScreen({ navigation, route }) {
         />
       )}
 
+      {/* Live Color Filter Tint Overlay in Photo Mode */}
       {captureMode === 'picture' && <FilterOverlay filter={filter} />}
 
+      {/* Top Viewfinder Controls: Flash / Back, Mode Badge, Lens Flip */}
       <SafeAreaView edges={['top']} style={styles.camTopBar}>
         {appendCameraCapture ? (
           <TouchableOpacity
@@ -1939,6 +2062,7 @@ export default function CameraScreen({ navigation, route }) {
         </TouchableOpacity>
       </SafeAreaView>
 
+      {/* Bottom Viewfinder Dock: Filter Strip, Photo/Video Toggle, Gallery + Shutter, Post/Story Switcher */}
       <View style={styles.camBottom}>
         {captureMode === 'picture' && (
           <ScrollView

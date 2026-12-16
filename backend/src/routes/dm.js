@@ -1,3 +1,26 @@
+/**
+ * @fileoverview Direct Messaging (1-on-1 private chat) routes and real-time helpers.
+ *
+ * Layer / Owner : Backend Express Router (`/api/dm`), mounted in `backend/src/index.js`.
+ * Storage       : SQLite (`direct_messages`, `dm_read_state`, `dm_conversation_settings`,
+ *                 `friendships`, `users`; plus unread aggregation across `messages`,
+ *                 `group_members`, `group_read_state`, `groups`) and Multer disk storage
+ *                 under `backend/uploads/dm/`.
+ *
+ * Key Exports   : `router` (default), `getDmRoomId`, `areAcceptedFriends`.
+ *
+ * Data Flow:
+ *  1. Clients poll or refresh `GET /unread-summary` and `GET /conversations` for badge counts
+ *     and thread previews using monotonic `last_read_msg_id` cursors.
+ *  2. Opening a thread (`GET /:friendId`) returns up to 200 chronological messages, send
+ *     eligibility (`canSend`), shared wallpaper, and advances the caller's read cursor.
+ *  3. Sending text (`POST /:friendId`), GIFs/stickers (`POST /:friendId/media-item`), or
+ *     files/voice/location (`POST /:friendId/attachments`) enforces the "1 intro message until
+ *     friendship is accepted" anti-spam rule and broadcasts via Socket.IO.
+ *  4. Participants with conversation access can customize or clear the shared wallpaper
+ *     (`POST` / `DELETE /:friendId/chat-bg`) keyed by sorted `(user_low_id, user_high_id)`.
+ */
+
 import express from 'express';
 import multer from 'multer';
 import path from 'node:path';
@@ -6,15 +29,28 @@ import { fileURLToPath } from 'node:url';
 import db from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
 
+// ============================================================================
+// Upload Storage & Multer Configuration
+// ============================================================================
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dmUploadDir = path.join(__dirname, '..', '..', 'uploads', 'dm');
+// Ensure the DM upload folder exists at startup before Multer receives files
 fs.mkdirSync(dmUploadDir, { recursive: true });
 
+/**
+ * Creates a Multer disk-storage middleware instance for DM uploads.
+ * Sanitizes the original file extension and enforces the provided byte limit.
+ *
+ * @param {number} fileSizeLimit - Maximum allowed upload size in bytes.
+ * @returns {import('multer').Multer} Configured Multer middleware.
+ */
 function createDmUploader(fileSizeLimit) {
   return multer({
     storage: multer.diskStorage({
       destination: (_req, _file, cb) => cb(null, dmUploadDir),
       filename: (_req, file, cb) => {
+        // Strip unsafe characters from extension to prevent path-traversal or weird filenames
         const ext = path.extname(file.originalname || '').toLowerCase().replace(/[^a-z0-9.]/g, '');
         cb(null, `dm_${Date.now()}_${Math.round(Math.random() * 1e6)}${ext}`);
       },
@@ -23,17 +59,37 @@ function createDmUploader(fileSizeLimit) {
   });
 }
 
+// 50 MB cap for general DM attachments (photos, videos, docs); 10 MB cap for chat wallpapers
 const uploadDmAttachment = createDmUploader(50 * 1024 * 1024);
 const uploadDmWallpaper = createDmUploader(10 * 1024 * 1024);
 
 const router = express.Router();
 
+// ============================================================================
+// Conversation, Friendship & Socket.IO Helpers
+// ============================================================================
+
+/**
+ * Computes the canonical Socket.IO room name for any pair of users.
+ * Sorting the numeric IDs guarantees both participants join the identical room (`dm_low_high`).
+ *
+ * @param {number|string} userA - First user ID.
+ * @param {number|string} userB - Second user ID.
+ * @returns {string} Deterministic room identifier.
+ */
 export function getDmRoomId(userA, userB) {
   const a = Number(userA);
   const b = Number(userB);
   return a < b ? `dm_${a}_${b}` : `dm_${b}_${a}`;
 }
 
+/**
+ * Checks whether two users share an `'accepted'` friendship row in either direction.
+ *
+ * @param {number} userA - First user ID.
+ * @param {number} userB - Second user ID.
+ * @returns {boolean} True if users are accepted friends.
+ */
 export function areAcceptedFriends(userA, userB) {
   const row = db
     .prepare(
@@ -45,6 +101,14 @@ export function areAcceptedFriends(userA, userB) {
   return Boolean(row);
 }
 
+/**
+ * Evaluates whether `userId` may send another DM to `targetId`.
+ * Non-friends are allowed exactly 1 intro message (`sentCount < 1`); accepted friends are unlimited.
+ *
+ * @param {number} userId - Sender user ID.
+ * @param {number} targetId - Recipient user ID.
+ * @returns {{ isFriend: boolean, sentCount: number, canSend: boolean }} Send eligibility state.
+ */
 function getDmSendState(userId, targetId) {
   const isFriend = areAcceptedFriends(userId, targetId);
   const sentCount = db
@@ -53,6 +117,14 @@ function getDmSendState(userId, targetId) {
   return { isFriend, sentCount, canSend: isFriend || sentCount < 1 };
 }
 
+/**
+ * Verifies whether `userId` is permitted to view/customize settings for a DM with `targetId`.
+ * Access is granted if they are accepted friends OR have at least one existing DM message between them.
+ *
+ * @param {number} userId - Current authenticated user ID.
+ * @param {number} targetId - Conversation partner ID.
+ * @returns {boolean} True if conversation access is allowed.
+ */
 function hasConversationAccess(userId, targetId) {
   if (areAcceptedFriends(userId, targetId)) return true;
   return Boolean(
@@ -66,6 +138,13 @@ function hasConversationAccess(userId, targetId) {
   );
 }
 
+/**
+ * Retrieves shared DM conversation settings (currently `chat_bg_url`) using sorted user IDs.
+ *
+ * @param {number} userId - First participant ID.
+ * @param {number} targetId - Second participant ID.
+ * @returns {{ chat_bg_url: string } | undefined} Settings row if configured.
+ */
 function getConversationSettings(userId, targetId) {
   return db
     .prepare(
@@ -74,6 +153,12 @@ function getConversationSettings(userId, targetId) {
     .get(Math.min(userId, targetId), Math.max(userId, targetId));
 }
 
+/**
+ * Hydrates a saved `direct_messages` row with sender profile fields for API and Socket.IO payloads.
+ *
+ * @param {number|bigint} messageId - Newly inserted DM row ID.
+ * @returns {object|undefined} Enriched direct message object.
+ */
 function getSavedDmMessage(messageId) {
   return db
     .prepare(
@@ -85,10 +170,20 @@ function getSavedDmMessage(messageId) {
     .get(messageId);
 }
 
+/**
+ * Emits a newly persisted DM to the shared conversation room (`receive_dm`) and sends an
+ * in-app notification banner payload (`notify_chat`) to the recipient's personal user room.
+ *
+ * @param {import('express').Request} req - Express request carrying `app.get('io')`.
+ * @param {number} userId - Sender user ID.
+ * @param {number} targetId - Recipient user ID.
+ * @param {object} message - Hydrated DM record from `getSavedDmMessage`.
+ */
 function emitDmMessage(req, userId, targetId, message) {
   const io = req.app.get('io');
   if (io) {
     io.to(getDmRoomId(userId, targetId)).emit('receive_dm', message);
+    // Notify the recipient even if they are not currently viewing this DM room
     io.to(`user_${targetId}`).emit('notify_chat', {
       kind: 'dm',
       chatId: userId,
@@ -116,10 +211,20 @@ function emitDmMessage(req, userId, targetId, message) {
   }
 }
 
+// ============================================================================
+// Unread Summary & Read-Cursor Routes
+// ============================================================================
+
+/**
+ * GET /api/dm/unread-summary
+ * Returns distinct unread DM peer count + distinct unread group chat count, along with
+ * unread peer/group IDs and the latest incoming DM and group message previews.
+ */
 // Summary of DISTINCT unread DM peers + DISTINCT unread Group chats (1 unread friend + 1 unread group = 2!)
 router.get('/unread-summary', authenticateToken, (req, res) => {
   const userId = req.user.id;
 
+  // Unread cursor math: messages received by user whose ID exceeds the stored `last_read_msg_id` (0 if never opened)
   const unreadDmRows = db
     .prepare(
       `SELECT dm.sender_id AS peer_id, COUNT(*) AS cnt, MAX(dm.id) AS max_id
@@ -130,6 +235,7 @@ router.get('/unread-summary', authenticateToken, (req, res) => {
     )
     .all(userId, userId);
 
+  // Exclude the user's own sent messages (`m.sender_id != ?`) so self-sent texts never trigger unread badges
   const unreadGroupRows = db
     .prepare(
       `SELECT m.group_id, COUNT(*) AS cnt, MAX(m.id) AS max_id
@@ -174,6 +280,11 @@ router.get('/unread-summary', authenticateToken, (req, res) => {
   });
 });
 
+/**
+ * POST /api/dm/:friendId/read
+ * Marks all incoming direct messages from `:friendId` as read by advancing the
+ * monotonic `dm_read_state.last_read_msg_id` cursor up to the peer's latest message ID.
+ */
 // Mark all incoming DMs from a friend as read
 router.post('/:friendId/read', authenticateToken, (req, res) => {
   const userId = req.user.id;
@@ -185,6 +296,7 @@ router.post('/:friendId/read', authenticateToken, (req, res) => {
     .prepare('SELECT COALESCE(MAX(id), 0) AS max_id FROM direct_messages WHERE sender_id = ? AND receiver_id = ?')
     .get(peerId, userId);
   const maxId = Number(maxRow?.max_id || 0);
+  // Use MAX(...) on conflict so out-of-order requests can never move the read cursor backward
   db.prepare(
     `INSERT INTO dm_read_state (user_id, peer_id, last_read_msg_id)
      VALUES (?, ?, ?)
@@ -193,6 +305,15 @@ router.post('/:friendId/read', authenticateToken, (req, res) => {
   res.json({ last_read_msg_id: maxId });
 });
 
+// ============================================================================
+// Conversation List & Thread History Routes
+// ============================================================================
+
+/**
+ * GET /api/dm/conversations
+ * Lists all accepted friends plus any non-friend users with existing intro-DM history.
+ * Uses batched queries for latest message previews and unread counts, sorted newest-first.
+ */
 // List all friends + any pending 1-time intro DM conversations (batched queries)
 router.get('/conversations', authenticateToken, (req, res) => {
   const userId = req.user.id;
@@ -206,6 +327,7 @@ router.get('/conversations', authenticateToken, (req, res) => {
     .all(userId, userId, userId);
   const friendSet = new Set(friendRows.map((r) => Number(r.fid)));
 
+  // Union of accepted friends and anyone who has sent/received a DM with the current user
   const users = db
     .prepare(
       `SELECT DISTINCT u.id, u.name, u.username, u.avatar_color, u.avatar_url, u.status_text, u.subscription_tier
@@ -226,7 +348,7 @@ router.get('/conversations', authenticateToken, (req, res) => {
     )
     .all(userId, userId, userId, userId, userId, userId, userId);
 
-  // Batch fetch latest message per peer
+  // Batch fetch latest message per peer (avoids N+1 per-friend queries)
   const lastMsgs = db
     .prepare(
       `SELECT dm.content, dm.created_at, dm.sender_id, dm.receiver_id, dm.type, dm.file_name, dm.location_label,
@@ -243,7 +365,7 @@ router.get('/conversations', authenticateToken, (req, res) => {
     .all(userId, userId, userId, userId);
   const lastMsgByPeer = new Map(lastMsgs.map((m) => [Number(m.peer_id), m]));
 
-  // Batch fetch unread counts per peer
+  // Batch fetch unread counts per peer using each conversation's `last_read_msg_id` cursor
   const unreadRows = db
     .prepare(
       `SELECT dm.sender_id AS peer_id, COUNT(*) AS cnt
@@ -258,6 +380,7 @@ router.get('/conversations', authenticateToken, (req, res) => {
   const conversations = users.map((peer) => {
     const lastMsg = lastMsgByPeer.get(Number(peer.id));
     let lastMessage = lastMsg?.content || null;
+    // Normalize non-text message types into human-readable conversation list snippets
     if (lastMsg?.type === 'gif') lastMessage = 'GIF';
     else if (lastMsg?.type === 'sticker') lastMessage = 'Sticker';
     else if (lastMsg?.type === 'post_share') lastMessage = 'Shared a post';
@@ -279,6 +402,7 @@ router.get('/conversations', authenticateToken, (req, res) => {
     };
   });
 
+  // Sort active threads by most recent timestamp first, then alphabetically for friends without messages
   conversations.sort((a, b) => {
     if (a.last_message_at && b.last_message_at) {
       return b.last_message_at.localeCompare(a.last_message_at);
@@ -291,6 +415,11 @@ router.get('/conversations', authenticateToken, (req, res) => {
   res.json({ conversations });
 });
 
+/**
+ * GET /api/dm/:friendId
+ * Fetches up to 200 chronological messages between the caller and `:friendId`,
+ * computes `isFriend`/`canSend`/`sentCount`, returns `chatBgUrl`, and marks peer messages read.
+ */
 // Get 1-on-1 message history + whether user can send more messages
 router.get('/:friendId', authenticateToken, (req, res) => {
   const userId = req.user.id;
@@ -331,6 +460,15 @@ router.get('/:friendId', authenticateToken, (req, res) => {
   });
 });
 
+// ============================================================================
+// Rich Attachments, Wallpapers, GIFs/Stickers & Text Messaging Routes
+// ============================================================================
+
+/**
+ * POST /api/dm/:friendId/attachments
+ * Sends a voice note (Pro-only, <=15 MB, 1..3600s), photo, video, file, or live location pin.
+ * Cleans up any uploaded temp file on validation/permission rejection and emits Socket.IO events.
+ */
 // Send a photo, file, voice note, or location in a direct conversation
 router.post('/:friendId/attachments', authenticateToken, uploadDmAttachment.single('file'), (req, res) => {
   const userId = req.user.id;
@@ -357,6 +495,7 @@ router.post('/:friendId/attachments', authenticateToken, uploadDmAttachment.sing
     if (req.file) fs.unlinkSync(req.file.path);
     return res.status(400).json({ error: 'Unsupported attachment type' });
   }
+  // Voice notes in DMs are gated behind the Pro subscription tier
   if (type === 'voice' && req.user.subscription_tier !== 'pro') {
     if (req.file) fs.unlinkSync(req.file.path);
     return res.status(403).json({
@@ -374,6 +513,7 @@ router.post('/:friendId/attachments', authenticateToken, uploadDmAttachment.sing
   let durationSec = 0;
 
   if (type === 'location') {
+    // Location pins carry coordinates in JSON/form fields and must not keep an uploaded binary
     if (req.file) {
       fs.unlinkSync(req.file.path);
       return res.status(400).json({ error: 'Location messages cannot include a file' });
@@ -400,6 +540,7 @@ router.post('/:friendId/attachments', authenticateToken, uploadDmAttachment.sing
     if (!req.file) {
       return res.status(400).json({ error: 'Attachment file is required' });
     }
+    // Enforce tighter 15 MB ceiling for voice notes even though Multer permits 50 MB for videos/files
     if (type === 'voice' && req.file.size > 15 * 1024 * 1024) {
       fs.unlinkSync(req.file.path);
       return res.status(413).json({ error: 'Voice messages must be 15 MB or smaller' });
@@ -443,6 +584,11 @@ router.post('/:friendId/attachments', authenticateToken, uploadDmAttachment.sing
   res.status(201).json({ message, isFriend, canSend: isFriend, sentCount: sentCount + 1 });
 });
 
+/**
+ * POST /api/dm/:friendId/chat-bg
+ * Uploads and sets a shared chat wallpaper for both participants, stored under `(minId, maxId)`.
+ * Broadcasts `dm_background_updated` so both clients refresh immediately.
+ */
 // Set or reset the shared wallpaper for a direct conversation
 router.post('/:friendId/chat-bg', authenticateToken, uploadDmWallpaper.single('bg'), (req, res) => {
   const userId = req.user.id;
@@ -462,6 +608,7 @@ router.post('/:friendId/chat-bg', authenticateToken, uploadDmWallpaper.single('b
   }
 
   const chatBgUrl = `/uploads/dm/${req.file.filename}`;
+  // Key settings symmetrically by (low_id, high_id) so either user updates the same row
   db.prepare(
     `INSERT INTO dm_conversation_settings (user_low_id, user_high_id, chat_bg_url)
      VALUES (?, ?, ?)
@@ -473,6 +620,10 @@ router.post('/:friendId/chat-bg', authenticateToken, uploadDmWallpaper.single('b
   res.json({ chatBgUrl });
 });
 
+/**
+ * DELETE /api/dm/:friendId/chat-bg
+ * Resets the shared DM chat wallpaper back to empty string and notifies the room.
+ */
 router.delete('/:friendId/chat-bg', authenticateToken, (req, res) => {
   const userId = req.user.id;
   const targetId = Number(req.params.friendId);
@@ -494,6 +645,11 @@ router.delete('/:friendId/chat-bg', authenticateToken, (req, res) => {
   res.json({ chatBgUrl: '' });
 });
 
+/**
+ * POST /api/dm/:friendId/media-item
+ * Sends an animated GIF (by URL) or Sticker (by URL and/or serialized preset `sticker_json`).
+ * Respects the 1-intro-message gate for non-friends.
+ */
 // Send a GIF or Sticker in direct chat
 router.post('/:friendId/media-item', authenticateToken, (req, res) => {
   const userId = req.user.id;
@@ -517,6 +673,7 @@ router.post('/:friendId/media-item', authenticateToken, (req, res) => {
     return res.status(400).json({ error: 'Valid kind (gif or sticker) is required' });
   }
 
+  // Bound field lengths to keep payloads safe for SQLite and Socket.IO broadcasts
   const url = String(req.body?.url || '').trim().slice(0, 500);
   const title = String(req.body?.title || (kind === 'gif' ? 'GIF' : 'Sticker')).trim().slice(0, 80);
   const stickerJson = req.body?.sticker ? JSON.stringify(req.body.sticker).slice(0, 2000) : '';
@@ -524,6 +681,7 @@ router.post('/:friendId/media-item', authenticateToken, (req, res) => {
   if (kind === 'gif' && !url) {
     return res.status(400).json({ error: 'GIF url is required' });
   }
+  // Preset text/emoji stickers may have `stickerJson` without a raster `url`
   if (kind === 'sticker' && !url && !stickerJson) {
     return res.status(400).json({ error: 'Sticker payload is required' });
   }
@@ -541,6 +699,11 @@ router.post('/:friendId/media-item', authenticateToken, (req, res) => {
   res.status(201).json({ message, isFriend, canSend: isFriend, sentCount: sentCount + 1 });
 });
 
+/**
+ * POST /api/dm/:friendId
+ * Sends a plain-text direct message. Allows 1 intro message before friendship is accepted,
+ * then unlimited messaging once `friendships.status = 'accepted'`.
+ */
 // Send a direct message (1-time intro allowed before friendship, unlimited after!)
 router.post('/:friendId', authenticateToken, (req, res) => {
   const userId = req.user.id;

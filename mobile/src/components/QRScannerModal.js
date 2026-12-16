@@ -1,3 +1,17 @@
+/**
+ * @file QRScannerModal.js
+ * @description Camera-based QR code scanner modal with permission recovery and manual username/ID/invite-code fallback input.
+ *
+ * Layer / Owner: Mobile Social / Growth & Discovery UI (`src/components`)
+ * Key Symbols:
+ *   - `QRScannerModal` (default export) — Manages `expo-camera` permissions, single-shot QR scan locking, and manual code entry.
+ *
+ * Data / Render Flow:
+ *   1. On open (`visible === true`), resets scan lock & manual input and requests camera permission if not permanently denied.
+ *   2. If camera permission is missing, shows an actionable prompt (either re-request or `Linking.openSettings()` when blocked).
+ *   3. When granted, mounts `<CameraView>` restricted to `barcodeTypes: ['qr']`; `locked` prevents duplicate `onScanned` triggers across rapid camera frames.
+ *   4. Bottom bar always permits typing `@username`, `#ID`, or an invite code even when camera access is unavailable.
+ */
 import React, { useEffect, useState } from 'react';
 import {
   View,
@@ -13,12 +27,22 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../context/ThemeContext';
 
+/**
+ * Full-screen QR scanner modal for adding friends via camera scan or manual code entry.
+ * @param {object} props
+ * @param {boolean} props.visible - Controls modal visibility.
+ * @param {() => void} props.onClose - Closes the scanner modal.
+ * @param {(payload: string) => void} props.onScanned - Receives scanned QR string or trimmed manual input.
+ * @returns {JSX.Element}
+ */
 export default function QRScannerModal({ visible, onClose, onScanned }) {
   const { theme } = useTheme();
   const [permission, requestPermission] = useCameraPermissions();
+  // Prevents firing `onScanned` multiple times before the parent closes or processes the first scan
   const [locked, setLocked] = useState(false);
   const [manualInput, setManualInput] = useState('');
 
+  // Reset state and trigger camera permission prompt whenever modal opens
   useEffect(() => {
     if (!visible) return;
     setLocked(false);
@@ -28,12 +52,19 @@ export default function QRScannerModal({ visible, onClose, onScanned }) {
     }
   }, [visible, permission?.granted, permission?.canAskAgain, requestPermission]);
 
+  /**
+   * Single-shot handler invoked by `CameraView` when a QR code is decoded.
+   * @param {{ data: string }} event - Barcode scan event payload.
+   */
   function handleBarcode({ data }) {
     if (locked || !data) return;
     setLocked(true);
     onScanned(data);
   }
 
+  /**
+   * Submits a manually typed `@username`, user ID, or invite code to the same `onScanned` pipeline.
+   */
   function submitManual() {
     const clean = manualInput.trim();
     if (!clean) return;
@@ -44,6 +75,7 @@ export default function QRScannerModal({ visible, onClose, onScanned }) {
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <KeyboardAvoidingView style={styles.container} behavior="padding">
+        {/* Top Modal Header */}
         <View style={styles.topBar}>
           <Text style={styles.title}>Scan Friend's QR</Text>
           <TouchableOpacity onPress={onClose} style={{ padding: 6 }}>
@@ -51,6 +83,7 @@ export default function QRScannerModal({ visible, onClose, onScanned }) {
           </TouchableOpacity>
         </View>
 
+        {/* Camera Viewport or Permission Fallback */}
         {!permission?.granted ? (
           <View style={styles.permBox}>
             <Ionicons name="qr-code-outline" size={56} color="#fff" />
@@ -76,6 +109,7 @@ export default function QRScannerModal({ visible, onClose, onScanned }) {
           </View>
         ) : (
           <View style={{ flex: 1 }}>
+            {/* Mount CameraView only while modal is visible so hardware camera releases on close */}
             {visible && (
               <CameraView
                 style={StyleSheet.absoluteFill}
@@ -84,6 +118,7 @@ export default function QRScannerModal({ visible, onClose, onScanned }) {
                 onBarcodeScanned={locked ? undefined : handleBarcode}
               />
             )}
+            {/* Viewfinder Frame Overlay */}
             <View style={styles.overlay}>
               <View style={styles.scanFrame} />
               <Text style={styles.hint}>Point at a FriendSpace profile QR code</Text>
@@ -91,6 +126,7 @@ export default function QRScannerModal({ visible, onClose, onScanned }) {
           </View>
         )}
 
+        {/* Persistent Manual Entry Bar */}
         <View style={[styles.manualBar, { backgroundColor: '#0F172A', borderTopColor: '#1E293B' }]}>
           <Text style={{ color: '#94A3B8', fontSize: 11, fontWeight: '700', marginBottom: 6 }}>
             Or enter @username, User #ID, or Invite Code
@@ -118,6 +154,9 @@ export default function QRScannerModal({ visible, onClose, onScanned }) {
   );
 }
 
+/**
+ * Scanner layout, viewfinder frame, permission prompt, and manual input bar styles.
+ */
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
   topBar: {

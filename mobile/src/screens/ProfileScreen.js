@@ -1,3 +1,21 @@
+/**
+ * @file ProfileScreen.js
+ * @description Personal Instagram-style profile screen, posts grid, post composer, and settings drawer.
+ *
+ * Layer / Owner: Mobile Main Tab Screen (`src/screens/ProfileScreen.js`).
+ * Key Symbols:
+ *   - `ProfileVideoPreview`: Auto-playing muted/controllable video preview inside post composer & fullscreen modal.
+ *   - `formatJoined`: Formats SQLite UTC timestamps into `Month Year` strings.
+ *   - `ProfileScreen`: User profile header, 3-column posts grid, settings sheet, Razorpay Pro checkout, and modals.
+ *
+ * Step-by-Step User Flow:
+ *   1. On focus (`useFocusEffect`), throttled to 10s, refreshes `/api/auth/me` and fetches `/api/posts/me`.
+ *   2. Users can tap DP to view their active story (or change DP), long-press DP for fullscreen preview,
+ *      view Followers/Following in `ConnectionsModal`, or share their QR profile card.
+ *   3. Top-right `+` opens gallery/camera multi-media selection (`New Post` modal with filters, caption, song).
+ *   4. Top-right gear opens the Settings sheet: Theme Folder (17+ palettes), Public/Private toggle,
+ *      Streaks & Activity, Change Password, FriendSpace Pro upgrade (Razorpay mock checkout), About, and Sign Out.
+ */
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   View,
@@ -39,8 +57,12 @@ import ConnectionsModal from '../components/ConnectionsModal';
 import AvatarPreviewModal from '../components/AvatarPreviewModal';
 import UserProfileModal from '../components/UserProfileModal';
 
+// 3-column grid tile dimension accounting for outer padding and 4px gaps
 const TILE_SIZE = (Dimensions.get('window').width - 40) / 3;
 
+/**
+ * Looping video preview used inside the New Post composer and Fullscreen Post preview modal.
+ */
 function ProfileVideoPreview({ uri, style }) {
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
@@ -49,6 +71,9 @@ function ProfileVideoPreview({ uri, style }) {
   return <VideoView player={player} style={style} contentFit="contain" nativeControls />;
 }
 
+/**
+ * Formats an SQLite UTC datetime string (`YYYY-MM-DD HH:MM:SS`) into a readable Month + Year label.
+ */
 function formatJoined(dateStr) {
   if (!dateStr) return 'Recently';
   const d = new Date(dateStr.replace(' ', 'T') + (dateStr.includes('Z') ? '' : 'Z'));
@@ -56,6 +81,10 @@ function formatJoined(dateStr) {
   return d.toLocaleDateString([], { month: 'long', year: 'numeric' });
 }
 
+/**
+ * Personal profile screen displaying user identity, bio/song/birthday, stats,
+ * 3-column personal posts grid, and the Settings drawer + sub-modals.
+ */
 export default function ProfileScreen({ navigation }) {
   const {
     user,
@@ -72,6 +101,7 @@ export default function ProfileScreen({ navigation }) {
   const insets = useSafeAreaInsets();
   const [refreshing, setRefreshing] = useState(false);
 
+  // Personal posts & active stories state
   const [posts, setPosts] = useState([]);
   const [stories, setStories] = useState([]);
   const [storyViewerOpen, setStoryViewerOpen] = useState(false);
@@ -96,6 +126,7 @@ export default function ProfileScreen({ navigation }) {
   const [inspectFriendId, setInspectFriendId] = useState(null);
   const [pfpPreviewOpen, setPfpPreviewOpen] = useState(false);
 
+  // Secondary settings modal visibility flags
   const [editModal, setEditModal] = useState(false);
   const [themesModal, setThemesModal] = useState(false);
   const [streaksModal, setStreaksModal] = useState(false);
@@ -122,8 +153,10 @@ export default function ProfileScreen({ navigation }) {
   const [upiId, setUpiId] = useState('himanshu@okicici');
   const [paying, setPaying] = useState(false);
 
+  // Throttles automatic focus refreshes to at most once every 10 seconds
   const lastProfileLoadRef = React.useRef(0);
 
+  /** Fetches the authenticated user's personal posts and active 24h stories. */
   const loadMyContent = useCallback(async () => {
     try {
       const data = await apiFetch('/api/posts/me', { token });
@@ -134,6 +167,7 @@ export default function ProfileScreen({ navigation }) {
     }
   }, [token]);
 
+  // Refresh profile stats and personal posts grid when switching to the Profile tab
   useFocusEffect(
     useCallback(() => {
       const now = Date.now();
@@ -146,6 +180,7 @@ export default function ProfileScreen({ navigation }) {
     }, [refreshUser, loadMyContent])
   );
 
+  /** Manual pull-to-refresh bypassing the 10s throttle. */
   async function onRefresh() {
     lastProfileLoadRef.current = Date.now();
     setRefreshing(true);
@@ -156,6 +191,7 @@ export default function ProfileScreen({ navigation }) {
   const isPro = user?.subscription_tier === 'pro';
   const isPublic = user?.is_public !== 0;
 
+  /** Launches cropped 1:1 image picker and uploads the new profile avatar as base64. */
   async function handlePickDp() {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
@@ -179,6 +215,7 @@ export default function ProfileScreen({ navigation }) {
     }
   }
 
+  /** Opens multi-select gallery picker (up to 10 photos/videos) to start or append a personal post. */
   async function handleAddPersonalPost(append = false) {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) {
@@ -209,6 +246,7 @@ export default function ProfileScreen({ navigation }) {
     }
   }
 
+  /** Uploads selected media items, filter, caption, and song trim metadata via FormData to `/api/posts`. */
   async function submitPersonalPost() {
     if (!newPostAssets.length) return;
     try {
@@ -216,6 +254,7 @@ export default function ProfileScreen({ navigation }) {
       const form = new FormData();
       newPostAssets.forEach((asset, idx) => {
         const isVid = asset.type === 'video';
+        // Ensure file:// prefix on iOS/Android URIs before sending via XMLHttpRequest
         const uri = asset.uri.startsWith('file://') || asset.uri.startsWith('content://')
           ? asset.uri
           : `file://${asset.uri}`;
@@ -249,6 +288,7 @@ export default function ProfileScreen({ navigation }) {
     }
   }
 
+  /** Pre-populates Edit Profile fields from `user` and opens the edit sheet. */
   function openEditModal() {
     setName(user?.name || '');
     setUsername(user?.username || '');
@@ -259,6 +299,7 @@ export default function ProfileScreen({ navigation }) {
     setEditModal(true);
   }
 
+  /** Persists updated profile fields to the backend via `AuthContext.updateProfile`. */
   async function handleSaveProfile() {
     try {
       setBusy(true);
@@ -272,6 +313,7 @@ export default function ProfileScreen({ navigation }) {
     }
   }
 
+  /** Toggles between Public and Private account visibility. */
   async function handleTogglePrivacy(val) {
     try {
       await updateProfile({ isPublic: val });
@@ -280,6 +322,7 @@ export default function ProfileScreen({ navigation }) {
     }
   }
 
+  /** Captures a photo via device camera to include in the personal post composer. */
   async function handleCameraForPersonalPost(append = true) {
     const perm = await ImagePicker.requestCameraPermissionsAsync();
     if (!perm.granted) {
@@ -304,6 +347,7 @@ export default function ProfileScreen({ navigation }) {
     }
   }
 
+  /** Prompts for single-post deletion or partial media deletion when post has multiple items. */
   function handleDeletePost(postObj) {
     if (!postObj?.id) return;
     const hasMulti = (postObj.media_items?.length || 0) > 1;
@@ -355,6 +399,7 @@ export default function ProfileScreen({ navigation }) {
     ]);
   }
 
+  /** Submits current & new password to `/api/auth/password`. */
   async function handleChangePassword() {
     try {
       setBusy(true);
@@ -370,6 +415,7 @@ export default function ProfileScreen({ navigation }) {
     }
   }
 
+  /** Simulates Razorpay ₹99/mo checkout and upgrades the account to `'pro'` tier. */
   async function handleRazorpayPay() {
     if (payMethod === 'upi' && !upiId.includes('@')) {
       Alert.alert('Invalid UPI ID', 'Please enter a valid UPI ID (e.g. name@okaxis)');
@@ -389,6 +435,7 @@ export default function ProfileScreen({ navigation }) {
     }
   }
 
+  /** Downgrades an active FriendSpace Pro subscription back to the Free tier. */
   async function handleDowngrade() {
     try {
       setBusy(true);
@@ -401,6 +448,7 @@ export default function ProfileScreen({ navigation }) {
     }
   }
 
+  /** Saves custom backend server URL (dev mode). */
   async function handleSaveServer() {
     const updated = await setServerUrl(serverInput);
     setServerInput(updated);
@@ -408,6 +456,7 @@ export default function ProfileScreen({ navigation }) {
     Alert.alert('Saved', `Connected to ${updated}`);
   }
 
+  // Shape personal stories into the object structure expected by StoryViewerModal
   const myStoryUserObj = useMemo(() => {
     if (!stories.length || !user) return null;
     return {
@@ -420,6 +469,7 @@ export default function ProfileScreen({ navigation }) {
     };
   }, [stories, user]);
 
+  /** Closes the settings drawer and immediately logs out. */
   function handleSignOut() {
     // Close settings sheet immediately & sign out in 1 tap
     setSettingsModal(false);
@@ -1368,6 +1418,7 @@ export default function ProfileScreen({ navigation }) {
           </View>
         </Modal>
 
+        {/* Auxiliary Modals: Story Viewer, QR Share, Song Picker, Connections & User Inspector */}
         <StoryViewerModal
           storyUser={myStoryUserObj}
           visible={storyViewerOpen}

@@ -1,3 +1,22 @@
+/**
+ * @file AuthContext.js
+ * @description Global authentication, user profile, real-time Socket.IO notifications, and session persistence context.
+ *
+ * Layer / Owner: Mobile State / Context Layer (`src/context/AuthContext.js`).
+ * Key Symbols:
+ *   - `AuthProvider`: Context provider wrapping the entire app with auth state, actions, and badge counters.
+ *   - `useAuth`: Hook to consume auth state and operations in screens/components.
+ *
+ * Step-by-Step Session & Notification Flow:
+ *   1. On mount, initializes server URL (`initServerUrl`) and reads `TOKEN_KEY` + `USER_CACHE_KEY` from AsyncStorage.
+ *   2. Calls `/api/auth/me`:
+ *      - On 401/403, wipes token & user cache and returns to `LoginScreen`.
+ *      - On network/cold-start timeout, shows cached user if available and retries every 4s.
+ *   3. Once authenticated with a `token`, opens a global Socket.IO connection listening for:
+ *      - `notify_chat`: refreshes badges and triggers a local notification banner unless user is already in that chat.
+ *      - `memory_game_invite`: raises the live game invite modal and local banner.
+ *   4. Also polls friend requests, unread DM counts, and activity notifications every 25s as a resilience fallback.
+ */
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -6,6 +25,7 @@ import { io } from 'socket.io-client';
 import { apiFetch } from '../api';
 import { getServerUrl, initServerUrl } from '../config';
 
+// Configure foreground push/local notification behavior so alerts appear even while app is open
 try {
   Notifications.setNotificationHandler({
     handleNotification: async () => ({
@@ -19,10 +39,15 @@ try {
   // Ignore if notifications handler unsupported on platform
 }
 
+// AsyncStorage keys for persisting JWT and offline user snapshot
 const TOKEN_KEY = 'circlespace_jwt_token';
 const USER_CACHE_KEY = 'circlespace_cached_user';
 const AuthContext = createContext(null);
 
+/**
+ * Provides authentication actions, user/stats state, unread counters,
+ * active-chat suppression, and global Socket.IO notification listeners.
+ */
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [stats, setStats] = useState({ friendsCount: 0, groupsCount: 0, photosCount: 0, bestStreak: 0 });
@@ -35,14 +60,18 @@ export function AuthProvider({ children }) {
 
   // Prevents stale in-flight API calls from restoring user after 1-tap logout
   const activeTokenRef = useRef(null);
+  // Tracks whichever DM or Group screen is currently open so duplicate banners are suppressed
   const activeChatRef = useRef(null); // { kind: 'dm' | 'group', id }
+  // Deduplicates local notification banners by message/invite key
   const seenMsgKeysRef = useRef(new Set());
   const globalSocketRef = useRef(null);
 
+  /** Registers or clears the currently focused chat (`{ kind, id }`) to mute redundant banners. */
   const setActiveChat = useCallback((chatObj) => {
     activeChatRef.current = chatObj || null;
   }, []);
 
+  /** Fires an immediate local notification banner once per unique `key`. */
   const triggerLocalChatBanner = useCallback(async ({ key, title, body }) => {
     if (!key || seenMsgKeysRef.current.has(key)) return;
     seenMsgKeysRef.current.add(key);
@@ -60,6 +89,10 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
+  /**
+   * Fetches pending friend requests, unread DM conversations count, and activity badge count
+   * in parallel using `Promise.allSettled` so one endpoint failure never blocks the others.
+   */
   const fetchNotifications = useCallback(async (explicitToken) => {
     const tk = explicitToken || activeTokenRef.current;
     if (!tk) return;
@@ -69,6 +102,7 @@ export function AuthProvider({ children }) {
         apiFetch('/api/dm/unread-summary', { token: tk }),
         apiFetch('/api/posts/notifications', { token: tk }),
       ]);
+      // Abort state update if user logged out or switched accounts mid-flight
       if (activeTokenRef.current !== tk) return;
       if (frData.status === 'fulfilled') {
         setPendingRequests(frData.value.incomingRequests || []);
@@ -85,6 +119,7 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
+  /** Updates React user state and mirrors it to AsyncStorage for fast offline/cold-start boot. */
   const persistUser = useCallback(async (nextUser) => {
     setUser(nextUser || null);
     try {
@@ -98,6 +133,7 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
+  // Boot Effect: initialize server URL and verify any saved JWT session
   useEffect(() => {
     let retryTimer = null;
     (async () => {
@@ -119,6 +155,7 @@ export function AuthProvider({ children }) {
             }
           }
 
+          /** Verifies JWT against `/api/auth/me` with automatic 4s retry on transient/cold-start errors. */
           const hydrateMe = async () => {
             try {
               const data = await apiFetch('/api/auth/me', { token: savedToken });
@@ -130,6 +167,7 @@ export function AuthProvider({ children }) {
               fetchNotifications(savedToken);
             } catch (err) {
               if (err?.status === 401 || err?.status === 403) {
+                // Invalid/expired token: clear credentials and force login screen
                 activeTokenRef.current = null;
                 setToken(null);
                 await persistUser(null);
@@ -160,6 +198,7 @@ export function AuthProvider({ children }) {
     };
   }, [fetchNotifications, persistUser]);
 
+  // Request OS notification permissions and create Android high-priority notification channel
   useEffect(() => {
     (async () => {
       try {
@@ -178,6 +217,7 @@ export function AuthProvider({ children }) {
     })();
   }, []);
 
+  // Global Socket.IO listener + 25s polling loop for real-time chat banners & live game invites
   useEffect(() => {
     if (!token) {
       if (globalSocketRef.current) {
@@ -193,6 +233,7 @@ export function AuthProvider({ children }) {
     });
     globalSocketRef.current = socket;
 
+    // Incoming DM or Group message notification from server
     socket.on('notify_chat', (payload) => {
       if (!payload) return;
       const act = activeChatRef.current;
@@ -212,6 +253,7 @@ export function AuthProvider({ children }) {
       }
     });
 
+    // Live "Dive into Old Memories" group game invitation
     socket.on('memory_game_invite', (payload) => {
       if (!payload || !payload.groupId) return;
       setPendingGameInvite(payload);
@@ -222,6 +264,7 @@ export function AuthProvider({ children }) {
       });
     });
 
+    // Periodic badge sync fallback in case a socket event was missed during background sleep
     const interval = setInterval(() => {
       fetchNotifications(token);
     }, 25000);
@@ -233,6 +276,7 @@ export function AuthProvider({ children }) {
     };
   }, [token, fetchNotifications, triggerLocalChatBanner]);
 
+  /** Authenticates with email or username + password and persists session. */
   async function login(emailOrUsername, password) {
     const data = await apiFetch('/api/auth/login', {
       method: 'POST',
@@ -245,6 +289,7 @@ export function AuthProvider({ children }) {
     await fetchNotifications(data.token);
   }
 
+  /** Registers a new account and logs the user in immediately. */
   async function register(name, username, email, password, birthday = '') {
     const data = await apiFetch('/api/auth/register', {
       method: 'POST',
@@ -256,6 +301,7 @@ export function AuthProvider({ children }) {
     await persistUser(data.user);
   }
 
+  /** Signs in or creates a provisional account via Google OAuth profile/token. */
   async function loginWithGoogle(email, name, avatarUrl = '', accessToken = '') {
     const data = await apiFetch('/api/auth/google', {
       method: 'POST',
@@ -269,6 +315,7 @@ export function AuthProvider({ children }) {
     return data;
   }
 
+  /** Finalizes Google OAuth sign-up with custom name, username, birthday, and password. */
   async function completeGoogleSignup(jwtToken, { name, username, birthday, password }) {
     await apiFetch('/api/auth/complete-google-signup', {
       method: 'POST',
@@ -278,6 +325,7 @@ export function AuthProvider({ children }) {
     await loginWithToken(jwtToken);
   }
 
+  /** Hydrates an existing JWT (e.g., returned from server-side OAuth redirect) as the active session. */
   async function loginWithToken(jwtToken) {
     activeTokenRef.current = jwtToken;
     const data = await apiFetch('/api/auth/me', { token: jwtToken });
@@ -289,6 +337,7 @@ export function AuthProvider({ children }) {
     await fetchNotifications(jwtToken);
   }
 
+  /** Re-fetches the logged-in user's profile, stats, and notification badges. */
   async function refreshUser() {
     const tk = activeTokenRef.current;
     if (!tk) return;
@@ -303,6 +352,7 @@ export function AuthProvider({ children }) {
     }
   }
 
+  /** Persists editable profile fields (name, username, bio, birthday, profile song, privacy). */
   async function updateProfile(fields) {
     const data = await apiFetch('/api/auth/profile', {
       method: 'PUT',
@@ -313,6 +363,7 @@ export function AuthProvider({ children }) {
     return data;
   }
 
+  /** Uploads a new profile picture either via inline base64 or multipart FormData. */
   async function uploadAvatar(asset) {
     const tk = activeTokenRef.current;
     let data;
@@ -340,6 +391,7 @@ export function AuthProvider({ children }) {
     return data;
   }
 
+  /** Updates the user's password after verifying their current password on the backend. */
   async function changePassword(currentPassword, newPassword) {
     return apiFetch('/api/auth/password', {
       method: 'POST',
@@ -348,6 +400,7 @@ export function AuthProvider({ children }) {
     });
   }
 
+  /** Switches the user's subscription tier (`'free'` or `'pro'`) and updates cached user state. */
   async function setSubscriptionTier(tier) {
     const data = await apiFetch('/api/auth/subscription', {
       method: 'POST',
@@ -358,6 +411,7 @@ export function AuthProvider({ children }) {
     return data;
   }
 
+  /** Signs out immediately by clearing in-memory refs/state and removing stored credentials. */
   async function logout() {
     // Clear synchronously first so UI switches to Login immediately in 1 tap
     activeTokenRef.current = null;
@@ -371,6 +425,7 @@ export function AuthProvider({ children }) {
     await AsyncStorage.removeItem(TOKEN_KEY);
   }
 
+  /** Dismisses the currently displayed live memory-game invite modal. */
   function clearPendingGameInvite() {
     setPendingGameInvite(null);
   }
@@ -407,6 +462,7 @@ export function AuthProvider({ children }) {
   );
 }
 
+/** Hook to access `AuthContext` state and auth/profile methods. */
 export function useAuth() {
   return useContext(AuthContext);
 }

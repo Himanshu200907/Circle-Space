@@ -1,3 +1,17 @@
+/**
+ * @file ConnectionsModal.js
+ * @description Full-screen Followers / Following / Follow Requests modal for inspecting and managing social graph connections.
+ *
+ * Layer / Owner: Mobile Social / Graph Management UI (`src/components`)
+ * Key Symbols:
+ *   - `ConnectionsModal` (default export) — Tabbed modal (`followers` | `following`) supporting incoming/outgoing request management, follower removal, unfollowing, and profile drill-down.
+ *
+ * Data / Render Flow:
+ *   1. Opens on `initialTab` and calls `GET /api/friends/user/:id/connections`.
+ *   2. Enforces backend `canView` privacy gate: displays a lock screen if inspecting an unfollowed private account.
+ *   3. When `isOwn` is true, renders `pendingIncoming` (Accept/Reject) in the Followers tab and `pendingOutgoing` (Cancel) in the Following tab, plus Remove/Unfollow controls with confirmation prompts.
+ *   4. Tapping any user row closes this modal and triggers `onSelectUser(id)` so the parent opens or navigates to that user's profile; long-pressing an avatar opens `AvatarPreviewModal`.
+ */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
@@ -17,6 +31,18 @@ import { useTheme } from '../context/ThemeContext';
 import Avatar from './Avatar';
 import AvatarPreviewModal from './AvatarPreviewModal';
 
+/**
+ * Displays followers, following, and (for the logged-in user) pending follow requests.
+ * @param {object} props
+ * @param {boolean} props.visible - Controls modal visibility.
+ * @param {number|string|null} props.userId - Target user ID whose connections are queried.
+ * @param {string} [props.userName] - Display name shown in header when viewing someone else's connections.
+ * @param {'followers'|'following'} [props.initialTab='followers'] - Tab selected when modal opens.
+ * @param {() => void} props.onClose - Closes the modal.
+ * @param {(userId: number) => void} [props.onSelectUser] - Invoked when tapping a listed user row.
+ * @param {() => void} [props.onChanged] - Invoked after any follow/unfollow/remove/request mutation succeeds.
+ * @returns {JSX.Element}
+ */
 export default function ConnectionsModal({
   visible,
   userId,
@@ -35,10 +61,13 @@ export default function ConnectionsModal({
   const [following, setFollowing] = useState([]);
   const [pendingIncoming, setPendingIncoming] = useState([]);
   const [pendingOutgoing, setPendingOutgoing] = useState([]);
+  // Holds user object for long-press full-size avatar preview
   const [pfpPreviewUser, setPfpPreviewUser] = useState(null);
 
+  // Determines whether management actions (accept/reject/remove/cancel) are unlocked
   const isOwn = Number(userId) === Number(user?.id);
 
+  // Fetch privacy-aware followers/following lists and pending requests from backend
   const loadConnections = useCallback(async () => {
     if (!userId || !token) return;
     setLoading(true);
@@ -56,6 +85,7 @@ export default function ConnectionsModal({
     }
   }, [userId, token]);
 
+  // Reset active tab to caller's requested tab and refresh data each time modal becomes visible
   useEffect(() => {
     if (visible) {
       setTab(initialTab || 'followers');
@@ -63,6 +93,11 @@ export default function ConnectionsModal({
     }
   }, [visible, initialTab, loadConnections]);
 
+  /**
+   * Accepts or rejects an incoming follow/friend request.
+   * @param {number} friendshipId - Row ID in `friendships` table.
+   * @param {'accept'|'reject'} action - Resolution action sent to backend.
+   */
   async function handleRespond(friendshipId, action) {
     try {
       await apiFetch('/api/friends/respond', {
@@ -77,6 +112,10 @@ export default function ConnectionsModal({
     }
   }
 
+  /**
+   * Prompts for confirmation before removing a follower or unfollowing a user.
+   * @param {object} targetUser - User row being removed or unfollowed.
+   */
   async function handleRemoveOrUnfollow(targetUser) {
     const label = tab === 'followers' ? 'Remove Follower' : 'Unfollow';
     Alert.alert(
@@ -102,6 +141,10 @@ export default function ConnectionsModal({
     );
   }
 
+  /**
+   * Cancels an outgoing pending follow/friend request initiated by the current user.
+   * @param {object} targetUser - Recipient user of the pending request.
+   */
   async function handleCancelRequest(targetUser) {
     try {
       await apiFetch(`/api/friends/${targetUser.id}`, { method: 'DELETE', token });
@@ -112,6 +155,10 @@ export default function ConnectionsModal({
     }
   }
 
+  /**
+   * Sends a follow request to another user directly from someone else's connections list.
+   * @param {object} targetUser - User row to follow.
+   */
   async function handleFollow(targetUser) {
     try {
       await apiFetch('/api/friends/request', {
@@ -131,6 +178,7 @@ export default function ConnectionsModal({
   return (
     <Modal visible={visible} transparent={false} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]} edges={['top', 'bottom']}>
+        {/* Header Bar */}
         <View style={[styles.topBar, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
           <TouchableOpacity onPress={onClose} style={{ padding: 6 }}>
             <Ionicons name="arrow-back" size={23} color={theme.ink} />
@@ -141,6 +189,7 @@ export default function ConnectionsModal({
           <View style={{ width: 35 }} />
         </View>
 
+        {/* Followers / Following Segmented Tabs */}
         <View style={[styles.tabRow, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
           <TouchableOpacity
             style={[styles.tabBtn, tab === 'followers' && { borderBottomColor: theme.accent, borderBottomWidth: 2.5 }]}
@@ -160,6 +209,7 @@ export default function ConnectionsModal({
           </TouchableOpacity>
         </View>
 
+        {/* Loading, Private Lock State, or Scrollable Connection Lists */}
         {loading ? (
           <View style={styles.center}>
             <ActivityIndicator size="large" color={theme.accent} />
@@ -174,6 +224,7 @@ export default function ConnectionsModal({
           </View>
         ) : (
           <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 32 }}>
+            {/* Incoming Follow Requests (only shown on own account's Followers tab) */}
             {isOwn && tab === 'followers' && pendingIncoming.length > 0 && (
               <View style={{ marginBottom: 14 }}>
                 <Text style={[styles.sectionLabel, { color: theme.inkSoft }]}>
@@ -217,6 +268,7 @@ export default function ConnectionsModal({
               </View>
             )}
 
+            {/* Primary Followers or Following List */}
             {activeList.length === 0 ? (
               <View style={styles.centerEmpty}>
                 <Ionicons name="people-outline" size={38} color={theme.placeholder} />
@@ -287,6 +339,7 @@ export default function ConnectionsModal({
               ))
             )}
 
+            {/* Outgoing Pending Requests (only shown on own account's Following tab) */}
             {isOwn && tab === 'following' && pendingOutgoing.length > 0 && (
               <View style={{ marginTop: 14 }}>
                 <Text style={[styles.sectionLabel, { color: theme.inkSoft }]}>
@@ -326,6 +379,7 @@ export default function ConnectionsModal({
           </ScrollView>
         )}
 
+        {/* Long-press Profile Photo Preview Modal */}
         <AvatarPreviewModal
           visible={Boolean(pfpPreviewUser)}
           user={pfpPreviewUser}
@@ -336,6 +390,9 @@ export default function ConnectionsModal({
   );
 }
 
+/**
+ * Layout, tab bar, connection card, and empty/locked state styles.
+ */
 const styles = StyleSheet.create({
   container: { flex: 1 },
   topBar: {

@@ -1,3 +1,20 @@
+/**
+ * @file StickerGifModal.js
+ * @description Bottom-sheet picker for searching/sending GIFs, browsing FriendSpace & friends' sticker packs,
+ * and creating custom photo stickers from the user's gallery or camera.
+ * @layer Mobile UI Component (mobile/src/components)
+ *
+ * Key Symbols & API Calls:
+ * - `StickerGifModal` (default): Dual-tab modal (`GIFs` | `Stickers`) plus an embedded Custom Sticker Maker view.
+ * - `loadGifs(q)`: Calls `GET /api/gifs/search?q=...` with category presets or live search input.
+ * - `loadStickers()`: Calls `GET /api/stickers` returning `{ myStickers, friendsStickers, packs }`.
+ * - `saveCustomSticker()`: Uploads square-cropped photo (`base64` JSON or `FormData` multipart) to `POST /api/stickers`.
+ * - `deleteMySticker(stickerId)`: Confirms and calls `DELETE /api/stickers/:id`.
+ *
+ * User Flow:
+ * Open sheet -> browse/search GIFs or switch to Stickers -> tap any GIF/sticker to send immediately in chat,
+ * or tap "+ Create Custom Sticker" -> pick/snap friend's photo -> choose frame, caption, and corner emoji -> save & share.
+ */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
@@ -18,6 +35,7 @@ import { apiFetch } from '../api';
 import { useTheme } from '../context/ThemeContext';
 import { CustomStickerGraphic } from './StickerBubble';
 
+// Preset quick-filter chips for the GIF search tab
 const GIF_CATEGORIES = [
   { label: 'Trending', query: '' },
   { label: '😂 Laugh', query: 'laugh' },
@@ -29,6 +47,7 @@ const GIF_CATEGORIES = [
   { label: '💃 Dance', query: 'dance' },
 ];
 
+// Supported outline shapes/borders for user-created custom stickers
 const FRAME_STYLES = [
   { id: 'circle', label: 'Circle' },
   { id: 'rounded', label: 'Cutout' },
@@ -37,8 +56,19 @@ const FRAME_STYLES = [
   { id: 'pop_gold', label: 'Gold Meme' },
 ];
 
+// Optional corner reaction badges for custom stickers
 const BADGE_EMOJIS = ['', '😂', '🔥', '👑', '❤️', '💀', '✨', '🥺'];
 
+/**
+ * Modal sheet for selecting GIFs, FriendSpace stickers, or building custom photo stickers.
+ * @param {object} props
+ * @param {boolean} props.visible - Controls modal visibility.
+ * @param {Function} props.onClose - Closes the modal.
+ * @param {Function} [props.onSelectGif] - Invoked with selected GIF object `{ id, url, title, emoji }`.
+ * @param {Function} [props.onSelectSticker] - Invoked with selected sticker object.
+ * @param {boolean} [props.gifOnly=false] - Hides the Stickers tab (e.g. for Story/Comment GIF-only pickers).
+ * @param {string} props.token - JWT auth token.
+ */
 export default function StickerGifModal({
   visible,
   onClose,
@@ -48,11 +78,13 @@ export default function StickerGifModal({
   token,
 }) {
   const { theme } = useTheme();
+  // Active tab & GIF search state
   const [tab, setTab] = useState('gifs'); // 'gifs' | 'stickers'
   const [gifQuery, setGifQuery] = useState('');
   const [gifs, setGifs] = useState([]);
   const [gifsLoading, setGifsLoading] = useState(false);
 
+  // Loaded sticker collections (`myStickers`, shared `friendsStickers`, and built-in `packs`)
   const [stickersData, setStickersData] = useState({ myStickers: [], friendsStickers: [], packs: [] });
   const [stickersLoading, setStickersLoading] = useState(false);
 
@@ -64,6 +96,9 @@ export default function StickerGifModal({
   const [badgeEmoji, setBadgeEmoji] = useState('😂');
   const [savingSticker, setSavingSticker] = useState(false);
 
+  /**
+   * Fetches trending or query-matched GIFs from the backend GIF proxy endpoint.
+   */
   const loadGifs = useCallback(
     async (q = '') => {
       if (!token) return;
@@ -80,6 +115,9 @@ export default function StickerGifModal({
     [token]
   );
 
+  /**
+   * Fetches custom & built-in sticker packs unless `gifOnly` mode is active.
+   */
   const loadStickers = useCallback(async () => {
     if (!token || gifOnly) return;
     try {
@@ -97,6 +135,7 @@ export default function StickerGifModal({
     }
   }, [token, gifOnly]);
 
+  // Reset creator sub-view on close and refresh GIFs/stickers whenever the modal opens
   useEffect(() => {
     if (!visible) {
       setCreatorOpen(false);
@@ -107,6 +146,9 @@ export default function StickerGifModal({
     if (!gifOnly) loadStickers();
   }, [visible, gifOnly, loadGifs, loadStickers]);
 
+  /**
+   * Launches camera or photo library with a forced 1:1 square crop to source a custom sticker image.
+   */
   async function pickFriendPhotoForSticker(fromCamera) {
     try {
       const fn = fromCamera
@@ -134,6 +176,10 @@ export default function StickerGifModal({
     }
   }
 
+  /**
+   * Uploads the customized sticker (preferring base64 JSON, falling back to multipart FormData)
+   * and marks `isShared: true` so accepted friends can also use it in chat.
+   */
   async function saveCustomSticker() {
     if (!pickedPhoto?.base64 && !pickedPhoto?.uri) {
       Alert.alert('Choose Photo', "Select or snap your friend's photo first!");
@@ -189,6 +235,9 @@ export default function StickerGifModal({
     }
   }
 
+  /**
+   * Prompts for confirmation before deleting one of the current user's custom stickers.
+   */
   async function deleteMySticker(stickerId) {
     Alert.alert('Delete Sticker', 'Remove this custom sticker?', [
       { text: 'Cancel', style: 'cancel' },
@@ -213,6 +262,7 @@ export default function StickerGifModal({
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <SafeAreaView edges={['bottom']} style={[styles.sheet, { backgroundColor: theme.surface }]}>
+          {/* Top Modal Header: Tab Switcher (GIFs / Stickers) or Creator Back Bar */}
           <View style={[styles.header, { borderBottomColor: theme.border }]}>
             {!gifOnly && !creatorOpen ? (
               <View style={[styles.tabToggle, { backgroundColor: theme.surfaceMuted }]}>
@@ -247,12 +297,15 @@ export default function StickerGifModal({
             </TouchableOpacity>
           </View>
 
+          {/* Body: Custom Sticker Creator OR GIF Search Grid OR Sticker Packs */}
           {creatorOpen ? (
+            /* Custom Sticker Maker Form */
             <ScrollView contentContainerStyle={{ padding: 16, gap: 14 }}>
               <Text style={{ color: theme.textMuted, fontSize: 12 }}>
                 Pick a photo of your friend (square crop), add funny caption & emoji, and make your own sticker!
               </Text>
 
+              {/* Live Sticker Preview */}
               <View style={{ alignItems: 'center', marginVertical: 4 }}>
                 {pickedPhoto ? (
                   <CustomStickerGraphic
@@ -274,6 +327,7 @@ export default function StickerGifModal({
                 )}
               </View>
 
+              {/* Gallery / Camera Source Buttons */}
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <TouchableOpacity
                   style={[styles.photoPickBtn, { borderColor: theme.border, backgroundColor: theme.surfaceMuted }]}
@@ -291,6 +345,7 @@ export default function StickerGifModal({
                 </TouchableOpacity>
               </View>
 
+              {/* Frame Shape Selector */}
               <View>
                 <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '800', marginBottom: 6 }}>
                   Sticker Shape / Outline
@@ -319,6 +374,7 @@ export default function StickerGifModal({
                 </ScrollView>
               </View>
 
+              {/* Optional Overlay Text Caption */}
               <TextInput
                 style={[styles.searchInput, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
                 placeholder="Funny caption on sticker (e.g. KYA SCENE?)..."
@@ -328,6 +384,7 @@ export default function StickerGifModal({
                 maxLength={28}
               />
 
+              {/* Corner Emoji Badge Picker */}
               <View>
                 <Text style={{ color: theme.ink, fontSize: 12, fontWeight: '800', marginBottom: 6 }}>
                   Corner Emoji
@@ -356,6 +413,7 @@ export default function StickerGifModal({
                 </ScrollView>
               </View>
 
+              {/* Save Custom Sticker CTA */}
               <TouchableOpacity
                 onPress={saveCustomSticker}
                 disabled={savingSticker}
@@ -368,6 +426,7 @@ export default function StickerGifModal({
               </TouchableOpacity>
             </ScrollView>
           ) : effectiveTab === 'gifs' ? (
+            /* GIF Search & Category Grid */
             <View style={{ flex: 1 }}>
               <View style={{ paddingHorizontal: 14, paddingTop: 10, gap: 8 }}>
                 <View style={[styles.searchRow, { backgroundColor: theme.surfaceMuted, borderColor: theme.border }]}>
@@ -440,6 +499,7 @@ export default function StickerGifModal({
               )}
             </View>
           ) : (
+            /* Stickers Tab: Custom Creator CTA + My Stickers + Friends' Stickers + Built-in Pack */
             <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, gap: 14 }}>
               <TouchableOpacity
                 style={[styles.createCta, { backgroundColor: theme.accent }]}

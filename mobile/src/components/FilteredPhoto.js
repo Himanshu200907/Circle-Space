@@ -1,3 +1,19 @@
+/**
+ * @file FilteredPhoto.js
+ * @description Non-destructive SVG color-grading and lens-stamp renderer for photos across feeds, stories, and previews.
+ *
+ * Layer / Owner: Mobile Media / Creative Lenses (`src/components`)
+ * Key Symbols:
+ *   - `PHOTO_FILTERS` — Exported array of 14 lens presets (Original, Sunlit Glow, Soft Beauty, Day Stamp, White Doodles, 35mm Kodak, DigiCam 05, Retro Cam, B&W Film, etc.).
+ *   - `getGradientSpec` — Maps lens IDs (including legacy aliases like `golden`, `dreamy`, `retro`, `bw`) to SVG gradient stops, vignette opacity, and HUD stamp types.
+ *   - `FilterOverlay` — Renders `react-native-svg` linear/radial color grading, vignette, and optional decorative stamps (`weekday`, `doodle`, `y2k`, `vhs`).
+ *   - `FilteredPhoto` (default export) — Composite `<Image>` + `<FilterOverlay>` wrapper preserving aspect ratio and touch pass-through.
+ *
+ * Data / Render Flow:
+ *   1. Posts and stories store only a lightweight `filter` string ID in SQLite rather than mutating uploaded image bytes.
+ *   2. At render time, `FilteredPhoto` draws the source image and stacks `FilterOverlay` (`pointerEvents="none"`) above it.
+ *   3. `compact={true}` suppresses text/doodle HUD stamps on small thumbnails so only color grading shows.
+ */
 import React from 'react';
 import { View, Image, Text, StyleSheet } from 'react-native';
 import Svg, {
@@ -10,6 +26,7 @@ import Svg, {
   Stop,
 } from 'react-native-svg';
 
+// Ordered filter list rendered in post/story editor lens carousels
 export const PHOTO_FILTERS = [
   { id: 'original', label: 'Original', lens: null },
   // Natural Snapchat-Inspired Aesthetic, Film & Color-Grading Lenses
@@ -28,8 +45,14 @@ export const PHOTO_FILTERS = [
   { id: 'noir', label: '🎬 B&W Film', lens: 'noir' },
 ];
 
+// Weekday lookup matching `Date.prototype.getDay()` indices (0 = Sunday)
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
+/**
+ * Resolves SVG gradient colors, opacities, radial vs. linear mode, vignette strength, and HUD stamp type for a lens ID.
+ * @param {string} lens - Filter identifier (supports current and legacy lens names).
+ * @returns {object|null} Gradient/stamp specification or `null` for `'original'`.
+ */
 function getGradientSpec(lens) {
   switch (lens) {
     case 'sunlit':
@@ -156,16 +179,24 @@ function getGradientSpec(lens) {
   }
 }
 
+/**
+ * Absolute-positioned SVG color wash, vignette, and optional lens stamp layer.
+ * @param {object} props
+ * @param {string} [props.filter='original'] - Filter preset ID.
+ * @param {boolean} [props.compact=false] - Hides text/vector stamps when rendering small preview thumbnails.
+ * @returns {JSX.Element|null}
+ */
 export function FilterOverlay({ filter = 'original', compact = false }) {
   const spec = getGradientSpec(filter);
   if (!spec) return null;
+  // Format live date/day strings for `weekday`, `y2k`, and `vhs` camera HUD stamps
   const now = new Date();
   const dayName = WEEKDAYS[now.getDay()];
   const dateLabel = `${String(now.getDate()).padStart(2, '0')} · ${String(now.getMonth() + 1).padStart(2, '0')} · ${String(now.getFullYear()).slice(-2)}`;
 
   return (
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-      {/* Smooth Natural Gradient Color Grading */}
+      {/* Smooth Natural Gradient Color Grading + Edge Vignette */}
       <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} preserveAspectRatio="none">
         <Defs>
           {spec.radial ? (
@@ -245,6 +276,15 @@ export function FilterOverlay({ filter = 'original', compact = false }) {
   );
 }
 
+/**
+ * Renders an image with a non-destructive SVG filter overlay stacked on top.
+ * @param {object} props
+ * @param {string} props.uri - Image URI passed to React Native `<Image>`.
+ * @param {string} [props.filter='original'] - Lens preset ID from `PHOTO_FILTERS`.
+ * @param {object|Array} [props.style] - Container dimensions and border radius styles.
+ * @param {'cover'|'contain'|'stretch'|'center'} [props.resizeMode='cover'] - Image resize mode.
+ * @returns {JSX.Element}
+ */
 export default function FilteredPhoto({ uri, filter = 'original', style, resizeMode = 'cover' }) {
   return (
     <View style={[styles.wrap, style]}>
@@ -254,6 +294,9 @@ export default function FilteredPhoto({ uri, filter = 'original', style, resizeM
   );
 }
 
+/**
+ * Container clipping and HUD stamp typography styles.
+ */
 const styles = StyleSheet.create({
   wrap: { overflow: 'hidden', position: 'relative' },
   img: { width: '100%', height: '100%' },

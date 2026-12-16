@@ -1,3 +1,21 @@
+/**
+ * @file App.js
+ * @description Root entry point for the FriendSpace mobile application.
+ *
+ * Layer / Owner: Mobile App Shell & Navigation Root (React Native / Expo).
+ * Key Symbols:
+ *   - `MainTabs`: Bottom tab navigator (Home, Camera, Messages, Profile).
+ *   - `RootNavigator`: Auth-gated stack navigator + global live game invite modal.
+ *   - `App`: Top-level provider tree (`SafeAreaProvider` -> `ThemeProvider` -> `AuthProvider`) and custom font loader.
+ *
+ * Step-by-Step Boot & Navigation Flow:
+ *   1. `App` loads all Google font families used by the story/post text editor via `useFonts`.
+ *   2. `ThemeProvider` and `AuthProvider` hydrate saved theme preference and JWT session from AsyncStorage.
+ *   3. While `AuthProvider` verifies `/api/auth/me`, `RootNavigator` displays a branded splash screen;
+ *      if the server takes >3.5s (e.g., Render cold start), a "Switch Account / Back to Login" escape hatch appears.
+ *   4. Once resolved, unauthenticated users see `LoginScreen`; authenticated users enter `MainTabs`
+ *      and stack routes (`GroupDetail`, `DirectChat`, `CreateGroup`), plus an overlay modal for live game invites.
+ */
 import React from 'react';
 import { ActivityIndicator, Modal, Text, TouchableOpacity, View } from 'react-native';
 import {
@@ -44,13 +62,19 @@ import CreateGroupScreen from './src/screens/CreateGroupScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
 import GroupDetailScreen from './src/screens/GroupDetailScreen';
 
+// Root stack navigator (handles Auth vs MainTabs + pushed detail screens) and bottom tab navigator
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
 
+/**
+ * Renders the authenticated bottom tab bar (`Home`, `Camera`, `Messages`, `Profile`)
+ * with dynamic theme styling, safe-area bottom padding, and unread message badge.
+ */
 function MainTabs() {
   const { theme } = useTheme();
   const { unreadChatCount } = useAuth();
   const insets = useSafeAreaInsets();
+  // Ensure at least 16px bottom clearance on devices without a gesture bar inset
   const bottomSpace = Math.max(insets.bottom, 16);
 
   return (
@@ -82,6 +106,7 @@ function MainTabs() {
         },
         tabBarActiveTintColor: theme.accent,
         tabBarInactiveTintColor: theme.textMuted,
+        // Map each tab route to filled (active) or outlined (inactive) Ionicons
         tabBarIcon: ({ focused, color }) => {
           const icons = {
             Home: focused ? 'home' : 'home-outline',
@@ -93,8 +118,11 @@ function MainTabs() {
         },
       })}
     >
+      {/* Social feed + 24h stories */}
       <Tab.Screen name="Home" component={HomeScreen} options={{ headerShown: false }} />
+      {/* Retro camera, filters, music & story/post publisher */}
       <Tab.Screen name="Camera" component={CameraScreen} options={{ headerShown: false }} />
+      {/* Direct messages, group chats & friend requests */}
       <Tab.Screen
         name="Messages"
         component={ChatsScreen}
@@ -104,18 +132,26 @@ function MainTabs() {
           tabBarBadgeStyle: { backgroundColor: theme.accent, color: '#fff', fontSize: 10 },
         }}
       />
+      {/* Personal profile grid, theme picker, Pro upgrade & settings */}
       <Tab.Screen name="Profile" component={ProfileScreen} options={{ headerShown: false }} />
     </Tab.Navigator>
   );
 }
 
+// Imperative navigation ref so modals outside screen props can navigate directly
 const navigationRef = createNavigationContainerRef();
 
+/**
+ * Auth-aware root navigator managing splash/cold-start recovery, login vs main app stack,
+ * and the global real-time "Dive into Old Memories" game invitation modal.
+ */
 function RootNavigator() {
   const { user, loading, logout, pendingGameInvite, clearPendingGameInvite } = useAuth();
   const { theme } = useTheme();
+  // Becomes true after 3.5s of loading to inform the user of server wake-up and offer logout escape
   const [slowBoot, setSlowBoot] = React.useState(false);
 
+  // Trigger cold-start recovery UI if initial session hydration exceeds 3.5 seconds
   React.useEffect(() => {
     if (!loading) {
       setSlowBoot(false);
@@ -125,6 +161,7 @@ function RootNavigator() {
     return () => clearTimeout(timer);
   }, [loading]);
 
+  // Adapt React Navigation's theme object to match the active custom ThemeContext palette
   const navTheme = {
     ...(theme.isDark ? DarkTheme : DefaultTheme),
     colors: {
@@ -139,6 +176,7 @@ function RootNavigator() {
 
   if (loading) {
     return (
+      /* Branded boot splash while AsyncStorage + /api/auth/me verify the cached session */
       <View style={{ flex: 1, backgroundColor: theme.bg, justifyContent: 'center', alignItems: 'center', gap: 16, padding: 24 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
           <BrandLogo size={48} />
@@ -146,6 +184,7 @@ function RootNavigator() {
         </View>
         <ActivityIndicator size="large" color={theme.accent} style={{ marginTop: 8 }} />
         {slowBoot && (
+          /* Cold-start recovery prompt with 1-tap logout to unblock stuck sessions */
           <View style={{ alignItems: 'center', gap: 10, marginTop: 8 }}>
             <Text style={{ color: theme.textMuted, fontSize: 12, textAlign: 'center' }}>
               Waking up server &amp; verifying session…
@@ -171,6 +210,9 @@ function RootNavigator() {
     );
   }
 
+  /**
+   * Accepts an incoming live memory-game invite and deep-links straight into the host group.
+   */
   function handleAcceptGameInvite() {
     const inv = pendingGameInvite;
     clearPendingGameInvite();
@@ -186,6 +228,7 @@ function RootNavigator() {
 
   return (
     <>
+      {/* Primary Navigation Container */}
       <NavigationContainer ref={navigationRef} theme={navTheme}>
         <StatusBar style={theme.isDark ? 'light' : 'dark'} />
         <Stack.Navigator
@@ -198,6 +241,7 @@ function RootNavigator() {
           }}
         >
           {user ? (
+            /* Authenticated Application Stack */
             <>
               <Stack.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
               <Stack.Screen name="GroupDetail" component={GroupDetailScreen} options={{ headerShown: false }} />
@@ -205,11 +249,13 @@ function RootNavigator() {
               <Stack.Screen name="CreateGroup" component={CreateGroupScreen} options={{ title: 'New Group' }} />
             </>
           ) : (
+            /* Unauthenticated Onboarding / Auth Screen */
             <Stack.Screen name="Login" component={LoginScreen} options={{ headerShown: false }} />
           )}
         </Stack.Navigator>
       </NavigationContainer>
 
+      {/* Global Live Memory-Game Invitation Modal (triggered via Socket.IO `memory_game_invite`) */}
       <Modal
         visible={Boolean(user && pendingGameInvite)}
         transparent
@@ -305,7 +351,12 @@ function RootNavigator() {
   );
 }
 
+/**
+ * Root exported component: preloads custom creative fonts and wraps the app
+ * in SafeArea, Theme, and Auth context providers.
+ */
 export default function App() {
+  // Load bundled Google fonts asynchronously for story text overlays & creative headers
   useFonts({
     GreatVibes_400Regular,
     DancingScript_700Bold,

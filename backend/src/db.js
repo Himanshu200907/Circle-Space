@@ -1,16 +1,67 @@
+/**
+ * @fileoverview SQLite Database Initialization, Schema Definition, Migrations, Indexes & Demo Seeding
+ *
+ * Purpose:
+ *   Configures the embedded `node:sqlite` (`DatabaseSync`) instance backed by `circlespace.db`,
+ *   enforces relational integrity (foreign keys) and write concurrency (WAL mode), creates all
+ *   core relational tables, applies idempotent column migrations, builds query indexes, and
+ *   seeds demo NPC accounts when the database is empty.
+ *
+ * Layer / Owner:
+ *   Data Access Layer (Backend Persistence) — imported across all route modules and `server.js`.
+ *
+ * Key Tables & Symbols:
+ *   - Core Identity & Social Graph: `users`, `friendships`, `user_follows`
+ *   - Groups & Real-time Collaboration: `groups`, `group_members`, `messages`, `photos`,
+ *     `photo_reactions`, `plans`, `plan_rsvps`, `polls`, `poll_votes`, `group_read_state`
+ *   - Direct Messaging: `direct_messages`, `dm_conversation_settings`, `dm_read_state`
+ *   - Personal Feed, Stories & Notifications: `personal_posts`, `post_likes`, `post_comments`,
+ *     `post_comment_likes`, `stories`, `story_recipients`, `story_views`, `story_reactions`,
+ *     `story_replies`, `story_comments`, `story_mentions`, `tag_notifications`, `stickers`
+ *   - Exported Symbols: `seedDemoNpcs(targetDb)`, default export `db` (`DatabaseSync`)
+ *
+ * Step-by-Step Initialization Flow:
+ *   1. Resolve `__dirname` and open/create `circlespace.db` via `DatabaseSync`.
+ *   2. Enable `PRAGMA foreign_keys = ON` (cascade deletes) and `PRAGMA journal_mode = WAL`.
+ *   3. Execute `CREATE TABLE IF NOT EXISTS` DDL for all 27 application tables.
+ *   4. Run incremental `ALTER TABLE ... ADD COLUMN` migrations inside a try/catch loop.
+ *   5. Create B-tree performance indexes (`CREATE INDEX IF NOT EXISTS`) on hot lookup columns.
+ *   6. Invoke `seedDemoNpcs(db)` once on startup if `users` table has 0 rows.
+ */
+
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Resolve ESM directory path and open the persistent SQLite database file
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dbPath = path.join(__dirname, '..', 'circlespace.db');
 
 const db = new DatabaseSync(dbPath);
 
 // Enable foreign keys and WAL mode for better concurrency
+// - foreign_keys = ON ensures ON DELETE CASCADE automatically cleans up child rows
+// - journal_mode = WAL allows concurrent reads while writes are occurring
 db.exec('PRAGMA foreign_keys = ON;');
 db.exec('PRAGMA journal_mode = WAL;');
 
+/**
+ * Core Schema Initialization (27 tables across 4 domains):
+ *   1. Identity & Social Graph: `users`, `friendships`, `user_follows`
+ *      - Friendships support directional pending requests and mutual accepted friendships.
+ *      - `user_follows` stores one-way public-account follows.
+ *   2. Private Group Spaces: `groups`, `group_members`, `messages`, `photos`, `photo_reactions`,
+ *      `plans`, `plan_rsvps`, `polls`, `poll_votes`, `group_read_state`
+ *      - `group_members` enforces role-based membership (`admin` / `member`) with UNIQUE(group_id, user_id).
+ *      - All child artifacts cascade-delete when a group or user is removed.
+ *   3. Direct Messaging: `direct_messages`, `dm_conversation_settings`, `dm_read_state`
+ *      - `dm_conversation_settings` normalizes pair order via `(user_low_id, user_high_id)`.
+ *   4. Personal Posts, 24h Stories & Stickers: `personal_posts`, `stories`, `post_likes`,
+ *      `story_recipients`, `story_views`, `story_reactions`, `story_replies`, `story_comments`,
+ *      `story_mentions`, `post_comments`, `tag_notifications`, `stickers`, `post_comment_likes`
+ *      - Stories default to 24-hour expiration (`datetime('now', '+24 hours')`).
+ *      - `story_recipients` restricts Close Friends (`is_private = 1`) stories to selected viewers.
+ */
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -320,7 +371,14 @@ db.exec(`
   );
 `);
 
-// Safe incremental migrations for existing databases
+// =========================================================================
+// INCREMENTAL SCHEMA MIGRATIONS (IDEMPOTENT COLUMN ADDITIONS)
+// =========================================================================
+// Safe incremental migrations for existing databases:
+//   - Profile enhancements: avatar_url, bio, birthday, status_text, auth_provider, is_public, profile_song*
+//   - Group streaks & themes: avatar_url, streak_count, last_photo_date, chat_bg_url
+//   - Rich media, audio trim & transform metadata on stories/posts: media_type, song_*, media_items_json, media_transform
+//   - Shared items, locations, stickers & threaded comments in DMs/group chats/posts
 const migrations = [
   "ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''",
@@ -391,6 +449,10 @@ const migrations = [
   "ALTER TABLE direct_messages ADD COLUMN shared_profile_username TEXT NOT NULL DEFAULT ''",
 ];
 
+/**
+ * Apply each migration sequentially. SQLite throws an error if a column already exists;
+ * catching and ignoring that error makes startup migrations safely idempotent across restarts.
+ */
 for (const sql of migrations) {
   try {
     db.exec(sql);
@@ -399,7 +461,12 @@ for (const sql of migrations) {
   }
 }
 
+// =========================================================================
+// PERFORMANCE INDEXES FOR HOT QUERIES
+// =========================================================================
 // Performance indexes for hot queries (feed, stories, search, DMs, group chat, unread badges)
+// Composite & descending indexes accelerate friend lookups, paginated chat history,
+// active story expiration filtering, collaboration checks, and unread tag notifications.
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_friendships_req_status ON friendships(requester_id, status);
   CREATE INDEX IF NOT EXISTS idx_friendships_addr_status ON friendships(addressee_id, status);
@@ -418,10 +485,20 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_tag_notif_target ON tag_notifications(target_user_id, is_read);
 `);
 
+/**
+ * Seeds initial demo NPC accounts, sample stories, sample personal posts, and initial
+ * accepted friendships into an empty database so first-time evaluation has realistic
+ * public & private profiles, discoverable suggestions, and live feed content.
+ *
+ * @param {DatabaseSync} [targetDb=db] - SQLite database instance to seed.
+ * @returns {boolean} `true` if demo NPCs were inserted; `false` if users already existed.
+ */
 export function seedDemoNpcs(targetDb = db) {
+  // Guard: only seed when the users table is completely empty
   const existingUsers = targetDb.prepare('SELECT COUNT(*) AS c FROM users').get().c;
   if (existingUsers > 0) return false;
 
+  // Mix of public (isPublic: 1) and private (isPublic: 0) demo profiles for testing privacy gates
   const npcs = [
     {
       name: 'Aarav',
@@ -537,6 +614,7 @@ export function seedDemoNpcs(targetDb = db) {
     },
   ];
 
+  // Precompile parameterized statements for fast batch insertion of demo records
   const insertUser = targetDb.prepare(
     `INSERT INTO users (name, username, email, password_hash, avatar_color, avatar_url, bio, is_public, invite_code)
      VALUES (?, ?, ?, 'demo_npc_locked', ?, ?, ?, ?, ?)`
@@ -550,6 +628,7 @@ export function seedDemoNpcs(targetDb = db) {
      VALUES (?, ?, 'image', ?, 'original', 'photo')`
   );
 
+  // Insert each NPC user along with their optional starter story and personal post
   const createdIds = [];
   for (const n of npcs) {
     const res = insertUser.run(n.name, n.username, n.email, n.color, n.avatar, n.bio, n.isPublic, n.invite);
@@ -572,6 +651,7 @@ export function seedDemoNpcs(targetDb = db) {
   return true;
 }
 
+// Run demo seed check immediately when db.js is first imported
 seedDemoNpcs(db);
 
 export default db;

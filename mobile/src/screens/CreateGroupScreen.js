@@ -1,3 +1,18 @@
+/**
+ * @file CreateGroupScreen.js
+ * @description Two-step wizard screen for creating a new FriendSpace group (Space Details -> Add Friends).
+ * @layer Mobile Screen (mobile/src/screens)
+ *
+ * Key Symbols & API Calls:
+ * - `CreateGroupScreen` (default): Stack screen enforcing Free-tier group limits (handling `err.upgradeRequired`).
+ * - `loadFriends()`: Fetches `GET /api/friends` so only accepted friends are selectable during creation.
+ * - `handleCreate()`: Calls `POST /api/groups` with `{ name, description, category, memberIds }`,
+ *   optionally uploads cover avatar via `POST /api/groups/:id/avatar`, and replaces route with `GroupDetail`.
+ *
+ * User Flow:
+ * Step 1: Pick optional cover photo, enter space name/description, choose category -> tap Next.
+ * Step 2: Filter & toggle accepted friends -> tap Create (or Skip & Create) -> navigates into new group.
+ */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
@@ -17,24 +32,35 @@ import { useTheme } from '../context/ThemeContext';
 import ScreenBackground from '../components/ScreenBackground';
 import Avatar from '../components/Avatar';
 
+// Predefined group category tags shown as selectable chips in Step 1
 const CATEGORIES = ['College', 'School', 'Trip', 'Project', 'Friends'];
 
+/**
+ * Two-step wizard for creating a group circle and inviting initial accepted friends.
+ * @param {object} props
+ * @param {object} props.navigation - React Navigation stack object.
+ */
 export default function CreateGroupScreen({ navigation }) {
   const { token } = useAuth();
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
 
+  // Step 1 (Space Details) & Step 2 (Add Friends) form state
   const [step, setStep] = useState(1); // 1: Space Details, 2: Add Friends Page
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('College');
   const [coverAsset, setCoverAsset] = useState(null);
 
+  // Accepted friends list, search filter, selected invitees, and submit lock
   const [friends, setFriends] = useState([]);
   const [friendSearch, setFriendSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState([]);
   const [creating, setCreating] = useState(false);
 
+  /**
+   * Loads the current user's accepted friends so Step 2 only allows adding connected friends.
+   */
   const loadFriends = useCallback(async () => {
     try {
       const data = await apiFetch('/api/friends', { token });
@@ -44,16 +70,21 @@ export default function CreateGroupScreen({ navigation }) {
     }
   }, [token]);
 
+  // Fetch friends list on mount
   useEffect(() => {
     loadFriends();
   }, [loadFriends]);
 
+  // Keep native header title synced with current wizard step
   useEffect(() => {
     navigation.setOptions({
       title: step === 1 ? 'Create Space (1/2)' : 'Add Friends (2/2)',
     });
   }, [step, navigation]);
 
+  /**
+   * Opens gallery picker with 1:1 crop to choose an optional group cover icon.
+   */
   async function pickCoverPhoto() {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) return;
@@ -69,12 +100,18 @@ export default function CreateGroupScreen({ navigation }) {
     }
   }
 
+  /**
+   * Toggles a friend's user ID in the initial group-member selection list.
+   */
   function toggleFriend(id) {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
   }
 
+  /**
+   * Validates that a non-empty Space Name was entered before advancing to Step 2.
+   */
   function goToStep2() {
     if (!name.trim()) {
       Alert.alert('Space Name Required', 'Please enter a name for your group.');
@@ -83,6 +120,10 @@ export default function CreateGroupScreen({ navigation }) {
     setStep(2);
   }
 
+  /**
+   * Creates the group on the server, uploads the optional cover avatar, and navigates to `GroupDetail`.
+   * Prompts upgrade to Pro if the user hits the Free-tier group creation limit (`err.upgradeRequired`).
+   */
   async function handleCreate() {
     try {
       setCreating(true);
@@ -123,6 +164,7 @@ export default function CreateGroupScreen({ navigation }) {
     }
   }
 
+  // Filter accepted friends by display name or @username
   const filteredFriends = friends.filter(
     (f) =>
       f.name.toLowerCase().includes(friendSearch.toLowerCase()) ||
@@ -132,13 +174,16 @@ export default function CreateGroupScreen({ navigation }) {
   return (
     <ScreenBackground>
       {step === 1 ? (
+        /* Step 1: Group Cover Photo, Name, Description & Category */
         <ScrollView contentContainerStyle={styles.content}>
+          {/* 2-Step Progress Indicator */}
           <View style={styles.stepIndicator}>
             <View style={[styles.stepDot, { backgroundColor: theme.accent }]} />
             <View style={[styles.stepLine, { backgroundColor: theme.border }]} />
             <View style={[styles.stepDot, { backgroundColor: theme.border }]} />
           </View>
 
+          {/* Optional Cover Avatar Picker */}
           <TouchableOpacity style={styles.photoPicker} onPress={pickCoverPhoto}>
             <Avatar
               name={name || 'S'}
@@ -204,7 +249,9 @@ export default function CreateGroupScreen({ navigation }) {
           </TouchableOpacity>
         </ScrollView>
       ) : (
+        /* Step 2: Search & Multi-Select Accepted Friends + Create Action Bar */
         <View style={{ flex: 1 }}>
+          {/* Friend Search Header */}
           <View style={[styles.searchBox, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
             <Text style={{ color: theme.ink, fontSize: 16, fontWeight: '800', marginBottom: 8 }}>
               Which friends do you want to add to "{name}"?
@@ -224,6 +271,7 @@ export default function CreateGroupScreen({ navigation }) {
             </Text>
           </View>
 
+          {/* Selectable Friends List */}
           <ScrollView contentContainerStyle={{ padding: 16 }}>
             {filteredFriends.length === 0 ? (
               <View style={[styles.emptyCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -268,6 +316,7 @@ export default function CreateGroupScreen({ navigation }) {
             )}
           </ScrollView>
 
+          {/* Bottom Back / Create Footer */}
           <View
             style={[
               styles.bottomBar,

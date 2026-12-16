@@ -1,3 +1,22 @@
+/**
+ * @file LoginScreen.js
+ * @description Onboarding overview, Email/Password sign-in/registration, and Google OAuth flows.
+ *
+ * Layer / Owner: Mobile Auth / Onboarding Screen (`src/screens/LoginScreen.js`).
+ * Key Symbols:
+ *   - `GoogleLogo`: Inline SVG Google "G" brand mark.
+ *   - `LoginScreen`: Multi-mode screen (`overview` | `login` | `register`) with 3-tier Google OAuth support.
+ *
+ * Step-by-Step Auth Flow:
+ *   1. On mount, fires a silent `/api/health` request to pre-warm Render before the user taps Sign In,
+ *      loads saved Gmail fallback accounts from AsyncStorage, and starts the floating Polaroid animation.
+ *   2. Users start on the `overview` landing view and switch to `register` ("Get Started") or `login`.
+ *   3. Email/Password submit validates birthdate (for registration) and calls `login()` or `register()`.
+ *   4. Google sign-in tries: (a) backend-hosted OAuth (`/api/auth/google/config` -> `/start`),
+ *      (b) direct implicit browser OAuth if `EXPO_PUBLIC_GOOGLE_CLIENT_ID` is set, or
+ *      (c) local Google-style account chooser fallback for college demos without OAuth credentials.
+ *   5. New Google sign-ups open `googleSignupModal` to collect username, birthdate, and password.
+ */
 import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
@@ -26,9 +45,12 @@ import { getGoogleClientId, getServerUrl, setServerUrl } from '../config';
 import ScreenBackground from '../components/ScreenBackground';
 import BrandLogo, { BrandWordmark } from '../components/BrandLogo';
 
+// Completes any pending WebBrowser OAuth redirect session on app resume
 WebBrowser.maybeCompleteAuthSession();
+// AsyncStorage key caching up to 5 Gmail entries for the local fallback account chooser
 const SAVED_GMAILS_KEY = 'circlespace_saved_gmails';
 
+/** Multi-color SVG Google "G" icon used on OAuth buttons and sheet header. */
 function GoogleLogo({ size = 18 }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24">
@@ -52,10 +74,16 @@ function GoogleLogo({ size = 18 }) {
   );
 }
 
+/**
+ * Onboarding and authentication screen supporting Overview landing page,
+ * standard Login/Register, Google OAuth, and dev-only server URL configuration.
+ */
 export default function LoginScreen() {
   const { login, register, loginWithGoogle, completeGoogleSignup, loginWithToken } = useAuth();
   const { theme } = useTheme();
+  // Active sub-view inside the single screen to avoid stack flicker
   const [screenMode, setScreenMode] = useState('overview'); // 'overview' | 'login' | 'register'
+  // Standard login/register form state
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [birthday, setBirthday] = useState('');
@@ -79,12 +107,15 @@ export default function LoginScreen() {
   const [showAddGoogleForm, setShowAddGoogleForm] = useState(false);
   const [googleName, setGoogleName] = useState('');
   const [googleEmail, setGoogleEmail] = useState('');
+  // Dev-only server URL override modal state
   const [serverModal, setServerModal] = useState(false);
   const [serverInput, setServerInput] = useState(getServerUrl());
 
+  // Continuous vertical float animation for the overview Polaroid stage
   const floatAnim = useRef(new Animated.Value(0)).current;
   const isRegister = screenMode === 'register';
 
+  // Mount effect: warm backend, load saved Gmail list, and start looping float animation
   useEffect(() => {
     // Pre-warm backend server immediately on Login screen so Render wakes up before user taps Sign In
     fetch(`${getServerUrl()}/api/health`).catch(() => {});
@@ -127,6 +158,7 @@ export default function LoginScreen() {
     return () => sub.remove();
   }, [screenMode, googleModal]);
 
+  /** Persists a custom backend URL for local Wi-Fi testing (accessible in `__DEV__`). */
   async function handleSaveServer() {
     const updated = await setServerUrl(serverInput);
     setServerInput(updated);
@@ -134,6 +166,7 @@ export default function LoginScreen() {
     Alert.alert('Server Updated', `Connected to ${updated}`);
   }
 
+  /** Submits email/password login or registration form after validating required birthdate. */
   async function handleSubmit() {
     try {
       setBusy(true);
@@ -153,6 +186,7 @@ export default function LoginScreen() {
     }
   }
 
+  /** Fetches the provisional Google user profile and opens the profile-completion sheet. */
   async function openGoogleSignupCompletion(jwtToken, fallbackName = '') {
     try {
       const me = await apiFetch('/api/auth/me', { token: jwtToken });
@@ -167,6 +201,7 @@ export default function LoginScreen() {
     }
   }
 
+  /** Saves username, birthdate, and local password for a newly registered Google user. */
   async function submitGoogleSignupCompletion() {
     if (!gSignupName.trim() || !gSignupUsername.trim() || !gSignupBirthday.trim() || !gSignupPassword) {
       Alert.alert('All Fields Required', 'Please enter your Full Name, Username, Birthdate, and Password.');
@@ -188,6 +223,7 @@ export default function LoginScreen() {
     }
   }
 
+  /** Caches up to 5 recently used Gmail accounts in AsyncStorage for the fallback chooser. */
   async function rememberGmail(gmail, displayName) {
     const clean = gmail.trim().toLowerCase();
     const updated = [
@@ -199,6 +235,7 @@ export default function LoginScreen() {
     await AsyncStorage.setItem(SAVED_GMAILS_KEY, JSON.stringify(updated));
   }
 
+  /** Removes a saved Gmail entry from the local fallback chooser. */
   async function removeSavedGmail(emailToRemove) {
     const updated = savedGmails.filter((g) => g.email !== emailToRemove);
     setSavedGmails(updated);
@@ -206,9 +243,16 @@ export default function LoginScreen() {
     await AsyncStorage.setItem(SAVED_GMAILS_KEY, JSON.stringify(updated));
   }
 
+  /**
+   * Orchestrates Google sign-in / sign-up across 3 fallback tiers:
+   *   1. Backend-configured OAuth (`/api/auth/google/config` -> `/start` WebBrowser session).
+   *   2. Direct Google OAuth implicit flow if client ID is configured locally.
+   *   3. Local Gmail chooser modal when no OAuth client ID is available.
+   */
   async function handleGooglePress() {
     try {
       setBusy(true);
+      // Tier 1: Server-driven Google OAuth flow
       const oauthCfg = await apiFetch('/api/auth/google/config').catch(() => null);
       if (oauthCfg?.enabled) {
         const redirectUri = AuthSession.makeRedirectUri({ path: 'auth' });
@@ -228,6 +272,7 @@ export default function LoginScreen() {
             return;
           }
         }
+        // Warn developer when OAuth callback points to localhost over Wi-Fi without adb reverse
         if (result.type === 'dismiss' && oauthCfg.callbackNeedsLocalhost) {
           Alert.alert(
             'Google Callback Blocked on Wi-Fi',
@@ -240,8 +285,10 @@ export default function LoginScreen() {
         }
       }
 
+      // Tier 2: Client-side Google OAuth using EXPO_PUBLIC_GOOGLE_CLIENT_ID
       const clientId = getGoogleClientId();
       if (!clientId) {
+        // Tier 3: Open local Gmail account chooser fallback
         setShowAddGoogleForm(savedGmails.length === 0);
         setGoogleModal(true);
         return;
@@ -288,6 +335,7 @@ export default function LoginScreen() {
     }
   }
 
+  /** Completes login or sign-up using an account selected from the fallback Gmail chooser. */
   async function signInGmailAccount(targetEmail, targetName) {
     if (!targetEmail.trim() || !targetEmail.includes('@')) {
       Alert.alert('Valid Gmail Required', 'Please enter a valid Google email address.');
@@ -314,6 +362,7 @@ export default function LoginScreen() {
     }
   }
 
+  // Returns accent border color when the given input field has focus
   const inputBorder = (field) => (focusedField === field ? theme.accent : theme.border);
 
   return (
@@ -410,6 +459,7 @@ export default function LoginScreen() {
                   </View>
                 </Animated.View>
 
+                {/* Overview Primary & Secondary CTAs */}
                 <View style={styles.overviewActions}>
                   <TouchableOpacity
                     style={[styles.continueBtn, { backgroundColor: theme.primary }]}

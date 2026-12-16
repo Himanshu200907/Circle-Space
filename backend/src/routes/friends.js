@@ -1,3 +1,33 @@
+/**
+ * @fileoverview Social Graph, Friendships, Follows, Profile Inspection & Profile Sharing Routes
+ *
+ * Purpose:
+ *   Manages FriendSpace's hybrid social model combining Instagram-style public one-way
+ *   follows (`user_follows`), private follow requests (`friendships` pending/accepted),
+ *   mutual friend discovery/suggestions, QR/invite-code connecting, privacy-gated profile
+ *   inspection, and sharing profiles into DM or Group Chats.
+ *
+ * Layer / Owner:
+ *   Route Controller Layer (`/api/friends`) — mounted in `server.js`.
+ *
+ * Key Routes & Symbols:
+ *   - `GET /`: Lists accepted friends plus incoming & outgoing pending requests.
+ *   - `GET /search`, `GET /suggestions`: Ranked user search & mutual-friend suggestions.
+ *   - `GET /user/:userId`, `GET /user/:userId/connections`: Privacy-gated profile & follower lists.
+ *   - `POST /request`, `POST /respond`, `DELETE /:targetUserId`: Follow/friend lifecycle.
+ *   - `POST /invite/:code`, `GET /by-username/:username`: Invite link & QR code lookups.
+ *   - `POST /user/:targetUserId/share`: Forwards a profile card to DM or Group Chat via Socket.IO.
+ *   - Helpers: `countVisibleStories`, `getDirectionalCounts`, `getPairRelation`.
+ *
+ * Step-by-Step Social Graph Rules:
+ *   - Public account follow (`is_public = 1`): Immediately inserts into `user_follows`. If the
+ *     target already followed the caller, upgrades the pair into an accepted mutual `friendships` row.
+ *   - Private account follow (`is_public = 0`): Inserts a `pending` row in `friendships` requiring
+ *     explicit `accept`/`reject` via `/respond`.
+ *   - Viewing private profiles (`is_public = 0`) hides `posts`, `stories`, and `connections`
+ *     unless `relationStatus === 'friends'` or `'self'`.
+ */
+
 import express from 'express';
 import db from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
@@ -6,10 +36,20 @@ import { areAcceptedFriends, getDmRoomId } from './dm.js';
 
 const router = express.Router();
 
+// =========================================================================
+// FRIEND LISTS & PENDING REQUESTS
+// =========================================================================
+
+/**
+ * GET /api/friends
+ * Returns the caller's accepted mutual friends (sorted alphabetically) alongside
+ * incoming and outgoing pending follow/friend requests.
+ */
 // List accepted friends + incoming & outgoing requests
 router.get('/', authenticateToken, (req, res) => {
   const userId = req.user.id;
 
+  // Resolve the "other" user ID dynamically depending on whether caller was requester or addressee
   const friends = db
     .prepare(
       `SELECT u.id, u.name, u.username, u.avatar_color, u.avatar_url, u.bio, u.status_text, u.subscription_tier, f.id AS friendship_id, f.created_at
@@ -43,7 +83,22 @@ router.get('/', authenticateToken, (req, res) => {
   res.json({ friends, incomingRequests, outgoingRequests });
 });
 
+// =========================================================================
+// USER SEARCH, STORY VISIBILITY & SUGGESTIONS
+// =========================================================================
+
+/**
+ * Counts how many unexpired stories belonging to `targetId` the `viewerId` is allowed to see,
+ * respecting account privacy (`isPublic`), friendship status, and Close Friends (`story_recipients`).
+ *
+ * @param {number} targetId
+ * @param {boolean} isPublic
+ * @param {string} relationStatus
+ * @param {number} viewerId
+ * @returns {number}
+ */
 function countVisibleStories(targetId, isPublic, relationStatus, viewerId) {
+  // Private accounts never expose story ring indicators to non-friends
   if (!isPublic && relationStatus !== 'friends' && relationStatus !== 'self') {
     return 0;
   }
@@ -63,9 +118,15 @@ function countVisibleStories(targetId, isPublic, relationStatus, viewerId) {
   return row?.c || 0;
 }
 
+/**
+ * GET /api/friends/search?q=...
+ * Searches other users by partial `@username`, display name, exact numeric user ID, or
+ * exact invite code, ranking exact matches first and attaching live relation & story status.
+ */
 // Search users by @username, name, numeric user ID, or invite code
 router.get('/search', authenticateToken, (req, res) => {
   const rawQuery = (req.query.q || '').trim().toLowerCase();
+  // Strip leading @ or # so `@aarav` and `#12` match cleanly
   const cleanQuery = rawQuery.replace(/^[@#]+/, '');
   if (!cleanQuery) {
     return res.json({ users: [] });
@@ -118,10 +179,16 @@ router.get('/search', authenticateToken, (req, res) => {
   res.json({ users: enriched });
 });
 
+/**
+ * GET /api/friends/suggestions
+ * Suggests up to 30 users the caller is not yet connected to or following, using batched
+ * SQL `IN (...)` queries to compute mutual friend counts/names and active story rings without N+1 queries.
+ */
 // Suggest non-friends sorted by mutual friends count (batched queries instead of N+1)
 router.get('/suggestions', authenticateToken, (req, res) => {
   const userId = req.user.id;
 
+  // Load caller's accepted friend IDs into an in-memory Set for O(1) mutual checks
   const myFriendRows = db
     .prepare(
       `SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END AS fid
@@ -131,6 +198,7 @@ router.get('/suggestions', authenticateToken, (req, res) => {
     .all(userId, userId, userId);
   const myFriendSet = new Set(myFriendRows.map((r) => Number(r.fid)));
 
+  // Exclude self, accepted/pending friendships, and already-followed public accounts
   const candidates = db
     .prepare(
       `SELECT u.id, u.name, u.username, u.avatar_color, u.avatar_url, u.bio, u.is_public
@@ -213,10 +281,22 @@ router.get('/suggestions', authenticateToken, (req, res) => {
     };
   });
 
+  // Prioritize candidates with the most mutual friends, then newest user IDs
   suggestions.sort((a, b) => b.mutual_count - a.mutual_count || b.id - a.id);
   res.json({ suggestions });
 });
 
+// =========================================================================
+// RELATIONSHIP STATE & PROFILE INSPECTION
+// =========================================================================
+
+/**
+ * Computes deduplicated `followersCount` and `followingCount` for a user by unioning
+ * mutual accepted `friendships` with directional `user_follows` rows.
+ *
+ * @param {number} userId
+ * @returns {{ followersCount: number, followingCount: number }}
+ */
 function getDirectionalCounts(userId) {
   const followersCount = db
     .prepare(
@@ -243,6 +323,13 @@ function getDirectionalCounts(userId) {
   return { followersCount, followingCount };
 }
 
+/**
+ * Resolves the exact relationship state between `viewerId` and `targetId`.
+ *
+ * @param {number} viewerId
+ * @param {number} targetId
+ * @returns {{ relationStatus: 'self'|'friends'|'sent'|'received'|'following'|'follows_you'|'none', friendshipId: number|null }}
+ */
 function getPairRelation(viewerId, targetId) {
   if (viewerId === targetId) return { relationStatus: 'self', friendshipId: null };
   const rel = db
@@ -262,6 +349,7 @@ function getPairRelation(viewerId, targetId) {
     }
   }
 
+  // Fallback to one-way follow graph (`user_follows`) when no active friendship row exists
   const iFollow = db
     .prepare('SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?')
     .get(viewerId, targetId);
@@ -275,6 +363,12 @@ function getPairRelation(viewerId, targetId) {
   return { relationStatus: 'none', friendshipId: rel?.id || null };
 }
 
+/**
+ * GET /api/friends/user/:userId
+ * Loads a target user's profile, relation status, stats, mutual friends, and DM icebreaker count.
+ * Privacy gate: `posts` and `stories` are returned ONLY if the account is public or the caller
+ * is an accepted friend (or viewing their own profile).
+ */
 // Inspect a specific user's public profile + privacy-gated posts/stories + 1-time DM status
 router.get('/user/:userId', authenticateToken, (req, res) => {
   const targetId = Number(req.params.userId);
@@ -291,6 +385,7 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
 
   const { relationStatus, friendshipId } = getPairRelation(req.user.id, targetId);
 
+  // Enforce private account content gate
   const canViewContent =
     Boolean(target.is_public) || relationStatus === 'friends' || relationStatus === 'self';
   const posts = canViewContent
@@ -345,6 +440,7 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
         .all(req.user.id, targetId, req.user.id, req.user.id)
     : [];
 
+  // Used by client to show whether the 1-time non-friend DM icebreaker has already been spent
   const dmSentCount = db
     .prepare('SELECT COUNT(*) AS c FROM direct_messages WHERE sender_id = ? AND receiver_id = ?')
     .get(req.user.id, targetId).c;
@@ -408,6 +504,11 @@ router.get('/user/:userId', authenticateToken, (req, res) => {
   });
 });
 
+/**
+ * GET /api/friends/user/:userId/connections
+ * Lists a profile's genuine followers & following (plus pending requests when viewing self).
+ * Enforces private-account visibility rules so strangers cannot scrape private follower lists.
+ */
 // List genuine followers & following (plus pending requests for own profile)
 router.get('/user/:userId/connections', authenticateToken, (req, res) => {
   const targetId = Number(req.params.userId);
@@ -466,6 +567,7 @@ router.get('/user/:userId/connections', authenticateToken, (req, res) => {
       return { ...u, relationStatus, viewerFriendshipId: friendshipId };
     });
 
+  // Pending follow requests are strictly private to the account owner
   const pendingIncoming = isSelf
     ? db
         .prepare(
@@ -499,6 +601,17 @@ router.get('/user/:userId/connections', authenticateToken, (req, res) => {
   });
 });
 
+// =========================================================================
+// UNFOLLOW, REMOVE FOLLOWER, PROFILE SHARE & FOLLOW/FRIEND ACTIONS
+// =========================================================================
+
+/**
+ * DELETE /api/friends/:targetUserId?mode=unfollow|remove_follower
+ * Removes a connection cleanly:
+ * - If a mutual `accepted` friendship exists, downgrades it to a single-direction `user_follows`
+ *   row preserving the other user's follow (depending on `mode`).
+ * - Otherwise cancels a pending request or deletes the directional `user_follows` row.
+ */
 // Unfriend / Unfollow OR cancel an outgoing pending request
 router.delete('/:targetUserId', authenticateToken, (req, res) => {
   const targetUserId = Number(req.params.targetUserId);
@@ -518,6 +631,7 @@ router.delete('/:targetUserId', authenticateToken, (req, res) => {
 
   if (rel) {
     if (rel.status === 'accepted') {
+      // Break mutual friendship and preserve the non-removed side as a one-way follow
       db.prepare('DELETE FROM friendships WHERE id = ?').run(rel.id);
       if (mode === 'remove_follower') {
         db.prepare('DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?').run(targetUserId, viewerId);
@@ -535,6 +649,7 @@ router.delete('/:targetUserId', authenticateToken, (req, res) => {
       return res.json({ message: 'Updated connection' });
     }
 
+    // Pending request: simply delete the row
     db.prepare('DELETE FROM friendships WHERE id = ?').run(rel.id);
     return res.json({ message: 'Removed connection' });
   }
@@ -550,6 +665,11 @@ router.delete('/:targetUserId', authenticateToken, (req, res) => {
   res.json({ message: 'Removed connection' });
 });
 
+/**
+ * POST /api/friends/user/:targetUserId/share
+ * Shares any user's profile card (`media_kind = 'profile_share'`) into a DM with an
+ * accepted friend or into a Group Chat where the caller is a member, and emits Socket.IO event.
+ */
 // Share ANY user's profile (public OR private, without even following!) to DM or Group Chat
 router.post('/user/:targetUserId/share', authenticateToken, (req, res) => {
   const targetUserId = Number(req.params.targetUserId);
@@ -594,11 +714,13 @@ router.post('/user/:targetUserId/share', authenticateToken, (req, res) => {
       )
       .get(result.lastInsertRowid);
 
+    // Broadcast profile share to the 1-on-1 DM Socket.IO room
     const io = req.app.get('io');
     if (io) io.to(getDmRoomId(req.user.id, tid)).emit('receive_dm', savedMsg);
     return res.status(201).json({ message: 'Profile shared to DM!', dm: savedMsg });
   }
 
+  // Group share: enforce membership before posting
   if (!ensureGroupMember(tid, req.user.id)) {
     return res.status(403).json({ error: 'Not a member of this group' });
   }
@@ -627,6 +749,13 @@ router.post('/user/:targetUserId/share', authenticateToken, (req, res) => {
   return res.status(201).json({ message: 'Profile shared to group!', groupMessage: savedMsg });
 });
 
+/**
+ * POST /api/friends/request
+ * Initiates a follow or friend request:
+ * - Public target (`is_public = 1`): immediately records a follow in `user_follows`, or promotes
+ *   to an accepted mutual `friendships` row if the target already follows the caller.
+ * - Private target (`is_public = 0`): creates/updates a `pending` `friendships` request.
+ */
 // Follow / Send a friend request in-app (Public accounts follow immediately; Private send pending request)
 router.post('/request', authenticateToken, (req, res) => {
   const { targetUserId } = req.body;
@@ -665,6 +794,7 @@ router.post('/request', authenticateToken, (req, res) => {
   }
 
   if (Number(targetUser.is_public) === 1) {
+    // Check if target already follows caller -> upgrade to mutual friendship
     const targetFollowsMe = db
       .prepare('SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?')
       .get(targetUserId, userId);
@@ -696,6 +826,7 @@ router.post('/request', authenticateToken, (req, res) => {
     });
   }
 
+  // Private profile: create or re-open a pending request row
   if (existing) {
     db.prepare('UPDATE friendships SET requester_id = ?, addressee_id = ?, status = ? WHERE id = ?').run(
       userId,
@@ -717,6 +848,10 @@ router.post('/request', authenticateToken, (req, res) => {
   });
 });
 
+/**
+ * POST /api/friends/respond
+ * Accepts or rejects a pending incoming friend request (only callable by `addressee_id`).
+ */
 // Accept or reject an incoming friend request
 router.post('/respond', authenticateToken, (req, res) => {
   const { friendshipId, action } = req.body;
@@ -724,6 +859,7 @@ router.post('/respond', authenticateToken, (req, res) => {
     return res.status(400).json({ error: 'Action must be accept or reject' });
   }
 
+  // Security check: ensure caller is the addressee of the pending request
   const friendship = db
     .prepare('SELECT * FROM friendships WHERE id = ? AND addressee_id = ? AND status = ?')
     .get(friendshipId, req.user.id, 'pending');
@@ -738,6 +874,10 @@ router.post('/respond', authenticateToken, (req, res) => {
   res.json({ message: action === 'accept' ? 'Friend request accepted!' : 'Friend request rejected' });
 });
 
+/**
+ * POST /api/friends/invite/:code
+ * Instantly creates or upgrades a mutual `accepted` friendship using another user's unique invite code.
+ */
 // Connect with a friend directly using their Invite Code / Link
 router.post('/invite/:code', authenticateToken, (req, res) => {
   const code = (req.params.code || '').trim().toUpperCase();
@@ -777,6 +917,10 @@ router.post('/invite/:code', authenticateToken, (req, res) => {
   res.status(201).json({ message: `You are now friends with ${inviter.name}!`, friend: inviter });
 });
 
+/**
+ * GET /api/friends/by-username/:username
+ * Exact-match username lookup used after scanning a friend's QR code to resolve their user ID.
+ */
 // Lookup user by exact username (used when scanning a friend's QR code)
 router.get('/by-username/:username', authenticateToken, (req, res) => {
   const uname = (req.params.username || '').trim().toLowerCase();

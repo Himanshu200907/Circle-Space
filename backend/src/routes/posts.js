@@ -1,3 +1,35 @@
+/**
+ * @fileoverview Personal Posts, Multi-Media Uploads, Threaded Comments, Notifications & 24h Stories Routes
+ *
+ * Purpose:
+ *   Exposes all `/api/posts/*` endpoints covering the personal social feed, multi-media post
+ *   creation, collaborator invites, threaded post comments with likes & `@mention` notifications,
+ *   partial media deletion from carousel posts, 24-hour expiring Stories (public & Close Friends),
+ *   story mentions/reposts, reactions/replies, audio track uploads, and DM/Group sharing.
+ *
+ * Layer / Owner:
+ *   Route Controller Layer (`/api/posts`) — mounted in `server.js`.
+ *
+ * Key Routes & Symbols:
+ *   - Multer Storage: `uploadPersonal` (`uploads/personal/`, 60 MB), `uploadAudio` (`uploads/audio/`, 30 MB).
+ *   - Feed & Notifications: `GET /feed`, `GET /notifications`, `POST /notifications/read`, `GET /me`.
+ *   - Posts & Collabs: `POST /`, `POST /:postId/collab-respond`, `PATCH /:postId/comments-toggle`,
+ *     `POST /:postId/like`, `DELETE /:postId`, `PATCH /:postId/media`, `GET /:postId/view`, `POST /:postId/share`.
+ *   - Comments: `GET /:postId/comments`, `POST /:postId/comments`, `POST /comments/:commentId/like`,
+ *     `DELETE /:postId/comments/:commentId`.
+ *   - Stories & Audio: `GET /stories/feed`, `POST /stories`, `DELETE /stories/:storyId`,
+ *     `PATCH /stories/:storyId/comments-toggle`, `POST /stories/:storyId/mentions`, `POST /audio`,
+ *     `POST /stories/:storyId/view`, `GET /stories/:storyId/views`, `POST /stories/:storyId/react`,
+ *     `POST /stories/:storyId/reply`, `GET/POST/DELETE /stories/:storyId/comments`,
+ *     `GET /stories/resolve`, `GET /stories/:storyId`, `POST /stories/:storyId/share`.
+ *
+ * Step-by-Step Media & Privacy Rules:
+ *   1. File cleanup (`removeUploadedFile`) checks whether any post or story still references a file
+ *      before unlinking from disk (safe for reposted stories sharing the original `image_url`).
+ *   2. Close Friends stories (`is_private = 1`) are restricted to `story_recipients` rows.
+ *   3. `GET /:postId/view` and `inspectStoryAccess` enforce account privacy (`is_public`) and friendship.
+ */
+
 import express from 'express';
 import multer from 'multer';
 import path from 'node:path';
@@ -8,12 +40,16 @@ import { authenticateToken } from '../middleware/auth.js';
 import { getDmRoomId, areAcceptedFriends } from './dm.js';
 import { ensureGroupMember } from './groups.js';
 
+// =========================================================================
+// MULTER STORAGE CONFIGURATION (PERSONAL MEDIA & AUDIO TRACKS)
+// =========================================================================
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const postsDir = path.join(__dirname, '..', '..', 'uploads', 'personal');
 const audioDir = path.join(__dirname, '..', '..', 'uploads', 'audio');
 fs.mkdirSync(postsDir, { recursive: true });
 fs.mkdirSync(audioDir, { recursive: true });
 
+/** Multer middleware for personal post & story photos/videos (up to 60 MB). */
 const uploadPersonal = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, postsDir),
@@ -25,6 +61,7 @@ const uploadPersonal = multer({
   limits: { fileSize: 60 * 1024 * 1024 },
 });
 
+/** Multer middleware for custom user-uploaded audio/song tracks (up to 30 MB). */
 const uploadAudio = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, audioDir),
@@ -38,6 +75,16 @@ const uploadAudio = multer({
 
 const router = express.Router();
 
+// =========================================================================
+// MEDIA FILE CLEANUP & PARSING HELPERS
+// =========================================================================
+
+/**
+ * Safely deletes an uploaded file from disk only if no other `stories` or `personal_posts`
+ * row still references its `/uploads/...` URL (prevents breaking reposted stories).
+ *
+ * @param {string} mediaUrl
+ */
 function removeUploadedFile(mediaUrl) {
   if (!mediaUrl || !mediaUrl.startsWith('/uploads/')) return;
   try {
@@ -61,6 +108,12 @@ function removeUploadedFile(mediaUrl) {
   }
 }
 
+/**
+ * Infers `'video'` vs `'image'` from a Multer file's MIME type or filename extension.
+ *
+ * @param {Express.Multer.File|undefined} file
+ * @returns {'video'|'image'}
+ */
 function detectFileMediaType(file) {
   if (file?.mimetype?.startsWith('video/')) return 'video';
   const name = file?.originalname || '';
@@ -68,11 +121,25 @@ function detectFileMediaType(file) {
   return 'image';
 }
 
+/**
+ * Resolves media type for a request, honoring explicit `req.body.mediaType === 'video'`
+ * or falling back to uploaded file inspection.
+ *
+ * @param {import('express').Request} req
+ * @returns {'video'|'image'}
+ */
 function detectMediaType(req) {
   if (req.body?.mediaType === 'video') return 'video';
   return detectFileMediaType(req.file);
 }
 
+/**
+ * Parses `media_items_json` from a `personal_posts` row into a normalized array of
+ * `{ url, mediaType }` objects, falling back to single `image_url` for legacy rows.
+ *
+ * @param {object} row
+ * @returns {Array<{ url: string, mediaType: string }>}
+ */
 function parseMediaItems(row) {
   if (row?.media_items_json) {
     try {
@@ -88,10 +155,24 @@ function parseMediaItems(row) {
   return [];
 }
 
+/**
+ * Attaches parsed `media_items` array onto a `personal_posts` DB row for API responses.
+ *
+ * @param {object} row
+ * @returns {object}
+ */
 function formatPostRow(row) {
   return { ...row, media_items: parseMediaItems(row) };
 }
 
+/**
+ * Extracts a single uploaded image/video from either `req.file` (Multer) or `req.body.base64`
+ * and returns its relative `/uploads/personal/...` URL.
+ *
+ * @param {import('express').Request} req
+ * @param {string} prefix - Filename prefix (e.g. `'story'`).
+ * @returns {string|null}
+ */
 function saveImageFromReq(req, prefix) {
   if (req.file) {
     return `/uploads/personal/${req.file.filename}`;
@@ -105,6 +186,16 @@ function saveImageFromReq(req, prefix) {
   return null;
 }
 
+// =========================================================================
+// HOME FEED, NOTIFICATIONS & OWN CONTENT
+// =========================================================================
+
+/**
+ * GET /api/posts/feed
+ * Returns up to 60 latest personal posts visible to the caller (public users, self,
+ * accepted collaborations, and accepted friends of author or accepted collaborator),
+ * plus any pending collaboration invites awaiting the caller's response.
+ */
 // Home Feed: personal posts from me, accepted friends, collaborators, and public accounts
 router.get('/feed', authenticateToken, (req, res) => {
   const userId = req.user.id;
@@ -156,6 +247,15 @@ router.get('/feed', authenticateToken, (req, res) => {
   res.json({ posts: rows.map(formatPostRow), pendingCollabs });
 });
 
+/**
+ * Scans comment text for `@username` mentions and inserts deduplicated rows into
+ * `tag_notifications` for any mentioned user other than the commenter (`actorId`).
+ *
+ * @param {number} actorId
+ * @param {string} kind - `'post_comment_tag'` or `'story_comment_tag'`.
+ * @param {number} refId - Post ID or Story ID.
+ * @param {string} text
+ */
 // Parse @username mentions inside a comment and record tag_notifications
 function recordCommentTagNotifications(actorId, kind, refId, text) {
   const matches = String(text || '').match(/@([a-zA-Z0-9_.-]+)/g);
@@ -174,6 +274,11 @@ function recordCommentTagNotifications(actorId, kind, refId, text) {
   }
 }
 
+/**
+ * GET /api/posts/notifications
+ * Aggregates incoming follow requests, unexpired story mentions, `@tag` comment notifications,
+ * and pending post collaboration invites, returning a combined `unreadCount`.
+ */
 // Unified in-app Notifications feed (Follow Requests, Story Mentions, Post/Story Comment @tags, Collab Invites)
 router.get('/notifications', authenticateToken, (req, res) => {
   const userId = req.user.id;
@@ -234,6 +339,10 @@ router.get('/notifications', authenticateToken, (req, res) => {
   });
 });
 
+/**
+ * POST /api/posts/notifications/read
+ * Marks all unread `@tag` comment notifications for the authenticated user as read.
+ */
 router.post('/notifications/read', authenticateToken, (req, res) => {
   db.prepare('UPDATE tag_notifications SET is_read = 1 WHERE target_user_id = ? AND is_read = 0').run(
     req.user.id
@@ -241,6 +350,11 @@ router.post('/notifications/read', authenticateToken, (req, res) => {
   res.json({ ok: true });
 });
 
+/**
+ * GET /api/posts/me
+ * Fetches all personal posts authored by or accepted-collaborated with the current user,
+ * alongside their currently active (unexpired) 24-hour stories.
+ */
 // Get current user's personal posts (including accepted collaborations) & active 24h stories
 router.get('/me', authenticateToken, (req, res) => {
   const posts = db
@@ -276,6 +390,16 @@ router.get('/me', authenticateToken, (req, res) => {
   res.json({ posts, stories });
 });
 
+// =========================================================================
+// PERSONAL POST CREATION, COLLABORATION & MODERATION
+// =========================================================================
+
+/**
+ * POST /api/posts
+ * Creates a personal post supporting single or multi-item media (up to 10 multipart files
+ * or base64 items), optional filter, blog mode, trimmed audio track metadata, media transforms,
+ * comment lock flag, and an optional friend collaborator invite.
+ */
 // Create a personal profile post (supports multiple photos/videos + song segment)
 router.post(
   '/',
@@ -298,6 +422,7 @@ router.post(
       });
     }
 
+    // Fallback: decode base64 media payloads when uploaded via JSON/web clients
     if (Array.isArray(req.body?.mediaItems)) {
       for (const item of req.body.mediaItems) {
         if (item?.base64) {
@@ -314,6 +439,7 @@ router.post(
       mediaItems.push({ url: `/uploads/personal/${filename}`, mediaType: 'image' });
     }
 
+    // Store first item in top-level image_url/media_type for backwards compatibility + full array in JSON
     const imageUrl = mediaItems[0]?.url || '';
     const mediaType = mediaItems[0]?.mediaType || 'image';
     const mediaItemsJson = mediaItems.length > 0 ? JSON.stringify(mediaItems) : '';
@@ -322,6 +448,7 @@ router.post(
     const postType = req.body.postType === 'blog' ? 'blog' : 'photo';
     const song = (req.body.song || '').trim().slice(0, 80);
     const songPreviewUrl = (req.body.songPreviewUrl || '').trim().slice(0, 400);
+    // Clamp audio preview segment bounds
     const songStartSec = Math.max(0, Math.min(1800, Number(req.body.songStartSec) || 0));
     const songDurationSec = Math.max(5, Math.min(300, Number(req.body.songDurationSec) || 15));
     const mediaTransform =
@@ -339,6 +466,7 @@ router.post(
         ? 1
         : 0;
 
+    // Security check: collaborator must be a different user AND an accepted friend
     let collaboratorId = Number(req.body.collaboratorId) || null;
     let collabStatus = 'none';
     if (collaboratorId) {
@@ -381,6 +509,10 @@ router.post(
   }
 );
 
+/**
+ * POST /api/posts/:postId/collab-respond
+ * Allows an invited friend (`collaborator_id`) to accept or decline a pending post collaboration.
+ */
 // Accept or decline a collaboration invite on a post
 router.post('/:postId/collab-respond', authenticateToken, (req, res) => {
   const postId = Number(req.params.postId);
@@ -400,6 +532,10 @@ router.post('/:postId/collab-respond', authenticateToken, (req, res) => {
   res.json({ message: action === 'accept' ? 'Collaboration accepted!' : 'Collaboration declined', collab_status: newStatus });
 });
 
+/**
+ * PATCH /api/posts/:postId/comments-toggle
+ * Toggles `comments_disabled` on a post; permitted for the post owner or an accepted collaborator.
+ */
 // Toggle comments off/on on own (or accepted collab) post
 router.patch('/:postId/comments-toggle', authenticateToken, (req, res) => {
   const postId = Number(req.params.postId);
@@ -414,6 +550,20 @@ router.patch('/:postId/comments-toggle', authenticateToken, (req, res) => {
   res.json({ comments_disabled: next });
 });
 
+// =========================================================================
+// POST COMMENTS (WITH GIFS, THREADED REPLIES, LIKES & AUTHOR BADGES)
+// =========================================================================
+
+/**
+ * Enriches a `post_comments` row with total likes, whether the viewer liked it,
+ * whether the comment author is the post creator/collaborator (`is_author`), whether the
+ * post author liked the comment (`liked_by_author`), and `reply_to_username` for threaded replies.
+ *
+ * @param {object} c - Raw comment row.
+ * @param {number} viewerId
+ * @param {object} post - Parent post row (`user_id`, `collaborator_id`, `collab_status`).
+ * @returns {object}
+ */
 // Helper to enrich post comment rows with likes, author badge, author like, & reply target
 function formatPostCommentRow(c, viewerId, post) {
   const authorIds = [post.user_id];
@@ -455,6 +605,10 @@ function formatPostCommentRow(c, viewerId, post) {
   };
 }
 
+/**
+ * GET /api/posts/:postId/comments
+ * Lists all comments on a post in chronological order with like/author enrichment.
+ */
 // Post public comments
 router.get('/:postId/comments', authenticateToken, (req, res) => {
   const postId = Number(req.params.postId);
@@ -478,10 +632,16 @@ router.get('/:postId/comments', authenticateToken, (req, res) => {
   res.json({ comments, comments_disabled: post.comments_disabled || 0 });
 });
 
+/**
+ * POST /api/posts/:postId/comments
+ * Adds a comment (text and/or validated GIF URL, optionally replying to `parentCommentId`),
+ * blocks commenting if `comments_disabled === 1`, and triggers `@mention` notifications.
+ */
 router.post('/:postId/comments', authenticateToken, (req, res) => {
   const postId = Number(req.params.postId);
   const text = (req.body?.text || '').trim().slice(0, 300);
   const rawGifUrl = String(req.body?.gifUrl || '').trim().slice(0, 500);
+  // Allow only http(s) or local /uploads/ GIF URLs
   const gifUrl =
     rawGifUrl && (rawGifUrl.startsWith('https://') || rawGifUrl.startsWith('http://') || rawGifUrl.startsWith('/uploads/'))
       ? rawGifUrl
@@ -500,6 +660,7 @@ router.post('/:postId/comments', authenticateToken, (req, res) => {
     return res.status(403).json({ error: 'Comments are turned off for this post' });
   }
 
+  // Ensure parent_comment_id actually belongs to the same post
   if (parentCommentId) {
     const validParent = db
       .prepare('SELECT id FROM post_comments WHERE id = ? AND post_id = ?')
@@ -528,6 +689,10 @@ router.post('/:postId/comments', authenticateToken, (req, res) => {
   res.status(201).json({ comment: formatPostCommentRow(rawComment, req.user.id, post) });
 });
 
+/**
+ * POST /api/posts/comments/:commentId/like
+ * Toggles a like on a post comment and recalculates `likesCount` and `likedByAuthor`.
+ */
 // Like / unlike a comment (highlights "Liked by author" when post creator likes!)
 router.post('/comments/:commentId/like', authenticateToken, (req, res) => {
   const commentId = Number(req.params.commentId);
@@ -568,6 +733,10 @@ router.post('/comments/:commentId/like', authenticateToken, (req, res) => {
   res.json({ liked, likesCount, likedByAuthor });
 });
 
+/**
+ * DELETE /api/posts/:postId/comments/:commentId
+ * Deletes a comment; permitted for the comment author, post owner, or accepted collaborator.
+ */
 router.delete('/:postId/comments/:commentId', authenticateToken, (req, res) => {
   const postId = Number(req.params.postId);
   const commentId = Number(req.params.commentId);
@@ -586,6 +755,14 @@ router.delete('/:postId/comments/:commentId', authenticateToken, (req, res) => {
   res.json({ message: 'Comment deleted' });
 });
 
+// =========================================================================
+// POST LIKES, DELETION, PARTIAL MEDIA REMOVAL, VIEWING & SHARING
+// =========================================================================
+
+/**
+ * POST /api/posts/:postId/like
+ * Toggles the authenticated user's like on a personal post.
+ */
 // Toggle like on a personal post
 router.post('/:postId/like', authenticateToken, (req, res) => {
   const postId = Number(req.params.postId);
@@ -602,6 +779,10 @@ router.post('/:postId/like', authenticateToken, (req, res) => {
   res.json({ liked: true });
 });
 
+/**
+ * DELETE /api/posts/:postId
+ * Permanently deletes a post owned by the caller and unlinks any unreferenced media files.
+ */
 // Delete own personal post
 router.delete('/:postId', authenticateToken, (req, res) => {
   const postId = Number(req.params.postId);
@@ -618,6 +799,11 @@ router.delete('/:postId', authenticateToken, (req, res) => {
   res.json({ message: 'Post deleted' });
 });
 
+/**
+ * PATCH /api/posts/:postId/media
+ * Removes one or more specific photos/videos (by `removeIndices` or `removeUrls`) from a
+ * multi-media carousel post. If zero media items remain, deletes the entire post cleanly.
+ */
 // Delete 1 or multiple particular photos/videos from a multi-media post without deleting the rest
 router.patch('/:postId/media', authenticateToken, (req, res) => {
   const postId = Number(req.params.postId);
@@ -655,6 +841,7 @@ router.patch('/:postId/media', authenticateToken, (req, res) => {
     return res.status(400).json({ error: 'No matching items found to remove' });
   }
 
+  // If every item was removed, delete the parent post row as well
   if (remaining.length === 0) {
     db.prepare('DELETE FROM personal_posts WHERE id = ?').run(postId);
     removeUploadedFile(post.image_url);
@@ -662,6 +849,7 @@ router.patch('/:postId/media', authenticateToken, (req, res) => {
     return res.json({ deletedPost: true, message: 'All photos removed; post deleted.' });
   }
 
+  // Promote the new first remaining item to cover image_url / media_type
   const nextImageUrl = remaining[0].url;
   const nextMediaType = remaining[0].mediaType || 'image';
   const nextJson = JSON.stringify(remaining);
@@ -697,6 +885,11 @@ router.patch('/:postId/media', authenticateToken, (req, res) => {
   });
 });
 
+/**
+ * GET /api/posts/:postId/view
+ * Fetches a single post (e.g. opened from a shared DM/group card or tag notification) while
+ * enforcing private-account access control (`owner_is_public`, owner/collab, or accepted friend).
+ */
 // View a shared or single post with strict public vs private account enforcement
 router.get('/:postId/view', authenticateToken, (req, res) => {
   const postId = Number(req.params.postId);
@@ -726,6 +919,7 @@ router.get('/:postId/view', authenticateToken, (req, res) => {
     row.user_id === viewerId || (row.collaborator_id === viewerId && row.collab_status === 'accepted');
   const isFriend = areAcceptedFriends(viewerId, row.user_id);
 
+  // Privacy check: private account posts require friendship or ownership
   if (!row.owner_is_public && !isOwnerOrCollab && !isFriend) {
     return res.status(403).json({
       privateAccount: true,
@@ -739,6 +933,11 @@ router.get('/:postId/view', authenticateToken, (req, res) => {
   res.json({ post: formatPostRow(row) });
 });
 
+/**
+ * POST /api/posts/:postId/share
+ * Forwards a personal post (`media_kind = 'post_share'`) into a DM with an accepted friend
+ * or into a Group Chat, emitting a real-time Socket.IO message event.
+ */
 // Share / forward any post to a DM or Group Chat
 router.post('/:postId/share', authenticateToken, (req, res) => {
   const postId = Number(req.params.postId);
@@ -820,6 +1019,14 @@ router.post('/:postId/share', authenticateToken, (req, res) => {
   return res.status(201).json({ message: 'Post shared to group!', groupMessage: savedMsg });
 });
 
+// =========================================================================
+// 24-HOUR STORIES (FEED, CREATE, REPOST, MENTIONS, AUDIO, VIEWS, REACTIONS, REPLIES, COMMENTS)
+// =========================================================================
+
+/**
+ * DELETE /api/posts/stories/:storyId
+ * Deletes a story owned by the caller and cleans up its media file if unreferenced.
+ */
 // Delete own story
 router.delete('/stories/:storyId', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
@@ -832,6 +1039,14 @@ router.delete('/stories/:storyId', authenticateToken, (req, res) => {
   res.json({ message: 'Story deleted' });
 });
 
+/**
+ * GET /api/posts/stories/feed
+ * Groups active (unexpired) stories by owner:
+ * - Own stories always included.
+ * - Friend public stories (`is_private = 0`) included for accepted friends.
+ * - Close Friends stories (`is_private = 1`) included ONLY if caller is in `story_recipients`.
+ * Also returns active `mentionedStories` where the caller was `@mentioned`.
+ */
 // List active stories (Public stories visible to friends, Close Friends stories visible ONLY to selected recipients!)
 router.get('/stories/feed', authenticateToken, (req, res) => {
   const userId = req.user.id;
@@ -866,6 +1081,7 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
     )
     .all(userId, userId, userId, userId, userId, userId);
 
+  // Group stories by author and unshift so each author's items play oldest-to-newest
   const byUser = new Map();
   for (const row of rows) {
     if (!byUser.has(row.user_id)) {
@@ -920,6 +1136,12 @@ router.get('/stories/feed', authenticateToken, (req, res) => {
   res.json({ storyUsers: Array.from(byUser.values()), mentionedStories });
 });
 
+/**
+ * POST /api/posts/stories
+ * Publishes a 24-hour story (photo or video) or reposts a mentioned story (`repostStoryId`),
+ * attaching optional Close Friends recipients (`story_recipients`), `@mentions` (which also
+ * auto-deliver a `story_share` DM to mentioned accepted friends), music segment, and transform.
+ */
 // Post a story (Public or Close Friends / Private, supports Photo & Video, mentions, repost edits & comments_disabled)
 router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req, res) => {
   let imageUrl = saveImageFromReq(req, 'story');
@@ -927,6 +1149,7 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
   let repostedFromStoryId = null;
   let repostedFromUsername = '';
 
+  // Support reposting a story the user was mentioned in (reuses source media if none re-uploaded)
   const reqRepostId = Number(req.body.repostStoryId) || 0;
   if (reqRepostId > 0) {
     const srcStory = db
@@ -962,6 +1185,7 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
     req.body.commentsDisabled === 1
       ? 1
       : 0;
+  // Parse recipientIds whether sent as JSON array, JSON string, or comma-separated string
   let recipientIds = [];
   if (Array.isArray(req.body.recipientIds)) {
     recipientIds = req.body.recipientIds.map(Number).filter(Boolean);
@@ -984,6 +1208,7 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
       ? JSON.stringify(req.body.mediaTransform).slice(0, 3000)
       : '';
 
+  // Validate and deduplicate tagged user mentions against the users table
   let parsedMentions = [];
   if (Array.isArray(req.body.mentions)) {
     parsedMentions = req.body.mentions;
@@ -1046,6 +1271,7 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
     }
   }
 
+  // Record story_mentions rows and push real-time DM notifications to mentioned friends
   if (validMentions.length > 0) {
     const insertMention = db.prepare(
       'INSERT OR IGNORE INTO story_mentions (story_id, mentioned_user_id) VALUES (?, ?)'
@@ -1089,6 +1315,10 @@ router.post('/stories', authenticateToken, uploadPersonal.single('photo'), (req,
   res.status(201).json({ story });
 });
 
+/**
+ * PATCH /api/posts/stories/:storyId/comments-toggle
+ * Toggles `comments_disabled` on the owner's story.
+ */
 // Toggle comments off/on on own story
 router.patch('/stories/:storyId/comments-toggle', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
@@ -1101,6 +1331,11 @@ router.patch('/stories/:storyId/comments-toggle', authenticateToken, (req, res) 
   res.json({ comments_disabled: next });
 });
 
+/**
+ * POST /api/posts/stories/:storyId/mentions
+ * Adds hidden post-publish mentions (`hidden: true`) to an already-live story and notifies
+ * newly mentioned friends via DM without rendering visible `@` chips on the story canvas.
+ */
 // Post-publish hidden mentions (story owner adds mentions AFTER posting, without showing @name on story screen!)
 router.post('/stories/:storyId/mentions', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
@@ -1177,6 +1412,10 @@ router.post('/stories/:storyId/mentions', authenticateToken, (req, res) => {
   res.json({ message: added ? `Mentioned ${added} friend(s) secretly!` : 'Already mentioned', mentions: existing });
 });
 
+/**
+ * POST /api/posts/audio
+ * Uploads a custom device audio file via `uploadAudio` Multer middleware and returns its `/uploads/audio/...` URL.
+ */
 // Upload a full audio/song file from user's device for custom Story/Post music
 router.post('/audio', authenticateToken, uploadAudio.single('audio'), (req, res) => {
   if (!req.file) {
@@ -1186,6 +1425,11 @@ router.post('/audio', authenticateToken, uploadAudio.single('audio'), (req, res)
   res.status(201).json({ audioUrl, fileName: req.file.originalname || 'Track' });
 });
 
+/**
+ * POST /api/posts/stories/:storyId/view
+ * Records a unique view in `story_views` (ignoring self-views by the story owner) and returns
+ * the updated non-owner view count.
+ */
 // Record a story view (ignores self-views so owner view counts stay accurate)
 router.post('/stories/:storyId/view', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
@@ -1205,6 +1449,10 @@ router.post('/stories/:storyId/view', authenticateToken, (req, res) => {
   res.json({ viewsCount });
 });
 
+/**
+ * GET /api/posts/stories/:storyId/views
+ * Owner-only endpoint returning the list of viewers (with any emoji reactions) and direct replies.
+ */
 // Get story viewers list, emoji reactions, and replies (owner only)
 router.get('/stories/:storyId/views', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
@@ -1237,6 +1485,16 @@ router.get('/stories/:storyId/views', authenticateToken, (req, res) => {
   res.json({ viewsCount: viewers.length, viewers, repliesCount: replies.length, replies });
 });
 
+/**
+ * Inserts a direct message from a story reaction or reply and pushes it live over Socket.IO
+ * to the 1-on-1 DM room between `senderId` and `receiverId`.
+ *
+ * @param {import('express').Request} req
+ * @param {number} senderId
+ * @param {number} receiverId
+ * @param {string} content
+ * @returns {object} Saved direct message row.
+ */
 // Helper to push story reaction/reply into DM chat cleanly
 function dispatchStoryDm(req, senderId, receiverId, content) {
   const result = db
@@ -1259,6 +1517,11 @@ function dispatchStoryDm(req, senderId, receiverId, content) {
   return savedMsg;
 }
 
+/**
+ * POST /api/posts/stories/:storyId/react
+ * Upserts (or toggles off when `toggle: true` with matching emoji) the viewer's emoji
+ * reaction on a story, auto-records a story view, and notifies the story owner via DM.
+ */
 // React / Like a story with an emoji (supports toggle on/off and auto-records story view)
 router.post('/stories/:storyId/react', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
@@ -1296,6 +1559,10 @@ router.post('/stories/:storyId/react', authenticateToken, (req, res) => {
   res.json({ emoji, liked: true, message: 'Reaction sent!' });
 });
 
+/**
+ * POST /api/posts/stories/:storyId/reply
+ * Saves a private story reply to `story_replies` and delivers it to the story owner's DM thread.
+ */
 // Reply to a story with text (saves to story_replies + sends directly to owner's DM)
 router.post('/stories/:storyId/reply', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
@@ -1318,6 +1585,10 @@ router.post('/stories/:storyId/reply', authenticateToken, (req, res) => {
   res.status(201).json({ message: 'Reply sent!', dm: savedMsg });
 });
 
+/**
+ * GET /api/posts/stories/:storyId/comments
+ * Lists public comments on a story in chronological order.
+ */
 // Public story comments (visible to everyone who can view the story, like IG story comments)
 router.get('/stories/:storyId/comments', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
@@ -1338,6 +1609,10 @@ router.get('/stories/:storyId/comments', authenticateToken, (req, res) => {
   res.json({ comments });
 });
 
+/**
+ * POST /api/posts/stories/:storyId/comments
+ * Adds a public comment to a story (if `comments_disabled === 0`) and records `@mention` notifications.
+ */
 router.post('/stories/:storyId/comments', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
   const text = (req.body?.text || '').trim().slice(0, 280);
@@ -1368,6 +1643,10 @@ router.post('/stories/:storyId/comments', authenticateToken, (req, res) => {
   res.status(201).json({ comment });
 });
 
+/**
+ * DELETE /api/posts/stories/:storyId/comments/:commentId
+ * Deletes a story comment; permitted for either the comment author or the story owner.
+ */
 router.delete('/stories/:storyId/comments/:commentId', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
   const commentId = Number(req.params.commentId);
@@ -1387,6 +1666,17 @@ router.delete('/stories/:storyId/comments/:commentId', authenticateToken, (req, 
   res.json({ message: 'Comment deleted' });
 });
 
+/**
+ * Evaluates full access control for a single story opened via share link or notification:
+ * 1. Existence check -> 404.
+ * 2. Friendship check (`areAcceptedFriends`) -> 403 `notFriend`.
+ * 3. Close Friends (`is_private === 1`) recipient list check -> 403 `closeFriendsOnly`.
+ * 4. 24-hour expiration check -> 410 `expired`.
+ *
+ * @param {object|undefined} story
+ * @param {number} viewerId
+ * @returns {{ status: number, body: object }}
+ */
 // Helper to check & return a single shared story by row
 function inspectStoryAccess(story, viewerId) {
   if (!story) {
@@ -1449,6 +1739,11 @@ function inspectStoryAccess(story, viewerId) {
   };
 }
 
+/**
+ * GET /api/posts/stories/resolve?ownerUsername=...&fileUrl=...
+ * Fallback resolver for older forwarded story messages that lack `shared_story_id`,
+ * enforcing the same friend/Close-Friends/expiration checks via `inspectStoryAccess`.
+ */
 // Resolve a shared story by legacy fileUrl/ownerUsername (fallback for older forwarded messages)
 router.get('/stories/resolve', authenticateToken, (req, res) => {
   const viewerId = req.user.id;
@@ -1492,6 +1787,10 @@ router.get('/stories/resolve', authenticateToken, (req, res) => {
   return res.status(checked.status).json(checked.body);
 });
 
+/**
+ * GET /api/posts/stories/:storyId
+ * Fetches a single story by ID with strict privacy, Close Friends, and expiration enforcement.
+ */
 // Fetch a single forwarded/shared story with strict friend/privacy check
 router.get('/stories/:storyId', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);
@@ -1516,6 +1815,11 @@ router.get('/stories/:storyId', authenticateToken, (req, res) => {
   return res.status(checked.status).json(checked.body);
 });
 
+/**
+ * POST /api/posts/stories/:storyId/share
+ * Forwards a story (`type = 'story_share'`) into a DM with an accepted friend or into a
+ * Group Chat where the caller is a member, broadcasting in real time via Socket.IO.
+ */
 // Forward / Share a story to a friend (DM) or group chat like Instagram
 router.post('/stories/:storyId/share', authenticateToken, (req, res) => {
   const storyId = Number(req.params.storyId);

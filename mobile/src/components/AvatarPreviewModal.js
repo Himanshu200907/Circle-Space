@@ -1,19 +1,43 @@
+/**
+ * @file AvatarPreviewModal.js
+ * @description Lightbox modal for inspecting a user's full-size profile photo (typically triggered by avatar tap or long-press).
+ *
+ * Layer / Owner: Mobile UI Overlay (`src/components`)
+ * Key Symbols:
+ *   - `AvatarPreviewModal` (default export) — Dark translucent backdrop displaying a 220px framed `Avatar`, name, `@username`, and privacy badge.
+ *
+ * Data / Render Flow:
+ *   1. Returns `null` when `user` is falsy so callers can keep the modal mounted conditionally.
+ *   2. Normalizes field names across both standard user objects (`name`, `avatar_url`, `avatar_color`, `username`) and post/story creator objects (`creator_name`, `creator_avatar`, `creator_color`, `creator_username`).
+ *   3. Tapping anywhere on the backdrop or the top-right close icon invokes `onClose`.
+ */
 import React from 'react';
 import { View, Text, Modal, TouchableOpacity, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import Avatar from './Avatar';
 
+/**
+ * Full-screen dimmed lightbox previewing a user's profile picture and account visibility badge.
+ * @param {object} props
+ * @param {boolean} props.visible - Controls modal visibility.
+ * @param {object|null} props.user - User or post-creator object providing avatar and handle fields.
+ * @param {() => void} props.onClose - Dismisses the preview modal.
+ * @returns {JSX.Element|null}
+ */
 export default function AvatarPreviewModal({ visible, user, onClose }) {
   if (!user) return null;
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      {/* Tapping outside the image card dismisses the lightbox */}
       <TouchableOpacity activeOpacity={1} style={styles.backdrop} onPress={onClose}>
         <View style={styles.card}>
+          {/* Explicit close button positioned above the avatar ring */}
           <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
             <Ionicons name="close" size={24} color="#fff" />
           </TouchableOpacity>
 
+          {/* Frosted circular frame supporting both standard user keys and creator_* aliases */}
           <View style={styles.ring}>
             <Avatar
               name={user.name || user.creator_name || '?'}
@@ -23,6 +47,7 @@ export default function AvatarPreviewModal({ visible, user, onClose }) {
             />
           </View>
 
+          {/* User Display Name, Handle, and Optional Public/Private Indicator */}
           <Text style={styles.name}>{user.name || user.creator_name}</Text>
           <Text style={styles.handle}>@{user.username || user.creator_username}</Text>
           {user.is_public !== undefined && (
@@ -43,6 +68,9 @@ export default function AvatarPreviewModal({ visible, user, onClose }) {
   );
 }
 
+/**
+ * Lightbox backdrop, avatar ring border, and caption styles.
+ */
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,

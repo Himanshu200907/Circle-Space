@@ -1,3 +1,36 @@
+/**
+ * @fileoverview FriendSpace Backend Entry Point — Express REST Server, Static Assets,
+ *               Socket.IO Real-Time Messaging & "Dive into Old Memories" Live Game Engine
+ *
+ * Purpose:
+ *   Bootstraps environment configuration (`.env`), mounts all Express API routers and static
+ *   media/APK/web-dist directories, attaches Socket.IO onto the shared HTTP server,
+ *   authenticates WebSocket connections via JWT, and orchestrates real-time rooms for
+ *   Group Chats, 1-on-1 Direct Messages, and the host-controlled "Dive into Old Memories" game.
+ *
+ * Layer / Owner:
+ *   Application Entry & Transport Layer (`backend/src/server.js`).
+ *
+ * Key Symbols, Routes & Socket Events:
+ *   - HTTP Utility Routes: `GET /api/health`, `GET /api/app-download/info`,
+ *     `GET /api/groups/:groupId/memory-game`.
+ *   - Mounted Routers: `/api/auth`, `/api/friends`, `/api/groups` (groups, chat, photos,
+ *     plans, polls), `/api/posts`, `/api/dm`, `/api` (stickers).
+ *   - Socket.IO Rooms: `user_<userId>` (push notifications), `group_<groupId>` (group chat),
+ *     `dm_<low>_<high>` (1-on-1 DMs), `memory_game_<groupId>` (synchronized memory game).
+ *   - Memory Game Socket Handlers: `memory_game_start`, `memory_game_join`,
+ *     `memory_game_set_range`, `memory_game_roll`, `memory_game_chat`, `memory_game_voice`,
+ *     `memory_game_react`, `memory_game_transfer_host`, `memory_game_leave`, `memory_game_end`.
+ *
+ * Step-by-Step Startup & Real-Time Flow:
+ *   1. Parse `../.env` without overriding existing process env vars (zero external dotenv dependency).
+ *   2. Configure Express middleware (`trust proxy`, CORS, 25 MB JSON/urlencoded, `/uploads`, `/downloads`).
+ *   3. Register REST routers and optional production `../web/dist` SPA fallback.
+ *   4. Authenticate every Socket.IO handshake using `socket.handshake.auth.token` + `JWT_SECRET`.
+ *   5. Join each connected socket to `user_<id>` and handle group/DM/memory-game room events.
+ *   6. Listen on `0.0.0.0:${PORT}` so LAN mobile devices and Expo Go can reach the backend.
+ */
+
 import express from 'express';
 import http from 'node:http';
 import os from 'node:os';
@@ -8,6 +41,9 @@ import cors from 'cors';
 import { Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
 
+// =========================================================================
+// ENVIRONMENT BOOTSTRAP (ZERO-DEPENDENCY .env LOADER)
+// =========================================================================
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const envPath = path.join(__dirname, '..', '.env');
 if (fs.existsSync(envPath)) {
@@ -23,6 +59,7 @@ if (fs.existsSync(envPath)) {
   }
 }
 
+// Import DB & route modules after .env is loaded so JWT_SECRET and OAuth env vars are populated
 import db from './db.js';
 import { JWT_SECRET } from './middleware/auth.js';
 import authRoutes from './routes/auth.js';
@@ -38,7 +75,11 @@ import stickerRoutes from './routes/stickers.js';
 
 const PORT = process.env.PORT || 4000;
 
+// =========================================================================
+// EXPRESS + HTTP + SOCKET.IO SERVER SETUP & STATIC ASSETS
+// =========================================================================
 const app = express();
+// Trust reverse proxy headers (Render/Nginx) so req.protocol & OAuth callbacks resolve HTTPS properly
 app.set('trust proxy', 1);
 const server = http.createServer(app);
 const io = new Server(server, {
@@ -48,11 +89,13 @@ const io = new Server(server, {
   },
 });
 
+// Expose Socket.IO instance to REST route handlers via `req.app.get('io')`
 app.set('io', io);
 
 app.use(cors());
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+// Serve uploaded media (avatars, personal posts, group photos, voice/audio) with 7-day cache
 app.use(
   '/uploads',
   express.static(path.join(__dirname, '..', 'uploads'), {
@@ -61,6 +104,7 @@ app.use(
   })
 );
 
+// Serve built Android APK installer downloads with Android package MIME headers
 const downloadsDir = path.join(__dirname, '..', 'downloads');
 fs.mkdirSync(downloadsDir, { recursive: true });
 app.use(
@@ -75,6 +119,11 @@ app.use(
   })
 );
 
+/**
+ * Discovers the first non-internal IPv4 LAN address for Expo Go / local device discovery.
+ *
+ * @returns {string} LAN IPv4 address or `'localhost'` fallback.
+ */
 function getLanIp() {
   const nets = os.networkInterfaces();
   for (const name of Object.keys(nets)) {
@@ -85,10 +134,22 @@ function getLanIp() {
   return 'localhost';
 }
 
+// =========================================================================
+// HEALTH CHECK, APK DOWNLOAD INFO & REST ROUTER MOUNTING
+// =========================================================================
+
+/**
+ * GET /api/health
+ * Lightweight readiness probe used by mobile cold-start checks and deployment monitors.
+ */
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', app: 'FriendSpace API', time: new Date().toISOString() });
 });
 
+/**
+ * GET /api/app-download/info
+ * Reports Android APK availability/size in `downloads/` alongside dynamic LAN Expo URL.
+ */
 app.get('/api/app-download/info', (req, res) => {
   const files = fs.existsSync(downloadsDir) ? fs.readdirSync(downloadsDir) : [];
   const apkFile = files.find((f) => f.toLowerCase().endsWith('.apk')) || null;
@@ -114,6 +175,7 @@ app.get('/api/app-download/info', (req, res) => {
   });
 });
 
+// Mount domain REST routers
 app.use('/api/auth', authRoutes);
 app.use('/api/friends', friendRoutes);
 app.use('/api/groups', groupRoutes);
@@ -128,9 +190,16 @@ app.use('/api', stickerRoutes);
 // =========================================================================
 // DIVE INTO OLD MEMORIES — LIVE SYNCHRONIZED GROUP GAME STATE & HELPERS
 // =========================================================================
+/** In-memory store mapping `groupId` -> active synchronized memory game room state. */
 const activeMemoryGames = new Map(); // groupId -> game state
 app.set('activeMemoryGames', activeMemoryGames);
 
+/**
+ * Parses SQLite UTC timestamp (`YYYY-MM-DD HH:MM:SS`) or ISO string into epoch milliseconds.
+ *
+ * @param {string} str
+ * @returns {number|null}
+ */
 function parseSqliteDate(str) {
   if (!str) return null;
   const iso = str.includes('T') ? str : str.replace(' ', 'T') + (str.includes('Z') ? '' : 'Z');
@@ -138,6 +207,16 @@ function parseSqliteDate(str) {
   return Number.isNaN(t) ? null : t;
 }
 
+/**
+ * Filters a group's photo/memory pool by a date preset (`all`, `this_month`,
+ * `last_3_months`, `this_year`, or `custom` `YYYY-MM[-DD]` bounds).
+ *
+ * @param {Array<object>} memories
+ * @param {string} [datePreset='all']
+ * @param {string} [dateFrom='']
+ * @param {string} [dateTo='']
+ * @returns {Array<object>}
+ */
 function filterMemoriesByRange(memories, datePreset = 'all', dateFrom = '', dateTo = '') {
   if (!memories.length) return [];
   const now = new Date();
@@ -173,6 +252,13 @@ function filterMemoriesByRange(memories, datePreset = 'all', dateFrom = '', date
   });
 }
 
+/**
+ * Converts internal `activeMemoryGames` state (converting `Map` participants to an array
+ * and capping chat history to the last 60 messages) into a JSON-safe broadcast payload.
+ *
+ * @param {object|undefined} game
+ * @returns {object|null}
+ */
 function serializeMemoryGame(game) {
   if (!game) return null;
   const memKey = game.currentMemory ? String(game.currentMemory.id) : '';
@@ -194,6 +280,11 @@ function serializeMemoryGame(game) {
   };
 }
 
+/**
+ * GET /api/groups/:groupId/memory-game
+ * Returns the active synchronized Memory Game state for a group (members only), used
+ * when opening a group screen to show a live "Join Memory Game" banner.
+ */
 app.get('/api/groups/:groupId/memory-game', (req, res) => {
   const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   if (!token) return res.status(401).json({ error: 'Authentication required' });
@@ -224,6 +315,14 @@ app.use((err, _req, res, _next) => {
   res.status(err.status || 400).json({ error: err.message || 'Server error' });
 });
 
+// =========================================================================
+// SOCKET.IO AUTHENTICATION & REAL-TIME ROOMS
+// =========================================================================
+
+/**
+ * Socket.IO handshake middleware: verifies the client's JWT token (`auth.token`) and
+ * attaches `socket.user` before allowing any room joins or real-time events.
+ */
 // Socket.io real-time chat authentication & room handling
 io.use((socket, next) => {
   const token = socket.handshake.auth?.token;
@@ -244,8 +343,14 @@ io.use((socket, next) => {
 });
 
 io.on('connection', (socket) => {
+  // Join personal notification room for incoming chat alerts and live game invites
   socket.join(`user_${socket.user.id}`);
 
+  // -----------------------------------------------------------------------
+  // GROUP CHAT ROOMS & MESSAGING
+  // -----------------------------------------------------------------------
+
+  /** Join a `group_<groupId>` room only after verifying group membership. */
   socket.on('join_group', (groupId) => {
     const membership = ensureGroupMember(Number(groupId), socket.user.id);
     if (membership) {
@@ -253,10 +358,15 @@ io.on('connection', (socket) => {
     }
   });
 
+  /** Leave a `group_<groupId>` Socket.IO room. */
   socket.on('leave_group', (groupId) => {
     socket.leave(`group_${groupId}`);
   });
 
+  /**
+   * Persist a text message in `messages`, broadcast `receive_message` to the group room,
+   * update daily group streak activity, and send `notify_chat` alerts to other members.
+   */
   socket.on('send_message', ({ groupId, content }) => {
     const gid = Number(groupId);
     if (!content || !content.trim()) return;
@@ -295,15 +405,25 @@ io.on('connection', (socket) => {
     }
   });
 
+  // -----------------------------------------------------------------------
+  // 1-ON-1 DIRECT MESSAGE ROOMS & ICEBREAKER ENFORCEMENT
+  // -----------------------------------------------------------------------
+
   // 1-on-1 Direct Message rooms
+  /** Join deterministic 1-on-1 DM room (`dm_<lowId>_<highId>`). */
   socket.on('join_dm', (friendId) => {
     socket.join(getDmRoomId(socket.user.id, friendId));
   });
 
+  /** Leave 1-on-1 DM room. */
   socket.on('leave_dm', (friendId) => {
     socket.leave(getDmRoomId(socket.user.id, friendId));
   });
 
+  /**
+   * Persist and broadcast a 1-on-1 direct message.
+   * Security guard: non-friends are limited to 1 unanswered icebreaker message until accepted.
+   */
   socket.on('send_dm', ({ friendId, content }) => {
     const targetId = Number(friendId);
     if (!content || !content.trim() || !targetId) return;
@@ -344,6 +464,12 @@ io.on('connection', (socket) => {
   // =========================================================================
   // DIVE INTO OLD MEMORIES LIVE GAME SOCKETS
   // =========================================================================
+
+  /**
+   * Starts a new synchronized "Dive into Old Memories" session for `groupId`, picks an
+   * initial random photo from the requested date range, joins `memory_game_<gid>`, and
+   * dispatches `memory_game_invite` to every other member's personal `user_<id>` room.
+   */
   socket.on('memory_game_start', ({ groupId, datePreset = 'all', dateFrom = '', dateTo = '' }) => {
     const gid = Number(groupId);
     if (!ensureGroupMember(gid, socket.user.id)) return;
@@ -407,6 +533,7 @@ io.on('connection', (socket) => {
     }
   });
 
+  /** Joins an active `memory_game_<gid>` room after verifying group membership. */
   socket.on('memory_game_join', ({ groupId }) => {
     const gid = Number(groupId);
     if (!ensureGroupMember(gid, socket.user.id)) return;
@@ -431,6 +558,7 @@ io.on('connection', (socket) => {
     io.to(`memory_game_${gid}`).emit('memory_game_state', serializeMemoryGame(game));
   });
 
+  /** Host-only: updates the active date filter preset/range and recomputes `matchingCount`. */
   socket.on('memory_game_set_range', ({ groupId, datePreset = 'all', dateFrom = '', dateTo = '' }) => {
     const gid = Number(groupId);
     const game = activeMemoryGames.get(gid);
@@ -448,6 +576,10 @@ io.on('connection', (socket) => {
     io.to(`memory_game_${gid}`).emit('memory_game_state', serializeMemoryGame(game));
   });
 
+  /**
+   * Host-only: rolls the memory dice to pick a random memory from the filtered pool
+   * (avoiding immediate repeat when >1 memory matches) and broadcasts `memory_game_rolled`.
+   */
   socket.on('memory_game_roll', ({ groupId }) => {
     const gid = Number(groupId);
     const game = activeMemoryGames.get(gid);
@@ -473,6 +605,7 @@ io.on('connection', (socket) => {
     io.to(`memory_game_${gid}`).emit('memory_game_state', serialized);
   });
 
+  /** Sends an ephemeral live text chat message inside the memory game room (capped at 80). */
   socket.on('memory_game_chat', ({ groupId, text }) => {
     const gid = Number(groupId);
     const game = activeMemoryGames.get(gid);
@@ -493,6 +626,7 @@ io.on('connection', (socket) => {
     io.to(`memory_game_${gid}`).emit('memory_game_chat_msg', msg);
   });
 
+  /** Relays a live push-to-talk base64 voice reaction clip to all other room participants. */
   socket.on('memory_game_voice', ({ groupId, audioBase64, durationSec = 1 }) => {
     const gid = Number(groupId);
     const game = activeMemoryGames.get(gid);
@@ -507,6 +641,7 @@ io.on('connection', (socket) => {
     });
   });
 
+  /** Toggles an emoji reaction on the active memory photo and syncs updated room state. */
   socket.on('memory_game_react', ({ groupId, memoryId, emoji }) => {
     const gid = Number(groupId);
     const game = activeMemoryGames.get(gid);
@@ -535,6 +670,7 @@ io.on('connection', (socket) => {
     io.to(`memory_game_${gid}`).emit('memory_game_state', serializeMemoryGame(game));
   });
 
+  /** Host-only: transfers Host privileges (dice roll & range filter) to another participant. */
   socket.on('memory_game_transfer_host', ({ groupId, targetUserId }) => {
     const gid = Number(groupId);
     const tid = Number(targetUserId);
@@ -557,6 +693,10 @@ io.on('connection', (socket) => {
     io.to(`group_${gid}`).emit('memory_game_state', serialized);
   });
 
+  /**
+   * Removes a leaving participant from the memory game; ends the session if empty, or
+   * auto-promotes the next participant to Host if the Host departed.
+   */
   socket.on('memory_game_leave', ({ groupId }) => {
     const gid = Number(groupId);
     const game = activeMemoryGames.get(gid);
@@ -598,6 +738,7 @@ io.on('connection', (socket) => {
     io.to(`group_${gid}`).emit('memory_game_state', serialized);
   });
 
+  /** Host-only: terminates the live memory game session for all participants and clears group banner. */
   socket.on('memory_game_end', ({ groupId }) => {
     const gid = Number(groupId);
     const game = activeMemoryGames.get(gid);
@@ -611,6 +752,7 @@ io.on('connection', (socket) => {
   });
 });
 
+// Bind to 0.0.0.0 so both localhost and LAN devices (phones/Expo Go) can connect
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`FriendSpace backend running on http://0.0.0.0:${PORT}`);
 });

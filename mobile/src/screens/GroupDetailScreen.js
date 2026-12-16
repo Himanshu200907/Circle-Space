@@ -1,3 +1,20 @@
+/**
+ * @file GroupDetailScreen.js
+ * @description Comprehensive 4-tab Group Workspace: Real-Time Chat, Date-Grouped Photo Wall + Memory Game,
+ * Hangout Plans & Polls, and Admin/Member Management with synced custom chat wallpaper.
+ * @layer Mobile Screen (mobile/src/screens)
+ *
+ * Key Symbols & Socket/API Events:
+ * - Socket.IO (`socketRef`): Joins `join_group`, listens for `receive_message`, `delete_message`,
+ *   `group_streak_updated`, `memory_game_state`, `memory_game_rolled`, `memory_game_chat_msg`,
+ *   and `memory_game_ended`; emits `send_message`, `memory_game_start/join/leave`, `leave_group`.
+ * - Chat Tab: Supports text, Pro voice notes, gallery photos/videos, files, live GPS location,
+ *   GIFs/custom stickers, shared stories/posts/profiles, and long-press/trash message deletion.
+ * - Photos Tab: Builds date-grouped 3-column `SectionList` (`buildPhotoSections`), supports Photo Wall uploads
+ *   with filters (`PHOTO_FILTERS`), emoji reactions, and launches `MemoryGameModal` ("Dive into Old Memories").
+ * - Plans & Polls Tab: RSVP hangout plans with 1-hour-before local alarm reminders (`getReminderText`) and live polls.
+ * - Members Tab: Group avatar/theme editing, adding non-member friends, and Admin role promotion/dismissal/removal.
+ */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
@@ -60,6 +77,9 @@ import ChatMediaViewerModal, {
 const REACTION_EMOJIS = ['❤️', '🔥', '😂', '👍'];
 const GRID_TILE_SIZE = (Dimensions.get('window').width - 28) / 3;
 
+/**
+ * Formats a database UTC timestamp into local `HH:MM` chat bubble time.
+ */
 function formatTime(dateStr) {
   if (!dateStr) return '';
   const d = new Date(dateStr.replace(' ', 'T') + (dateStr.includes('Z') ? '' : 'Z'));
@@ -67,6 +87,9 @@ function formatTime(dateStr) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+/**
+ * Computes countdown reminder text for plans with `alarm_enabled` and a valid `event_timestamp`.
+ */
 function getReminderText(plan) {
   if (!plan.alarm_enabled || !plan.event_timestamp) return null;
   const target = new Date(plan.event_timestamp).getTime();
@@ -81,10 +104,16 @@ function getReminderText(plan) {
   return null;
 }
 
+/**
+ * Normalizes local asset URIs with `file://` or `content://` for multipart FormData uploads.
+ */
 function toFileUri(uri) {
   return uri.startsWith('file://') || uri.startsWith('content://') ? uri : `file://${uri}`;
 }
 
+/**
+ * Parses SQLite UTC timestamps (`YYYY-MM-DD HH:MM:SS` or ISO) into local `Date` instances.
+ */
 function parseUtcDate(dateStr) {
   if (!dateStr) return null;
   const normalized = String(dateStr).includes('T')
@@ -94,6 +123,9 @@ function parseUtcDate(dateStr) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+/**
+ * Returns a local calendar day key (`YYYY-MM-DD`) for grouping Photo Wall memories by local date.
+ */
 function getLocalDayKey(d) {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -101,6 +133,9 @@ function getLocalDayKey(d) {
   return `${y}-${m}-${day}`;
 }
 
+/**
+ * Converts a local `Date` into a friendly section heading (`Today`, `Yesterday`, `14 Aug`, or `14 Aug 2025`).
+ */
 function formatDateSectionLabel(d) {
   if (!d) return 'Earlier';
   const now = new Date();
@@ -118,6 +153,11 @@ function formatDateSectionLabel(d) {
   return `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`;
 }
 
+/**
+ * Groups flat photo items by local date and chunks each date group into 3-column rows for `SectionList`.
+ * @param {Array<object>} photosList
+ * @returns {Array<{ key: string, title: string, count: number, data: Array<Array<object>> }>}
+ */
 function buildPhotoSections(photosList) {
   const groups = new Map();
   for (const item of photosList || []) {
@@ -148,6 +188,12 @@ function buildPhotoSections(photosList) {
   return sections;
 }
 
+/**
+ * Full-featured Group Workspace screen combining Chat, Photo Wall, Memory Game, Plans/Polls, and Members.
+ * @param {object} props
+ * @param {object} props.route - Expects `{ groupId, groupName, autoJoinMemoryGame? }`.
+ * @param {object} props.navigation - React Navigation stack controller.
+ */
 export default function GroupDetailScreen({ route, navigation }) {
   const { groupId, groupName, autoJoinMemoryGame } = route.params;
   const { user, token, setActiveChat, fetchNotifications } = useAuth();
@@ -224,6 +270,7 @@ export default function GroupDetailScreen({ route, navigation }) {
   const socketRef = useRef(null);
   const flatListRef = useRef(null);
 
+  // Track keyboard visibility to adjust bottom safe-area padding on the chat composer bar
   useEffect(() => {
     const showSub = Keyboard.addListener('keyboardDidShow', () => {
       setKbOpen(true);
@@ -236,6 +283,10 @@ export default function GroupDetailScreen({ route, navigation }) {
     };
   }, []);
 
+  /**
+   * Parallel-loads messages, photo wall, hangout plans, polls, group metadata/members,
+   * friend list (for invites), and any active Memory Game session.
+   */
   const loadAll = useCallback(async () => {
     try {
       const [mData, pData, plData, pollData, gData, fData, gameData] = await Promise.all([
@@ -262,6 +313,7 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }, [groupId, token, fetchNotifications]);
 
+  // Establish Socket.IO connection for group chat, streak increments, and live Memory Game events
   useEffect(() => {
     setActiveChat({ kind: 'group', id: groupId });
     loadAll();
@@ -274,6 +326,7 @@ export default function GroupDetailScreen({ route, navigation }) {
 
     socket.on('connect', () => {
       socket.emit('join_group', groupId);
+      // Support deep-linking straight into an active Memory Game from a push/in-app notification
       if (autoJoinMemoryGame && !autoJoinedRef.current) {
         autoJoinedRef.current = true;
         setActiveTab('photos');
@@ -354,12 +407,18 @@ export default function GroupDetailScreen({ route, navigation }) {
     };
   }, [groupId, token, loadAll]);
 
+  /**
+   * Emits a text chat message to the active group Socket.IO room.
+   */
   function handleSendText() {
     if (!msgText.trim() || !socketRef.current) return;
     socketRef.current.emit('send_message', { groupId, content: msgText.trim() });
     setMsgText('');
   }
 
+  /**
+   * Opens document picker and uploads an arbitrary file attachment (`POST /api/groups/:id/file`).
+   */
   async function pickAndSendFile() {
     setAttachModal(false);
     try {
@@ -390,6 +449,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Selects up to 10 photos/videos from gallery and uploads them sequentially to group chat.
+   */
   async function pickAndSendChatGallery() {
     setAttachModal(false);
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -431,6 +493,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Shares current GPS location (with reverse-geocoded street/city label) to group chat.
+   */
   async function sendLiveLocation() {
     setAttachModal(false);
     try {
@@ -462,6 +527,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Starts Pro-gated voice note recording in group chat.
+   */
   async function startRecording() {
     if (user?.subscription_tier !== 'pro') {
       Alert.alert('Pro Feature', 'Voice messages are available on FriendSpace Pro (₹99/mo).', [
@@ -489,6 +557,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Cancels and discards the active voice recording.
+   */
   async function cancelRecording() {
     try {
       await audioRecorder.stop();
@@ -500,6 +571,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     } catch {}
   }
 
+  /**
+   * Finalizes and uploads the recorded audio clip to `POST /api/groups/:id/voice`.
+   */
   async function stopAndSendRecording() {
     if (!recording) return;
     try {
@@ -535,6 +609,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Sends a selected GIF into group chat (`POST /api/groups/:id/media-item`).
+   */
   async function sendGroupGif(gif) {
     try {
       await apiFetch(`/api/groups/${groupId}/media-item`, {
@@ -547,6 +624,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Sends a selected FriendSpace preset or custom photo sticker into group chat.
+   */
   async function sendGroupSticker(sticker) {
     try {
       await apiFetch(`/api/groups/${groupId}/media-item`, {
@@ -564,6 +644,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Admin-only: promotes a member to `'admin'` or demotes back to `'member'`.
+   */
   async function updateMemberRole(targetMember, nextRole) {
     try {
       const data = await apiFetch(`/api/groups/${groupId}/members/${targetMember.id}/role`, {
@@ -579,6 +662,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Plays or pauses a voice-note bubble in group chat.
+   */
   async function playVoiceNote(msg) {
     try {
       if (playerRef.current) {
@@ -603,6 +689,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Captures or selects an image for the Photo Wall and opens the filter + caption modal.
+   */
   async function pickPhoto(fromCamera) {
     const perm = fromCamera
       ? await ImagePicker.requestCameraPermissionsAsync()
@@ -629,6 +718,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Uploads the picked Photo Wall image (with chosen filter & caption) and updates group streak count.
+   */
   async function uploadPickedPhoto() {
     if (!pickedImage) return;
     try {
@@ -655,6 +747,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Updates the group's square icon avatar (`POST /api/groups/:id/avatar`).
+   */
   async function pickGroupAvatar() {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) return;
@@ -680,6 +775,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Uploads a custom group chat wallpaper (`POST /api/groups/:id/chat-bg`) blended across header and footer.
+   */
   async function pickChatBackground() {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) return;
@@ -703,6 +801,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Resets the group chat wallpaper back to default theme background.
+   */
   async function resetChatBackground() {
     try {
       const data = await apiFetch(`/api/groups/${groupId}/chat-bg`, { method: 'DELETE', token });
@@ -713,6 +814,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Saves updated group title and description (`PUT /api/groups/:id`).
+   */
   async function saveGroupInfo() {
     if (!editName.trim()) return;
     try {
@@ -728,6 +832,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Toggles an emoji reaction on a Photo Wall tile and syncs both grid and fullscreen preview state.
+   */
   async function toggleReaction(photoId, emoji) {
     try {
       await apiFetch(`/api/groups/photos/${photoId}/react`, {
@@ -746,6 +853,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Prompts confirmation and deletes a Photo Wall image (allowed for uploader or group admin).
+   */
   function deletePhoto(photoId) {
     Alert.alert('Delete Upload', 'Delete this photo from the group wall?', [
       { text: 'Cancel', style: 'cancel' },
@@ -765,6 +875,7 @@ export default function GroupDetailScreen({ route, navigation }) {
     ]);
   }
 
+  // Handles delayed auto-join when socket finishes connecting after screen navigation
   useEffect(() => {
     if (autoJoinMemoryGame && socketRef.current?.connected) {
       setActiveTab('photos');
@@ -774,6 +885,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }, [autoJoinMemoryGame, groupId, navigation]);
 
+  /**
+   * Starts a brand new "Dive into Old Memories" multiplayer session and invites group members.
+   */
   function startDiveIntoMemories() {
     setGamesPopupVisible(false);
     if (!socketRef.current?.connected) {
@@ -784,6 +898,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     setMemoryGameModalVisible(true);
   }
 
+  /**
+   * Joins an already-running Memory Game session in this group.
+   */
   function joinActiveMemoryGame() {
     setGamesPopupVisible(false);
     if (!socketRef.current?.connected) {
@@ -794,6 +911,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     setMemoryGameModalVisible(true);
   }
 
+  /**
+   * Confirms deletion of a chat message/attachment (allowed for sender or group admin).
+   */
   function confirmDeleteMessage(messageId) {
     Alert.alert('Delete Upload', 'Remove this uploaded file/message from chat?', [
       { text: 'Cancel', style: 'cancel' },
@@ -815,12 +935,18 @@ export default function GroupDetailScreen({ route, navigation }) {
     ]);
   }
 
+  /**
+   * Populates a quick future ISO timestamp & human-readable date string for Plan creation.
+   */
   function applyQuickTime(hoursFromNow, label) {
     const dt = new Date(Date.now() + hoursFromNow * 3600000);
     setPlanTimestamp(dt.toISOString());
     setPlanDate(`${label} (${dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`);
   }
 
+  /**
+   * Creates a new hangout plan with optional 1-hour-before reminder (`POST /api/groups/:id/plans`).
+   */
   async function createPlan() {
     if (!planTitle.trim() || !planDate.trim()) {
       Alert.alert('Missing Info', 'Enter a plan title and time.');
@@ -851,6 +977,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Submits `'yes' | 'maybe' | 'no'` RSVP status for a hangout plan.
+   */
   async function rsvpPlan(planId, status) {
     try {
       await apiFetch(`/api/groups/plans/${planId}/rsvp`, {
@@ -864,6 +993,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Deletes a hangout plan (creator or group admin).
+   */
   async function deletePlan(planId) {
     try {
       await apiFetch(`/api/groups/plans/${planId}`, { method: 'DELETE', token });
@@ -873,6 +1005,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Creates a group poll with 2–5 non-empty options (`POST /api/groups/:id/polls`).
+   */
   async function createPoll() {
     const validOpts = pollOptions.map((o) => o.trim()).filter(Boolean);
     if (!pollQuestion.trim() || validOpts.length < 2) {
@@ -894,6 +1029,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Casts or switches the user's vote on a group poll option.
+   */
   async function votePoll(pollId, optionIndex) {
     try {
       await apiFetch(`/api/groups/polls/${pollId}/vote`, {
@@ -907,6 +1045,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Deletes a group poll (creator or group admin).
+   */
   async function deletePoll(pollId) {
     try {
       await apiFetch(`/api/groups/polls/${pollId}`, { method: 'DELETE', token });
@@ -916,6 +1057,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Adds an accepted friend into the group (`POST /api/groups/:id/members`).
+   */
   async function addFriendToGroup(friendId) {
     try {
       await apiFetch(`/api/groups/${groupId}/members`, {
@@ -930,6 +1074,9 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  /**
+   * Removes another member (admin) or leaves the group (self), navigating back on self-leave.
+   */
   async function removeOrLeave(targetUserId) {
     try {
       await apiFetch(`/api/groups/${groupId}/members/${targetUserId}`, { method: 'DELETE', token });
@@ -940,6 +1087,7 @@ export default function GroupDetailScreen({ route, navigation }) {
     }
   }
 
+  // Filter accepted friends not yet in the group; compute active wallpaper & 1-hr-away Going alarms
   const nonMemberFriends = allFriends.filter((f) => !members.some((m) => m.id === f.id));
   const chatBgFullUrl = groupInfo.chat_bg_url ? resolveMediaUrl(groupInfo.chat_bg_url) : null;
   const isBlendedBg = activeTab === 'chat' && Boolean(chatBgFullUrl);
@@ -949,6 +1097,7 @@ export default function GroupDetailScreen({ route, navigation }) {
     .map((p) => ({ plan: p, text: getReminderText(p) }))
     .filter((item) => item.text && item.text.includes('Starts in'));
 
+  // Main 4-tab layout shared between default ScreenBackground and full-bleed chat wallpaper wrapper
   const screenContent = (
     <KeyboardAvoidingView
       style={{ flex: 1 }}

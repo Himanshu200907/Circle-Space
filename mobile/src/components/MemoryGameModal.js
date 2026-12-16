@@ -1,3 +1,19 @@
+/**
+ * @file MemoryGameModal.js
+ * @description Fullscreen synchronized multiplayer "Dive into Old Memories" game modal for groups.
+ * @layer Mobile UI Component (mobile/src/components)
+ *
+ * Key Symbols & Socket/API Events:
+ * - Emits via `socketRef`: `memory_game_roll`, `memory_game_transfer_host`, `memory_game_end`,
+ *   `memory_game_react`, `memory_game_chat`, `memory_game_set_range`.
+ * - Uploads live voice reactions via `POST /api/groups/:groupId/memory-voice` (multipart FormData `.m4a`).
+ * - `PanResponder`: Handles two-finger pinch-to-zoom (1x–4x) and one-finger panning when zoomed in.
+ *
+ * User Flow:
+ * Group members join a live room -> Host picks a date range filter & rolls the dice -> server broadcasts
+ * a random historical Photo Wall / Group Chat photo to all screens simultaneously -> players pinch-zoom,
+ * react with emojis, send live text chat, or record playable voice notes; Host can transfer crown or end game.
+ */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
@@ -26,6 +42,7 @@ import FilteredPhoto from './FilteredPhoto';
 import Avatar from './Avatar';
 import VoiceRecordingBar from './VoiceRecordingBar';
 
+// Host-selectable memory time-window presets
 const DATE_PRESETS = [
   { id: 'all', label: 'All Photos' },
   { id: 'this_month', label: 'This Month' },
@@ -34,8 +51,14 @@ const DATE_PRESETS = [
   { id: 'custom', label: 'Custom Dates' },
 ];
 
+// Quick emoji reactions synchronized live across all participants
 const GAME_REACTIONS = ['❤️', '🔥', '😂', '😮', '👍'];
 
+/**
+ * Formats a database UTC timestamp into a readable memory date badge (e.g. `14 Aug 2026`).
+ * @param {string} dateStr
+ * @returns {string}
+ */
 function formatMemoryDate(dateStr) {
   if (!dateStr) return 'Memory';
   const d = new Date(dateStr.replace(' ', 'T') + (dateStr.includes('Z') ? '' : 'Z'));
@@ -43,6 +66,11 @@ function formatMemoryDate(dateStr) {
   return d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+/**
+ * Builds the concise label shown in the top-right date-filter pill from live `gameState`.
+ * @param {object|null} gameState
+ * @returns {string}
+ */
 function presetBadgeLabel(gameState) {
   if (!gameState) return 'All Photos';
   if (gameState.datePreset === 'this_month') return 'This Month';
@@ -56,6 +84,9 @@ function presetBadgeLabel(gameState) {
   return 'All Photos';
 }
 
+/**
+ * Computes Euclidean pixel distance between two touch points for pinch-to-zoom scaling.
+ */
 function pinchDistance(touches) {
   if (!touches || touches.length < 2) return 0;
   const dx = touches[0].pageX - touches[1].pageX;
@@ -63,6 +94,18 @@ function pinchDistance(touches) {
   return Math.hypot(dx, dy);
 }
 
+/**
+ * Fullscreen multiplayer memory-rewind game room synchronized by Socket.IO.
+ * @param {object} props
+ * @param {boolean} props.visible - Controls modal visibility.
+ * @param {number|string} props.groupId - Active group ID.
+ * @param {string} props.groupName - Display name of the group.
+ * @param {object} props.user - Authenticated user object.
+ * @param {string} props.token - JWT token for voice-note uploads.
+ * @param {React.MutableRefObject} props.socketRef - Shared Socket.IO client ref from GroupDetailScreen.
+ * @param {object|null} props.gameState - Live server room state (host, participants, currentMemory, reactions, chatMessages).
+ * @param {Function} props.onClose - Emits `memory_game_leave` in parent and closes modal.
+ */
 export default function MemoryGameModal({
   visible,
   groupId,
@@ -101,9 +144,11 @@ export default function MemoryGameModal({
   const chatScrollRef = useRef(null);
   const diceSpin = useRef(new Animated.Value(0)).current;
 
+  // Only the current room host can roll dice, change date range, pass host, or end the game
   const isHost = Boolean(user?.id && gameState?.hostId === user.id);
   const currentMem = gameState?.currentMemory || null;
 
+  // Keep draft date-filter controls synced with server-broadcast gameState
   useEffect(() => {
     if (gameState) {
       setDraftPreset(gameState.datePreset || 'all');
@@ -126,6 +171,7 @@ export default function MemoryGameModal({
     ]).start();
   }, [gameState?.rollNonce, diceSpin]);
 
+  // Clean up active audio playback or in-progress mic recording if the modal closes
   useEffect(() => {
     if (!visible) {
       if (playerRef.current) {
@@ -142,10 +188,14 @@ export default function MemoryGameModal({
     }
   }, [visible]);
 
+  // Auto-scroll live game chat feed to newest message
   useEffect(() => {
     setTimeout(() => chatScrollRef.current?.scrollToEnd({ animated: true }), 80);
   }, [gameState?.chatMessages?.length]);
 
+  /**
+   * Clamps zoom between 1.0x and 4.0x and resets pan offsets when returning to 1.0x.
+   */
   function applyZoom(nextScale, x = panOffsetRef.current.x, y = panOffsetRef.current.y) {
     const clamped = Math.max(1, Math.min(4, Number(nextScale.toFixed(2))));
     zoomRef.current = clamped;
@@ -160,10 +210,14 @@ export default function MemoryGameModal({
     }
   }
 
+  /**
+   * Resets photo zoom & pan back to centered 1.0x.
+   */
   function resetZoom() {
     applyZoom(1, 0, 0);
   }
 
+  // Gesture handler supporting 2-finger pinch zoom and 1-finger panning when zoomed > 1.05x
   const panResponder = useMemo(
     () =>
       PanResponder.create({
@@ -204,6 +258,9 @@ export default function MemoryGameModal({
     []
   );
 
+  /**
+   * Emits `memory_game_roll` if the current user is the host; otherwise explains host control.
+   */
   function handleRollDice() {
     if (!isHost) {
       Alert.alert(
@@ -215,6 +272,9 @@ export default function MemoryGameModal({
     socketRef.current?.emit('memory_game_roll', { groupId });
   }
 
+  /**
+   * Allows the current host to transfer dice/filter control to another participant.
+   */
   function handlePassHost(targetMember) {
     if (!isHost || targetMember.id === user?.id) return;
     Alert.alert(
@@ -235,6 +295,9 @@ export default function MemoryGameModal({
     );
   }
 
+  /**
+   * Confirms and emits `memory_game_end` so all participants exit the shared game room.
+   */
   function handleEndGameForAll() {
     if (!isHost) return;
     Alert.alert(
@@ -253,6 +316,9 @@ export default function MemoryGameModal({
     );
   }
 
+  /**
+   * Broadcasts an emoji reaction toggle for the currently displayed memory photo.
+   */
   function handleReactToMemory(emoji) {
     if (!currentMem?.id) return;
     socketRef.current?.emit('memory_game_react', {
@@ -262,6 +328,9 @@ export default function MemoryGameModal({
     });
   }
 
+  /**
+   * Sends a live text chat message inside the game room.
+   */
   function handleSendChat() {
     const clean = chatInput.trim();
     if (!clean) return;
@@ -269,6 +338,9 @@ export default function MemoryGameModal({
     setChatInput('');
   }
 
+  /**
+   * Host-only: updates the server-side date filter window for subsequent dice rolls.
+   */
   function applyDateRange() {
     if (!isHost) return;
     socketRef.current?.emit('memory_game_set_range', {
@@ -280,6 +352,9 @@ export default function MemoryGameModal({
     setRangeModalOpen(false);
   }
 
+  /**
+   * Requests microphone permission, configures audio mode for recording, and starts `expo-audio`.
+   */
   async function startLiveVoice() {
     try {
       const perm = await requestRecordingPermissionsAsync();
@@ -298,6 +373,9 @@ export default function MemoryGameModal({
     }
   }
 
+  /**
+   * Stops and discards the active voice recording without uploading.
+   */
   async function cancelRecording() {
     try {
       await audioRecorder.stop();
@@ -309,6 +387,10 @@ export default function MemoryGameModal({
     } catch {}
   }
 
+  /**
+   * Stops recording and uploads the `.m4a` voice clip via `POST /api/groups/:groupId/memory-voice`,
+   * which broadcasts a playable voice item to the game chat feed.
+   */
   async function stopAndSendVoice() {
     if (!recording) return;
     try {
@@ -338,6 +420,9 @@ export default function MemoryGameModal({
     }
   }
 
+  /**
+   * Plays or pauses a voice-note message inside the live game chat feed.
+   */
   async function togglePlayVoiceMessage(msg) {
     try {
       if (playerRef.current) {
@@ -363,6 +448,7 @@ export default function MemoryGameModal({
     }
   }
 
+  // Maps dice animation progress (0 -> 1) to a full 360deg rotation
   const spinInterpolate = diceSpin.interpolate({
     inputRange: [0, 0.5, 1],
     outputRange: ['0deg', '180deg', '360deg'],

@@ -1,8 +1,27 @@
+/**
+ * @file ThemeContext.js
+ * @description Multi-theme design system provider with AsyncStorage persistence.
+ *
+ * Layer / Owner: Mobile Styling & Theme Context (`src/context/ThemeContext.js`).
+ * Key Symbols:
+ *   - `THEMES`: Curated catalog of light and dark color palettes (Retro Cream, Crisp Paper, Midnight Obsidian, etc.).
+ *   - `ThemeProvider`: Hydrates the saved theme ID (defaulting to `'midnight_dark'`) and exposes switcher state.
+ *   - `useTheme`: Hook returning `{ theme, themeId, selectTheme, themes }`.
+ *
+ * Theme Flow:
+ *   1. Boots with `'midnight_dark'` and reads `THEME_KEY` from AsyncStorage on mount.
+ *   2. Calling `selectTheme(id)` updates React state immediately and persists the choice locally.
+ */
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+// AsyncStorage key storing the user's selected theme identifier
 const THEME_KEY = 'circlespace_theme_id';
 
+/**
+ * Full theme palette registry. Each theme defines surface, text, accent,
+ * semantic feedback, Pro badge, chat bubble, and decorative ambient orb tokens.
+ */
 export const THEMES = {
   retro_warm: {
     id: 'retro_warm',
@@ -586,9 +605,15 @@ export const THEMES = {
 
 const ThemeContext = createContext(null);
 
+/**
+ * Provides the active theme object, theme ID, available themes array,
+ * and persisted `selectTheme(id)` setter to all descendant screens.
+ */
 export function ThemeProvider({ children }) {
+  // Default to Midnight Obsidian dark theme on fresh installs
   const [themeId, setThemeId] = useState('midnight_dark');
 
+  // Restore previously chosen theme from AsyncStorage on mount
   useEffect(() => {
     AsyncStorage.getItem(THEME_KEY).then((saved) => {
       if (saved && THEMES[saved]) {
@@ -597,6 +622,7 @@ export function ThemeProvider({ children }) {
     });
   }, []);
 
+  /** Validates and applies a theme ID, persisting it across app restarts. */
   async function selectTheme(id) {
     if (!THEMES[id]) return;
     setThemeId(id);
@@ -612,6 +638,7 @@ export function ThemeProvider({ children }) {
   );
 }
 
+/** Hook returning `{ theme, themeId, selectTheme, themes }` from `ThemeContext`. */
 export function useTheme() {
   return useContext(ThemeContext);
 }

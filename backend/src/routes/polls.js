@@ -1,3 +1,21 @@
+/**
+ * @fileoverview Group polls & voting routes.
+ *
+ * Layer / Owner : Backend Express Router, mounted in `backend/src/index.js`.
+ * Storage       : SQLite (`polls`, `poll_votes`, `users`), guarded by `ensureGroupMember`.
+ *
+ * Key Exports   : `router` (default).
+ *
+ * Data Flow:
+ *  1. `GET /:groupId/polls` parses stored `options_json`, tallies per-option votes, and returns
+ *     `totalVotes` plus the authenticated member's `myVote`.
+ *  2. `POST /:groupId/polls` requires a non-empty question and 2..6 non-empty options, persists
+ *     them as JSON, and records daily group activity toward the streak.
+ *  3. `POST /polls/:pollId/vote` validates `optionIndex` bounds and upserts `(poll_id, user_id)`
+ *     so members can switch votes without creating duplicate rows.
+ *  4. `DELETE /polls/:pollId` permits deletion only by the poll creator or a group `'admin'`.
+ */
+
 import express from 'express';
 import db from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
@@ -5,6 +23,14 @@ import { ensureGroupMember, recordGroupDailyActivity } from './groups.js';
 
 const router = express.Router();
 
+// ============================================================================
+// Poll Listing, Creation, Voting & Deletion Routes
+// ============================================================================
+
+/**
+ * GET /api/groups/:groupId/polls
+ * Lists all polls in `:groupId` (newest-first) with option arrays, vote counts, and `myVote`.
+ */
 // List polls for a group with vote counts
 router.get('/:groupId/polls', authenticateToken, (req, res) => {
   const groupId = Number(req.params.groupId);
@@ -28,6 +54,7 @@ router.get('/:groupId/polls', authenticateToken, (req, res) => {
       .prepare('SELECT user_id, option_index FROM poll_votes WHERE poll_id = ?')
       .all(poll.id);
 
+    // Nullish coalescing preserves option index `0` (truthy/falsy trap with `||`)
     const myVote = votes.find((v) => v.user_id === req.user.id)?.option_index ?? null;
     const counts = options.map((_opt, idx) => votes.filter((v) => v.option_index === idx).length);
 
@@ -48,6 +75,11 @@ router.get('/:groupId/polls', authenticateToken, (req, res) => {
   res.json({ polls: enriched });
 });
 
+/**
+ * POST /api/groups/:groupId/polls
+ * Creates a new poll in `:groupId` (minimum 2 non-empty options, capped at 6)
+ * and updates the group's daily streak.
+ */
 // Create a WhatsApp-style poll in a group
 router.post('/:groupId/polls', authenticateToken, (req, res) => {
   const groupId = Number(req.params.groupId);
@@ -60,10 +92,12 @@ router.post('/:groupId/polls', authenticateToken, (req, res) => {
     ? req.body.options.map((o) => String(o).trim()).filter(Boolean)
     : [];
 
+  // Constraint: polls require a question and at least 2 non-empty choices
   if (!question || options.length < 2) {
     return res.status(400).json({ error: 'Question and at least 2 options are required' });
   }
 
+  // Cap options at 6 to keep poll cards compact in mobile chat/plan views
   const result = db
     .prepare('INSERT INTO polls (group_id, created_by, question, options_json) VALUES (?, ?, ?, ?)')
     .run(groupId, req.user.id, question, JSON.stringify(options.slice(0, 6)));
@@ -72,6 +106,11 @@ router.post('/:groupId/polls', authenticateToken, (req, res) => {
   res.status(201).json({ id: result.lastInsertRowid, message: 'Poll created' });
 });
 
+/**
+ * POST /api/polls/:pollId/vote
+ * Casts or updates the caller's single-choice vote for `:pollId`.
+ * Verifies group membership and ensures `0 <= optionIndex < options.length`.
+ */
 // Vote on a poll option
 router.post('/polls/:pollId/vote', authenticateToken, (req, res) => {
   const pollId = Number(req.params.pollId);
@@ -85,11 +124,13 @@ router.post('/polls/:pollId/vote', authenticateToken, (req, res) => {
     return res.status(403).json({ error: 'Not a member of this group' });
   }
 
+  // Bounds check prevents voting for an out-of-range option index
   const options = JSON.parse(poll.options_json || '[]');
   if (Number.isNaN(optionIndex) || optionIndex < 0 || optionIndex >= options.length) {
     return res.status(400).json({ error: 'Invalid poll option' });
   }
 
+  // Single-vote-per-user upsert: changing vote overwrites existing option_index
   db.prepare(
     `INSERT INTO poll_votes (poll_id, user_id, option_index, updated_at)
      VALUES (?, ?, ?, datetime('now'))
@@ -99,6 +140,10 @@ router.post('/polls/:pollId/vote', authenticateToken, (req, res) => {
   res.json({ message: 'Vote recorded' });
 });
 
+/**
+ * DELETE /api/polls/:pollId
+ * Deletes a poll (restricted to the poll creator or a group `'admin'`).
+ */
 // Delete a poll
 router.delete('/polls/:pollId', authenticateToken, (req, res) => {
   const pollId = Number(req.params.pollId);

@@ -1,3 +1,17 @@
+/**
+ * @file ShareTargetModal.js
+ * @description Bottom-sheet modal for sharing posts, stories, or user profiles into Direct Chats or Groups.
+ * @layer Mobile UI Component (mobile/src/components)
+ *
+ * Key Symbols & API Calls:
+ * - `ShareTargetModal` (default): Fetches `GET /api/friends` and `GET /api/groups` when opened.
+ * - `handleSend(targetType, targetId, targetName)`: Invokes caller-provided `onSendToTarget` callback
+ *   and tracks per-recipient `'sending' | 'sent'` state to prevent duplicate sends.
+ *
+ * User Flow:
+ * User taps Share on a Post/Story/Profile -> modal loads friends & groups -> user optionally types a note
+ * or filters recipients -> taps Send on one or more rows -> button updates optimistically to `Sent ✓`.
+ */
 import React, { useEffect, useState } from 'react';
 import {
   View,
@@ -18,6 +32,15 @@ import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import Avatar from './Avatar';
 
+/**
+ * Reusable share-sheet modal listing the user's accepted friends and joined groups.
+ * @param {object} props
+ * @param {boolean} props.visible - Controls modal visibility.
+ * @param {Function} props.onClose - Closes the share sheet.
+ * @param {string} [props.title='Share'] - Header title.
+ * @param {string} [props.placeholder='Write a note (optional)...'] - Optional message input placeholder.
+ * @param {Function} props.onSendToTarget - Async handler `(targetType, targetId, note, targetName) => Promise<void>`.
+ */
 export default function ShareTargetModal({
   visible,
   onClose,
@@ -28,6 +51,8 @@ export default function ShareTargetModal({
   const { token } = useAuth();
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
+
+  // Recipient lists, search/note inputs, and per-row send status map (`{ dm_5: 'sent', group_2: 'sending' }`)
   const [friends, setFriends] = useState([]);
   const [groups, setGroups] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -35,6 +60,7 @@ export default function ShareTargetModal({
   const [note, setNote] = useState('');
   const [sentMap, setSentMap] = useState({});
 
+  // Reset inputs and fetch fresh friends + groups lists whenever the modal opens
   useEffect(() => {
     if (!visible || !token) return;
     setSearch('');
@@ -50,6 +76,9 @@ export default function ShareTargetModal({
       .finally(() => setLoading(false));
   }, [visible, token]);
 
+  /**
+   * Dispatches the share callback for a single DM or Group target while guarding against double-taps.
+   */
   async function handleSend(targetType, targetId, targetName) {
     const key = `${targetType}_${targetId}`;
     if (sentMap[key]) return;
@@ -58,6 +87,7 @@ export default function ShareTargetModal({
       await onSendToTarget(targetType, targetId, note.trim(), targetName);
       setSentMap((prev) => ({ ...prev, [key]: 'sent' }));
     } catch (err) {
+      // Roll back target state so user can retry on network/permission failure
       setSentMap((prev) => {
         const next = { ...prev };
         delete next[key];
@@ -67,6 +97,7 @@ export default function ShareTargetModal({
     }
   }
 
+  // Case-insensitive search across friend names, @usernames, and group names
   const q = search.trim().toLowerCase();
   const filteredFriends = friends.filter(
     (f) => !q || f.name.toLowerCase().includes(q) || f.username.toLowerCase().includes(q)
@@ -82,6 +113,7 @@ export default function ShareTargetModal({
             { backgroundColor: theme.surface, paddingBottom: Math.max(insets.bottom, 18) },
           ]}
         >
+          {/* Sheet Header */}
           <View style={styles.header}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <Ionicons name="paper-plane" size={18} color={theme.accent} />
@@ -92,6 +124,7 @@ export default function ShareTargetModal({
             </TouchableOpacity>
           </View>
 
+          {/* Optional Note Input */}
           <TextInput
             style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
             placeholder={placeholder}
@@ -100,6 +133,7 @@ export default function ShareTargetModal({
             onChangeText={setNote}
           />
 
+          {/* Recipient Filter Input */}
           <TextInput
             style={[styles.input, { backgroundColor: theme.surfaceMuted, color: theme.ink, borderColor: theme.border }]}
             placeholder="Search friends or groups..."
@@ -108,6 +142,7 @@ export default function ShareTargetModal({
             onChangeText={setSearch}
           />
 
+          {/* Friends & Groups Recipient List */}
           {loading ? (
             <ActivityIndicator size="small" color={theme.accent} style={{ marginVertical: 20 }} />
           ) : filteredFriends.length === 0 && filteredGroups.length === 0 ? (
@@ -116,6 +151,7 @@ export default function ShareTargetModal({
             </Text>
           ) : (
             <ScrollView style={{ maxHeight: 310 }}>
+              {/* Direct Chat Recipients */}
               {filteredFriends.map((f) => {
                 const st = sentMap[`dm_${f.id}`];
                 return (
@@ -141,6 +177,7 @@ export default function ShareTargetModal({
                 );
               })}
 
+              {/* Group Chat Recipients */}
               {filteredGroups.map((g) => {
                 const st = sentMap[`group_${g.id}`];
                 return (

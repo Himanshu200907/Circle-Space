@@ -1,3 +1,17 @@
+/**
+ * @file ChatMediaViewerModal.js
+ * @description Shared chat attachment helpers, rich preview cards (shared stories, posts, profiles),
+ * and fullscreen media/post viewer modals used across DirectChatScreen and GroupDetailScreen.
+ * @layer Mobile UI Component & Media Helpers (mobile/src/components)
+ *
+ * Key Exports:
+ * - File type & share-type detectors: `isImageFile`, `isVideoFile`, `isSharedStoryItem`, `isSharedPostItem`, `isSharedProfileItem`.
+ * - Privacy-enforced resolvers: `openSharedStoryItem` (`GET /api/posts/stories/:id` or `/resolve`),
+ *   `openSharedPostItem` (`GET /api/posts/:id/view`, offering profile navigation if private access is denied).
+ * - Chat Bubble Cards: `SharedPostChatCard`, `SharedProfileChatCard`, `SharedStoryChatCard`.
+ * - Fullscreen Viewers: `SharedPostViewerModal` (multi-slide post carousel with filters & overlays) and
+ *   `ChatMediaViewerModal` (default: fullscreen photo or looping `expo-video` player).
+ */
 import React from 'react';
 import {
   View,
@@ -20,19 +34,39 @@ import { PostTextOverlays } from './StoryOverlayRenderer';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
+/**
+ * Checks whether a filename or URL ends with a supported raster image extension.
+ * @param {string} [name='']
+ * @returns {boolean}
+ */
 export function isImageFile(name = '') {
   return /\.(jpg|jpeg|png|gif|webp|heic)(\?|$)/i.test(name);
 }
 
+/**
+ * Checks whether a filename or URL ends with a supported video container extension.
+ * @param {string} [name='']
+ * @returns {boolean}
+ */
 export function isVideoFile(name = '') {
   return /\.(mp4|mov|m4v|webm|3gp|mkv)(\?|$)/i.test(name);
 }
 
+/**
+ * Fallback parser extracting `@username` from legacy shared-story message captions.
+ * @param {string} [content='']
+ * @returns {string}
+ */
 export function extractSharedStoryUsername(content = '') {
   const m = String(content || '').match(/^Shared @([^\s']+)'s story/i);
   return m ? m[1] : '';
 }
 
+/**
+ * Determines if a chat message is a shared-story card.
+ * @param {object} item
+ * @returns {boolean}
+ */
 export function isSharedStoryItem(item) {
   return (
     Boolean(item?.shared_story_id) ||
@@ -41,12 +75,20 @@ export function isSharedStoryItem(item) {
   );
 }
 
+/**
+ * Resolves a shared story from the server (enforcing 24h expiry, Close Friends, and private-account checks)
+ * before opening `StoryViewerModal`.
+ * @param {object} item - Chat message item.
+ * @param {string} token - JWT auth token.
+ * @param {Function} onResolved - Callback receiving the resolved `storyUser` payload.
+ */
 export async function openSharedStoryItem(item, token, onResolved) {
   try {
     let data;
     if (item?.shared_story_id) {
       data = await apiFetch(`/api/posts/stories/${item.shared_story_id}`, { token });
     } else {
+      // Fallback resolution by owner username + media URL for older messages without `shared_story_id`
       const ownerUsername =
         item?.shared_story_owner_username || extractSharedStoryUsername(item?.content || '');
       const params = new URLSearchParams();
@@ -64,10 +106,20 @@ export async function openSharedStoryItem(item, token, onResolved) {
   }
 }
 
+/**
+ * Determines if a chat message is a shared feed post card.
+ * @param {object} item
+ * @returns {boolean}
+ */
 export function isSharedPostItem(item) {
   return Boolean(item?.shared_post_id) || item?.media_kind === 'post_share' || item?.type === 'post_share';
 }
 
+/**
+ * Determines if a chat message is a shared user profile card.
+ * @param {object} item
+ * @returns {boolean}
+ */
 export function isSharedProfileItem(item) {
   return (
     Boolean(item?.shared_profile_id) ||
@@ -76,6 +128,14 @@ export function isSharedProfileItem(item) {
   );
 }
 
+/**
+ * Fetches a shared post via `GET /api/posts/:id/view` (which enforces private-account visibility).
+ * If denied due to privacy, offers a quick shortcut to inspect the author's profile to request follow.
+ * @param {object} item - Chat message item.
+ * @param {string} token - JWT auth token.
+ * @param {Function} onResolved - Callback receiving `data.post`.
+ * @param {Function} [onPrivateDenied] - Optional callback receiving `shared_story_owner_id`.
+ */
 export async function openSharedPostItem(item, token, onResolved, onPrivateDenied) {
   if (!item?.shared_post_id) return;
   try {
@@ -97,6 +157,9 @@ export async function openSharedPostItem(item, token, onResolved, onPrivateDenie
   }
 }
 
+/**
+ * Renders a compact clickable shared-post preview card inside a chat bubble.
+ */
 export function SharedPostChatCard({ item, isMe, onPress, accentColor }) {
   const handle = item?.shared_story_owner_username || 'friend';
   const thumbUrl = item?.file_url ? resolveMediaUrl(item.file_url) : '';
@@ -114,6 +177,7 @@ export function SharedPostChatCard({ item, isMe, onPress, accentColor }) {
         },
       ]}
     >
+      {/* Author Header */}
       <View style={styles.storyCardHeader}>
         <Ionicons name="albums" size={14} color={isMe ? '#FDE047' : accentColor || '#2563EB'} />
         <Text
@@ -129,6 +193,7 @@ export function SharedPostChatCard({ item, isMe, onPress, accentColor }) {
         </Text>
       </View>
 
+      {/* Media Thumbnail or Video/Text Placeholder */}
       {!!thumbUrl && !isVid ? (
         <Image source={{ uri: thumbUrl }} style={styles.storyThumb} resizeMode="cover" />
       ) : (
@@ -137,6 +202,7 @@ export function SharedPostChatCard({ item, isMe, onPress, accentColor }) {
         </View>
       )}
 
+      {/* Optional Share Note / Post Caption */}
       {!!item?.content && (
         <Text
           style={{
@@ -151,6 +217,7 @@ export function SharedPostChatCard({ item, isMe, onPress, accentColor }) {
         </Text>
       )}
 
+      {/* Call-to-action Footer Badge */}
       <View style={styles.tapBadge}>
         <Ionicons name="open-outline" size={12} color="#fff" />
         <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>Tap to view post</Text>
@@ -159,6 +226,9 @@ export function SharedPostChatCard({ item, isMe, onPress, accentColor }) {
   );
 }
 
+/**
+ * Renders a clickable shared-profile card inside a chat bubble.
+ */
 export function SharedProfileChatCard({ item, isMe, onPress, accentColor }) {
   const uname = item?.shared_profile_username || 'user';
   const displayName = item?.file_name || `@${uname}`;
@@ -174,6 +244,7 @@ export function SharedProfileChatCard({ item, isMe, onPress, accentColor }) {
         },
       ]}
     >
+      {/* Shared User Avatar & Handle */}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         <Avatar
           name={displayName}
@@ -190,6 +261,7 @@ export function SharedProfileChatCard({ item, isMe, onPress, accentColor }) {
           </Text>
         </View>
       </View>
+      {/* View Profile CTA */}
       <View style={styles.tapBadge}>
         <Ionicons name="person-circle-outline" size={13} color="#fff" />
         <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>View Profile</Text>
@@ -198,8 +270,12 @@ export function SharedProfileChatCard({ item, isMe, onPress, accentColor }) {
   );
 }
 
+/**
+ * Fullscreen modal displaying a resolved shared post (supports multi-media carousel, filters, song label, and text overlays).
+ */
 export function SharedPostViewerModal({ post, onClose, onInspectProfile }) {
   if (!post) return null;
+  // Normalize multi-item carousel posts vs single-image legacy posts
   const mediaList =
     post.media_items?.length > 0
       ? post.media_items
@@ -210,6 +286,7 @@ export function SharedPostViewerModal({ post, onClose, onInspectProfile }) {
   return (
     <Modal visible={Boolean(post)} transparent animationType="fade" onRequestClose={onClose}>
       <SafeAreaView style={styles.backdrop}>
+        {/* Top Author & Close Bar */}
         <View style={styles.topBar}>
           <TouchableOpacity
             onPress={() => {
@@ -234,6 +311,7 @@ export function SharedPostViewerModal({ post, onClose, onInspectProfile }) {
           </TouchableOpacity>
         </View>
 
+        {/* Paged Media Carousel + Song & Caption */}
         <View style={styles.center}>
           {mediaList.length > 0 ? (
             <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false} style={{ maxHeight: SCREEN_HEIGHT * 0.68 }}>
@@ -249,6 +327,7 @@ export function SharedPostViewerModal({ post, onClose, onInspectProfile }) {
                       resizeMode="contain"
                     />
                   )}
+                  {/* Render saved sticker/text overlays on the primary slide */}
                   {idx === 0 && <PostTextOverlays mediaTransform={post.media_transform} />}
                 </View>
               ))}
@@ -270,6 +349,9 @@ export function SharedPostViewerModal({ post, onClose, onInspectProfile }) {
   );
 }
 
+/**
+ * Renders a clickable shared-story preview card inside a chat bubble.
+ */
 export function SharedStoryChatCard({ item, isMe, onPress, accentColor }) {
   const handle =
     item?.shared_story_owner_username || extractSharedStoryUsername(item?.content || '') || 'friend';
@@ -288,6 +370,7 @@ export function SharedStoryChatCard({ item, isMe, onPress, accentColor }) {
         },
       ]}
     >
+      {/* Story Owner Header */}
       <View style={styles.storyCardHeader}>
         <Ionicons name="sparkles" size={14} color={isMe ? '#FDE047' : accentColor || '#2563EB'} />
         <Text
@@ -303,6 +386,7 @@ export function SharedStoryChatCard({ item, isMe, onPress, accentColor }) {
         </Text>
       </View>
 
+      {/* Story Photo Thumbnail or Video Placeholder */}
       {!!thumbUrl && !isVid ? (
         <Image source={{ uri: thumbUrl }} style={styles.storyThumb} resizeMode="cover" />
       ) : (
@@ -314,6 +398,7 @@ export function SharedStoryChatCard({ item, isMe, onPress, accentColor }) {
         </View>
       )}
 
+      {/* Share Caption */}
       {!!item?.content && (
         <Text
           style={{
@@ -328,6 +413,7 @@ export function SharedStoryChatCard({ item, isMe, onPress, accentColor }) {
         </Text>
       )}
 
+      {/* View Story CTA */}
       <View style={styles.tapBadge}>
         <Ionicons name="eye-outline" size={12} color="#fff" />
         <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>Tap to view story</Text>
@@ -336,6 +422,9 @@ export function SharedStoryChatCard({ item, isMe, onPress, accentColor }) {
   );
 }
 
+/**
+ * Isolated `expo-video` player wrapper so `useVideoPlayer` hook only mounts when a video URI is active.
+ */
 function FullscreenVideoContent({ uri }) {
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
@@ -351,12 +440,19 @@ function FullscreenVideoContent({ uri }) {
   );
 }
 
+/**
+ * Fullscreen lightbox modal for viewing image or video chat attachments.
+ * @param {object} props
+ * @param {{ uri: string, type: 'image'|'video', title?: string }|null} props.media
+ * @param {Function} props.onClose
+ */
 export default function ChatMediaViewerModal({ media, onClose }) {
   if (!media?.uri) return null;
 
   return (
     <Modal visible={Boolean(media)} transparent animationType="fade" onRequestClose={onClose}>
       <SafeAreaView style={styles.backdrop}>
+        {/* Top Title & Close Bar */}
         <View style={styles.topBar}>
           <Text style={styles.title} numberOfLines={1}>
             {media.title || (media.type === 'video' ? 'Shared Video' : 'Shared Photo')}
@@ -366,6 +462,7 @@ export default function ChatMediaViewerModal({ media, onClose }) {
           </TouchableOpacity>
         </View>
 
+        {/* Centered Image or Video Viewport */}
         <View style={styles.center}>
           {media.type === 'video' ? (
             <FullscreenVideoContent uri={media.uri} />

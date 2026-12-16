@@ -1,3 +1,22 @@
+/**
+ * @file StoryOverlayRenderer.js
+ * @description Shared typography catalog, color-picker bar, music sticker renderer, and overlay stage for Stories and Posts.
+ *
+ * Layer / Owner: Mobile Media / Story & Post Creative Tools (`src/components`)
+ * Key Symbols:
+ *   - `STORY_TEXT_STYLES` — 20 curated font/effect presets (Google Fonts, Neon, Highlight Box, Typewriter, Arcade 8-Bit, etc.).
+ *   - `STORY_TEXT_COLORS` — 18 quick-select swatch hex colors.
+ *   - `isLightHexColor` / `hslToHex` — Color luminance and HSL-to-HEX conversion helpers for automatic contrast switching.
+ *   - `getOverlayTextStyle` — Computes React Native `TextStyle` object from style preset ID, chosen color, compact mode, and boxed flag.
+ *   - `CustomColorBar` — Interactive SVG rainbow gradient slider + direct `#RRGGBB` hex input.
+ *   - `StoryMusicSticker` — Renders square album-card or horizontal pill music sticker (skipped for `music_only`).
+ *   - `StoryTextBubble` — Renders a single styled text overlay item.
+ *   - `PostTextOverlays` — Parses serialized `media_transform` JSON from posts and positions scaled text/music overlays non-interactively.
+ *
+ * Data / Render Flow:
+ *   1. Story/post editors save overlay coordinates, rotation, scale, styleId, color, and musicSticker inside `media_transform`.
+ *   2. Feed cards, profile post viewers, and story viewers call `PostTextOverlays` / `StoryTextBubble` / `StoryMusicSticker` to reproduce the composition identically.
+ */
 import React, { useState } from 'react';
 import {
   View,
@@ -11,6 +30,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import Svg, { Defs, LinearGradient, Stop, Rect } from 'react-native-svg';
 
+// Platform-appropriate monospace fallback used in the hex code input field
 const MONO_SYS = Platform.select({
   ios: 'Courier New',
   android: 'monospace',
@@ -42,6 +62,7 @@ export const STORY_TEXT_STYLES = [
   { id: 'highlight', label: 'Highlight Box', fontWeight: '800', letterSpacing: 0.3, boxed: true },
 ];
 
+// Curated 18-color palette for fast one-tap text and border tinting
 export const STORY_TEXT_COLORS = [
   '#FFFFFF',
   '#111827',
@@ -63,6 +84,11 @@ export const STORY_TEXT_COLORS = [
   '#FDF2F8',
 ];
 
+/**
+ * Computes perceived brightness (YIQ luma) of a 6-digit hex color to decide dark vs. light foreground ink.
+ * @param {string} [hex='#FFFFFF'] - Hex color string with or without leading `#`.
+ * @returns {boolean} True when perceived brightness exceeds threshold (`> 165`).
+ */
 export function isLightHexColor(hex = '#FFFFFF') {
   const clean = String(hex).replace('#', '');
   if (clean.length !== 6) return false;
@@ -70,9 +96,17 @@ export function isLightHexColor(hex = '#FFFFFF') {
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
   if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return false;
+  // Standard ITU-R BT.601 weighted luminance formula
   return (r * 299 + g * 587 + b * 114) / 1000 > 165;
 }
 
+/**
+ * Converts HSL values into an uppercase `#RRGGBB` hex string for the rainbow touch slider.
+ * @param {number} h - Hue in degrees [0..360].
+ * @param {number} s - Saturation percentage [0..100].
+ * @param {number} l - Lightness percentage [0..100].
+ * @returns {string} Uppercase `#RRGGBB` hex string.
+ */
 function hslToHex(h, s, l) {
   const s1 = s / 100;
   const l1 = l / 100;
@@ -85,16 +119,26 @@ function hslToHex(h, s, l) {
   return `#${f(0)}${f(8)}${f(4)}`.toUpperCase();
 }
 
+/**
+ * Builds the complete React Native text style object for a story/post text overlay.
+ * @param {string} styleId - Identifier matching an entry in `STORY_TEXT_STYLES`.
+ * @param {string} [color='#FFFFFF'] - User-selected accent or foreground hex color.
+ * @param {boolean} [compact=false] - Shrinks font size and padding for smaller post card viewports.
+ * @param {boolean} [hasBg=false] - Forces a solid pill background even if the style is normally unboxed.
+ * @returns {object} Style object ready for `<Text style={...}>`.
+ */
 export function getOverlayTextStyle(styleId, color = '#FFFFFF', compact = false, hasBg = false) {
   const st = STORY_TEXT_STYLES.find((s) => s.id === styleId) || STORY_TEXT_STYLES[0];
   const boxed = st.boxed || st.retro || st.paper || st.royal || hasBg;
   const lightInk = isLightHexColor(color);
+  // Clamp minimum readable font size to 13px even for negative bumps like Arcade 8-Bit
   const baseFontSize = Math.max(13, (compact ? 17 : 25) + (st.fontSizeBump || 0));
 
   const styleObj = {
     fontSize: baseFontSize,
     letterSpacing: st.letterSpacing || 0,
     textTransform: st.textTransform,
+    // Theme-specific ink overrides (retro amber, paper dark, royal cream) or automatic contrast over solid fill
     color: st.retro
       ? '#78350F'
       : st.paper
@@ -106,6 +150,7 @@ export function getOverlayTextStyle(styleId, color = '#FFFFFF', compact = false,
         ? '#111827'
         : '#FFFFFF'
       : color,
+    // Background pill/card styling based on preset family
     backgroundColor: st.retro
       ? 'rgba(253, 230, 138, 0.94)'
       : st.paper
@@ -125,6 +170,7 @@ export function getOverlayTextStyle(styleId, color = '#FFFFFF', compact = false,
     textDecorationLine: st.signature ? 'underline' : 'none',
     overflow: 'hidden',
     textAlign: 'center',
+    // Neon glow, hard comic drop-shadow, or subtle legibility shadow
     textShadowColor: st.neon ? color : st.comic ? '#000' : 'rgba(0,0,0,0.65)',
     textShadowOffset: st.neon
       ? { width: 0, height: 0 }
@@ -134,6 +180,7 @@ export function getOverlayTextStyle(styleId, color = '#FFFFFF', compact = false,
     textShadowRadius: st.neon ? 14 : st.comic ? 1 : 4,
   };
 
+  // Only apply fontWeight/fontStyle when no custom fontFamily is present to prevent Android font-fallback bugs
   if (st.fontFamily) {
     styleObj.fontFamily = st.fontFamily;
   } else {
@@ -144,14 +191,25 @@ export function getOverlayTextStyle(styleId, color = '#FFFFFF', compact = false,
   return styleObj;
 }
 
+/**
+ * Continuous spectrum color slider paired with an editable hex color code box.
+ * @param {object} props
+ * @param {string} props.color - Currently active `#RRGGBB` hex color.
+ * @param {(hex: string) => void} props.onChangeColor - Callback invoked when the user drags the bar or enters a valid 6-digit hex.
+ * @returns {JSX.Element}
+ */
 export function CustomColorBar({ color, onChangeColor }) {
+  // Track measured bar width so touch X coordinates map accurately across screen sizes
   const [barWidth, setBarWidth] = useState(260);
+  // Local text draft allows typing incomplete hex strings (e.g. "#FF4") without clobbering parent state
   const [hexDraft, setHexDraft] = useState(color || '#FFFFFF');
 
+  // Keep draft input synchronized when parent selects a preset swatch externally
   React.useEffect(() => {
     setHexDraft(color || '#FFFFFF');
   }, [color]);
 
+  // Map horizontal touch offset [0..barWidth] to white cap, full HSL spectrum, or near-black cap
   const updateFromTouch = (locationX) => {
     const ratio = Math.max(0, Math.min(1, locationX / Math.max(1, barWidth)));
     const picked =
@@ -159,6 +217,7 @@ export function CustomColorBar({ color, onChangeColor }) {
     onChangeColor(picked);
   };
 
+  // Capture both initial tap and continuous scrubbing along the gradient bar
   const pan = PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: () => true,
@@ -168,6 +227,7 @@ export function CustomColorBar({ color, onChangeColor }) {
 
   return (
     <View style={pickerStyles.wrap}>
+      {/* Interactive SVG Rainbow Spectrum Bar */}
       <View
         style={pickerStyles.barBox}
         onLayout={(e) => setBarWidth(e.nativeEvent.layout.width)}
@@ -190,6 +250,7 @@ export function CustomColorBar({ color, onChangeColor }) {
         </Svg>
       </View>
 
+      {/* Live Color Swatch + Direct Hex Entry */}
       <View style={pickerStyles.hexRow}>
         <View style={[pickerStyles.previewDot, { backgroundColor: color }]} />
         <TextInput
@@ -202,6 +263,7 @@ export function CustomColorBar({ color, onChangeColor }) {
           onChangeText={(txt) => {
             const formatted = txt.startsWith('#') ? txt : `#${txt}`;
             setHexDraft(formatted);
+            // Commit to parent only once a complete 6-digit hex code is entered
             if (/^#[0-9A-Fa-f]{6}$/.test(formatted)) {
               onChangeColor(formatted.toUpperCase());
             }
@@ -212,7 +274,15 @@ export function CustomColorBar({ color, onChangeColor }) {
   );
 }
 
+/**
+ * Renders the attached music sticker in either square album-art card mode or compact horizontal pill mode.
+ * @param {object} props
+ * @param {object|null} props.musicSticker - Track metadata (`title`, `artist`, `artwork`, `cardStyle`).
+ * @param {boolean} [props.compact=false] - Scales dimensions down for feed/profile post cards.
+ * @returns {JSX.Element|null}
+ */
 export function StoryMusicSticker({ musicSticker, compact = false }) {
+  // Audio-only stickers play background music without displaying a visual badge on the media
   if (!musicSticker || musicSticker.cardStyle === 'music_only') return null;
 
   const isCard = musicSticker.cardStyle === 'card';
@@ -220,6 +290,7 @@ export function StoryMusicSticker({ musicSticker, compact = false }) {
   const artist = musicSticker.artist || 'Artist';
   const artwork = musicSticker.artwork || '';
 
+  // Variant 1: Translucent dark square album card
   if (isCard) {
     const boxSize = compact ? 76 : 112;
     return (
@@ -241,6 +312,7 @@ export function StoryMusicSticker({ musicSticker, compact = false }) {
     );
   }
 
+  // Variant 2: Frosted light horizontal pill card
   return (
     <View style={[musicStyles.pillCard, compact && { width: 175, padding: 6 }]}>
       {artwork ? (
@@ -270,15 +342,29 @@ export function StoryMusicSticker({ musicSticker, compact = false }) {
   );
 }
 
+/**
+ * Renders a single styled text overlay item using its saved preset, color, and box preference.
+ * @param {object} props
+ * @param {object} props.overlay - Overlay descriptor (`text`, `styleId`, `color`, `hasBg`).
+ * @param {boolean} [props.compact=false] - Uses compact post sizing when true.
+ * @returns {JSX.Element|null}
+ */
 export function StoryTextBubble({ overlay, compact = false }) {
   if (!overlay?.text) return null;
   const styleObj = getOverlayTextStyle(overlay.styleId, overlay.color || '#FFFFFF', compact, overlay.hasBg);
   return <Text style={styleObj}>{overlay.text}</Text>;
 }
 
+/**
+ * Non-interactive overlay layer for feed/profile posts that replays saved text and music stickers from `media_transform`.
+ * @param {object} props
+ * @param {string|object|null} props.mediaTransform - Serialized JSON string or parsed object containing `textOverlays` and `musicSticker`.
+ * @returns {JSX.Element|null}
+ */
 export function PostTextOverlays({ mediaTransform }) {
   if (!mediaTransform) return null;
   let parsed = null;
+  // Safely parse JSON payload; ignore malformed legacy transform strings without crashing feed rendering
   try {
     parsed = typeof mediaTransform === 'string' ? JSON.parse(mediaTransform) : mediaTransform;
   } catch {
@@ -290,6 +376,7 @@ export function PostTextOverlays({ mediaTransform }) {
 
   return (
     <View pointerEvents="none" style={styles.postOverlayStage}>
+      {/* Positioned Text Overlays (scaled down from full-screen story canvas to post aspect ratio) */}
       {overlays.map((ov, idx) => (
         <View
           key={ov.id || idx}
@@ -306,6 +393,7 @@ export function PostTextOverlays({ mediaTransform }) {
           <StoryTextBubble overlay={ov} compact />
         </View>
       ))}
+      {/* Positioned Visual Music Sticker (when not audio-only) */}
       {musicSticker && musicSticker.cardStyle !== 'music_only' && (
         <View
           style={{
@@ -325,6 +413,9 @@ export function PostTextOverlays({ mediaTransform }) {
   );
 }
 
+/**
+ * Styles for square and pill music stickers.
+ */
 const musicStyles = StyleSheet.create({
   squareCard: {
     alignItems: 'center',
@@ -369,6 +460,9 @@ const musicStyles = StyleSheet.create({
   pillArtist: { color: '#475569', fontSize: 11, fontWeight: '600' },
 });
 
+/**
+ * Full-bleed centered stage for post overlay replay.
+ */
 const styles = StyleSheet.create({
   postOverlayStage: {
     ...StyleSheet.absoluteFillObject,
@@ -378,6 +472,9 @@ const styles = StyleSheet.create({
   },
 });
 
+/**
+ * Layout and input styles for `CustomColorBar`.
+ */
 const pickerStyles = StyleSheet.create({
   wrap: {
     flexDirection: 'row',
